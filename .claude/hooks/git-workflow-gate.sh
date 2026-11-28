@@ -6,8 +6,11 @@
 #   - no force pushes
 #   - no .env files in a commit: staged ones, or tracked ones modified under commit -a
 #     (.env.example, .env.sample and .env.template are allowed)
-#   - no `gh pr merge`, and no gh api writes: anything but GET, and graphql mutations
-#   - no `gh pr create` on main/master, or before the pre-PR review marker exists for this HEAD
+#   - no `gh pr merge`, no `gh pr ready` (except --undo), no `gh pr review --approve` or
+#     `--request-changes`, and no gh api writes: anything but GET, and graphql mutations. The one
+#     write allowed is a comment-only PR review, so /pr --auto notes reach their lines on GitHub
+#   - no adding, removing, creating or renaming the PR guard's `risk-accepted` label (rule 14)
+#   - no `gh pr create` on main/master, or without --draft
 #
 # Only the word in command position is read as a command, after variable assignments and
 # wrappers such as env, command, sudo and `sh -c`. Text that only mentions git, such as a grep
@@ -69,6 +72,50 @@ env_files() {
   printf '%s\n' "$1" \
     | grep -E '(^|/)\.env(\.[^/]*)?$' \
     | grep -vE '(^|/)\.env\.(example|sample|template)$' || true
+}
+
+# unquoted_flags PHRASE: sets `words` to the words after PHRASE, up to the next separator, with
+# quoted text removed, gathered from every command in the line that contains PHRASE. The segments
+# below have lost their quotes, so a PR title or body could otherwise supply a flag. Escaped or
+# mixed quotes can still hide or invent a flag, and a --draft in one `pr create` covers another.
+unquoted_flags() {
+  local piece all=""
+  while IFS= read -r piece; do
+    case "$piece" in *"$1"*) all="$all ${piece#*"$1"}" ;; esac
+  done <<< "$(printf '%s' "$cmd" | tr '\n' ' ' | sed -E 's/"[^"]*"//g' | sed -E "s/'[^']*'//g" \
+    | sed -E 's/&&|\|\||[;|&]/\n/g')"
+  read -ra words <<< "$all"
+}
+
+# comment_only_review: true when the whole command is a single
+#   gh api [-X POST] repos/<owner>/<repo>/pulls/<n>/reviews --input <file>
+# and the file's event is COMMENT. Anything else, including any other flag, fails. It must be the
+# only command because the gate runs before the line does: in `echo ... > f && gh api ... --input f`
+# it would read f before echo rewrote it. Fields (-f event=APPROVE) and stdin would bypass the file.
+comment_only_review() {
+  local w endpoint="" input="" method=POST i=2
+  case "$cmd" in *[\;\&\|\`\$\(\)\<\>]*|*$'\n'*) return 1 ;; esac
+  read -ra w <<< "$(printf '%s' "$cmd" | tr -d "\"'")"
+  [ "${w[0]:-}" = gh ] && [ "${w[1]:-}" = api ] || return 1
+  while [ "$i" -lt "${#w[@]}" ]; do
+    case "${w[i]}" in
+      -X|--method) method=${w[i+1]:-}; i=$((i+1)) ;;
+      -X?*) method=${w[i]#-X} ;;
+      --method=*) method=${w[i]#*=} ;;
+      --input) input=${w[i+1]:-}; i=$((i+1)) ;;
+      --input=*) input=${w[i]#*=} ;;
+      -*) return 1 ;;
+      *) [ -z "$endpoint" ] || return 1; endpoint=${w[i]} ;;
+    esac
+    i=$((i+1))
+  done
+  [ "$(printf '%s' "$method" | tr '[:lower:]' '[:upper:]')" = POST ] || return 1
+  [[ "$endpoint" =~ ^/?repos/[^/]+/[^/]+/pulls/[0-9]+/reviews$ ]] || return 1
+  # A plain file name only: the shell would expand braces, globs or ~ into a different file from
+  # the one checked here, and gh would send that one.
+  [[ "$input" =~ ^[A-Za-z0-9._/-]+$ ]] && [ "$input" != - ] || return 1
+  [[ "$input" == /* ]] || input="$cwd/$input"
+  jq -e '.event == "COMMENT"' "$input" >/dev/null 2>&1
 }
 
 # Quote characters are dropped so refspecs written as 'HEAD:main' are still seen. Brackets and
@@ -257,7 +304,8 @@ while IFS= read -r seg; do
         if [ -z "$method" ]; then
           if [ "$has_fields" = 1 ]; then method=POST; else method=GET; fi
         fi
-        [ "$method" = GET ] || block "gh api writes are left to a person: $method requests are not allowed."
+        [ "$method" = GET ] || comment_only_review \
+          || block "gh api writes are left to a person: $method requests are not allowed. The exception is a comment-only PR review, as the only command: gh api repos/<owner>/<repo>/pulls/<n>/reviews --input <file>, with event COMMENT in the file."
       fi
     fi
 
@@ -265,24 +313,70 @@ while IFS= read -r seg; do
       block "merging PRs is left to a human after review. Open the PR and stop."
     fi
 
+    # --undo moves a PR back to draft, which is still fine for an agent.
+    if [ "$sub1" = pr ] && [ "$sub2" = ready ]; then
+      undo=0
+      for a in "${t[@]:k+1}"; do
+        case "$a" in --undo) undo=1 ;; esac
+      done
+      [ "$undo" = 1 ] || block "marking a PR ready is left to a person after review. Leave it as a draft and stop."
+    fi
+
+    # An approval can count towards merging under the GitHub App setup, so it stays a person's.
+    if [ "$sub1" = pr ] && [ "$sub2" = review ]; then
+      unquoted_flags "pr review"
+      for a in ${words[@]+"${words[@]}"}; do
+        case "$a" in
+          --approve|--approve=*|--request-changes|--request-changes=*)
+            block "approving or requesting changes on a PR is left to a person. Use gh pr review --comment." ;;
+          --*) ;;
+          -?*)
+            # Short flags can be combined (-ab LGTM). -b and -F take a value, so letters after
+            # them are that value, not flags.
+            case "${a%%[bF]*}" in
+              *[ar]*) block "approving or requesting changes on a PR is left to a person. Use gh pr review --comment." ;;
+            esac ;;
+        esac
+      done
+    fi
+
+    # The label overrides the PR guard, so only a person may set it. Label names are
+    # case-insensitive on GitHub. Reads (gh pr list --label ...) are fine. For PRs and issues
+    # only label flags are checked, so a title or body can still ask a person for the label.
+    case "$sub1 $sub2" in
+      "pr create"|"pr edit"|"issue create"|"issue edit") label_args=flags ;;
+      "label create"|"label edit"|"label delete"|"label clone") label_args=all ;;
+      *) label_args=none ;;
+    esac
+    if [ "$label_args" != none ]; then
+      x=$((k+1)); value_next=0
+      while [ "$x" -lt "$n" ]; do
+        a=$(printf '%s' "${t[x]}" | tr '[:upper:]' '[:lower:]')
+        checked=""
+        if [ "$label_args" = all ] || [ "$value_next" = 1 ]; then checked=$a; fi
+        value_next=0
+        case "$a" in
+          -l|--label|--add-label|--remove-label) value_next=1 ;;
+          --label=*|--add-label=*|--remove-label=*) checked=${a#*=} ;;
+        esac
+        case "$checked" in
+          *risk-accepted*) block "the risk-accepted label overrides the PR guard, so only a person adds or removes it. Explain the risk in the PR and stop." ;;
+        esac
+        x=$((x+1))
+      done
+    fi
+
     if [ "$sub1" = pr ] && [ "$sub2" = create ]; then
       if on_protected "$dir"; then
         block "cannot open a PR from main/master. Switch to a feature branch."
       fi
-      sha=$(git -C "$dir" rev-parse HEAD 2>/dev/null) || block "cannot read HEAD in $dir."
-      marker=$(git -C "$dir" rev-parse --git-path "claude-pr-ready-$sha") || block "cannot locate the review marker in $dir."
-      [[ "$marker" == /* ]] || marker="$dir/$marker"
-      if [ ! -f "$marker" ]; then
-        block "run the pre-PR review before opening this PR. Run these skills in order on the diff against main, fixing findings as you go:
-  1. agent-skills:code-review-and-quality
-  2. agent-skills:code-simplification
-  3. agent-skills:security-and-hardening
-  4. agent-skills:documentation-and-adrs
-  5. agent-skills:shipping-and-launch
-When all five pass, record that for this commit:
-  touch \"\$(git rev-parse --git-path claude-pr-ready-\$(git rev-parse HEAD))\"
-then retry gh pr create."
-      fi
+      # A stray quote usually removes too much and blocks a real draft.
+      unquoted_flags "pr create"
+      draft=0
+      for a in ${words[@]+"${words[@]}"}; do
+        case "$a" in --draft|-d|--draft=true) draft=1 ;; esac
+      done
+      [ "$draft" = 1 ] || block "open the PR as a draft (gh pr create --draft). Marking it ready is left to a person."
     fi
   fi
 done <<< "$segments"
