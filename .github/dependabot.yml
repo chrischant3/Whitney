@@ -1,0 +1,19 @@
+# Version updates: a PR when a dependency has a newer release, not only a security fix.
+# Security updates are on in the repo settings and ignore the schedule and cooldown here.
+#
+# Each ecosystem: checked weekly, a release must be 14 days old before it is proposed (time for a
+# broken or compromised release to be caught), and minor and patch bumps share one PR.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  # Python (pip/uv) waits for the move to uv.lock: #121.
