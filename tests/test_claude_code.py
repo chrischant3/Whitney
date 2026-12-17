@@ -209,7 +209,7 @@ def test_a_run_whose_key_claude_code_reports_as_refused_is_judged_an_authenticat
     verdict = registry()[check].run(evidence, params)
     assert verdict.outcome == "inconclusive"
     assert verdict.explanation == (
-        "authentication failed: the model provider refused the harness's key (401), so the agent never ran; check the key"
+        "authentication failed: the model provider refused the harness's key (401), so the agent couldn't do its work; check the key"
     )
 
 

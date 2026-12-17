@@ -189,6 +189,16 @@ def claude_code(
     return execute_in_docker if execution == "docker" else execute
 
 
+class _RedirectRefused(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect, so the key goes only to KEY_CHECK_URL, never to a host a reply names."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_NO_REDIRECTS = urllib.request.build_opener(_RedirectRefused)
+
+
 def key_variable(api_key_env: str | None) -> str:
     """The variable holding a local run's Anthropic key: api_key_env (--api-key-env), else ANTHROPIC_API_KEY."""
     return api_key_env or "ANTHROPIC_API_KEY"
@@ -203,8 +213,8 @@ def key_refused(key: str) -> bool:
     headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION_HEADER}
     request = urllib.request.Request(f"{KEY_CHECK_URL}?limit=1", headers=headers)
     try:
-        urllib.request.urlopen(request, timeout=KEY_CHECK_TIMEOUT_SECONDS).close()
-    except urllib.error.HTTPError as e:
+        _NO_REDIRECTS.open(request, timeout=KEY_CHECK_TIMEOUT_SECONDS).close()
+    except urllib.error.HTTPError as e:  # a redirect lands here too, with the key not sent on
         return e.code == 401
     # No answer: a refused connection, DNS or a timeout (OSError); a reply that isn't HTTP; or a key
     # Python won't put in a header, such as one ending in a newline, whose error would quote it.
@@ -262,7 +272,7 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
     is the last one's text. ended_early is True unless every result event
     reports success and none lists a denial: a denial means the harness, not
     the agent, decided. auth_failed, present only when True, says a result
-    event reports the API's 401: the key was refused, so the agent never ran.
+    event reports the API's 401: the key was refused, at the start or later.
 
     One kind of denial doesn't count: a skill that `asked_for`, the eval
     file's own deny rules, switched off (whitney.refusals). The file asked

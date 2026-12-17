@@ -92,6 +92,8 @@ def anthropic_api(monkeypatch):
             api.seen.append((self.path, key))
             status = 400 if self.headers.get("anthropic-version") != "2023-06-01" else 200 if key == api.good_key else api.status
             self.send_response(status)
+            if 300 <= status < 400:  # a redirect to a path that answers 401, as if to another host
+                self.send_header("Location", "/elsewhere")
             self.end_headers()
             self.wfile.write(b'{"data": []}')
 
@@ -311,7 +313,7 @@ def test_a_claude_code_key_the_api_refuses_exits_2_before_any_sample(consumer, m
     assert anthropic_api.seen == [("/v1/models?limit=1", "sk-ant-revoked-key-0123")]
 
 
-@pytest.mark.parametrize("status", [403, 429, 500])
+@pytest.mark.parametrize("status", [302, 403, 429, 500])  # 302: the key is never sent on to where a redirect points
 def test_a_claude_code_key_check_that_is_not_a_refusal_lets_the_run_go_on(consumer, monkeypatch, recorded, anthropic_api, status):
     anthropic_api.status = status
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-maybe-fine")

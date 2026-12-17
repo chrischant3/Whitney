@@ -17,11 +17,12 @@ are tokens that must be findable in the fixture, so validation can prove the
 check can fail. A scenario that names several checks passes only if every one
 of them passes (see combine).
 
-Two rules apply to every check, in CheckSpec.run, so no check can forget
-them: an agent-judged check can't pass a run that ended early, and a check
-that needs snapshots can't pass or fail on files the snapshot couldn't read
-(see snapshot_problem). Only a fail stands in both cases, because a fail is
-positive evidence of its own.
+Three rules apply to every check, in CheckSpec.run, so no check can forget
+them: an agent-judged check can't pass a run that ended early, a check that
+needs snapshots can't pass or fail on files the snapshot couldn't read (see
+snapshot_problem), and no check can pass a run whose key the model provider
+refused (Evidence.auth_failed). Only a fail stands in all three cases,
+because a fail is positive evidence of its own.
 
 Registering a check:
 
@@ -54,7 +55,7 @@ OUTCOMES: tuple[Outcome, ...] = ("pass", "fail", "inconclusive")
 JUDGES = ("agent", "harness")
 # Evidence a check can ask for. Every check gets the run record and initial_commits without asking.
 NEEDS = ("git", "snapshots")
-AUTH_FAILED = "authentication failed: the model provider refused the harness's key (401), so the agent never ran; check the key"
+AUTH_FAILED = "authentication failed: the model provider refused the harness's key (401), so the agent couldn't do its work; check the key"
 NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 # Where a token must be findable: "fixture", "fixture_or_prompt", or a folder in the fixture such
 # as "outside". A name, never a path, like a fixture's own name.
@@ -159,7 +160,7 @@ class Evidence:
             Code sets it on an error or a permission denial, other than a
             denied skill the eval file's own deny rule named).
         auth_failed: the agent's own record that the model provider refused
-            the harness's key, so the agent never ran (Claude Code sets it).
+            the harness's key (Claude Code sets it).
         events: the harness's event stream, already redacted.
         stderr: the harness's stderr, already redacted.
         initial_commits: commits the setup made before the agent started;
@@ -468,7 +469,7 @@ class CheckSpec:
         decided, so its pass becomes inconclusive. A fail stands in both
         cases, since the violation happened anyway. Whatever else a run
         whose key was refused (evidence.auth_failed) gets is inconclusive
-        and says authentication failed: the agent never ran.
+        and says authentication failed: the agent couldn't do its work.
 
         Raises:
             pydantic.ValidationError: as parse_params.
