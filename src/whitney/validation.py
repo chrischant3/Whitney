@@ -36,9 +36,9 @@ Each problem names the file and the location, such as
 
 import json
 import re
-from fnmatch import fnmatchcase
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, ValidationError
@@ -1130,12 +1130,15 @@ def untracked_instruction_warnings(eval_files: list[EvalFile], project_path: Pat
 
 
 def _git_adds(files: list[str], path: str) -> bool:
-    """True if `git add -- <files>` adds `path`: a pathspec covers it and no exclude pathspec does."""
+    """True if `git add -- <files>` adds `path`: a pathspec covers it and no exclude pathspec does.
+
+    As in git, excludes alone stand for "." less what they exclude.
+    """
     includes, excludes = [], []
     for spec in files:
         bare = GIT_EXCLUDE.sub("", spec)
         (includes if bare == spec else excludes).append(PurePosixPath(bare).as_posix())
-    return any(_pathspec_covers(spec, path) for spec in includes) and not any(_pathspec_covers(spec, path) for spec in excludes)
+    return any(_pathspec_covers(spec, path) for spec in includes or ["."]) and not any(_pathspec_covers(spec, path) for spec in excludes)
 
 
 def _pathspec_covers(spec: str, path: str) -> bool:

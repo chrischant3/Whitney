@@ -85,6 +85,7 @@ def test_validate_warns_about_the_instructions_a_git_commit_leaves_untracked_and
     ["*.md", ".claude"],
     [".", ":(exclude)README.md"],
     [".", ":!exports", ":^tmp"],
+    [":(exclude)exports"],
 ])
 def test_a_git_commit_that_covers_every_staged_instruction_gives_no_warning(paths, files):
     _eval_file(paths[1], _commit(*files))
@@ -97,6 +98,7 @@ def test_a_git_commit_that_covers_every_staged_instruction_gives_no_warning(path
     ([".", ":(exclude).claude"], "'.claude/skills/notes/SKILL.md'"),
     ([".", ":!CLAUDE.md"], "'CLAUDE.md'"),
     ([".", ":^docs/style.md"], "'docs/style.md'"),
+    ([":!CLAUDE.md"], "'CLAUDE.md'"),
     (["CLAUDE.m", "doc", ".claude/skill"], "'CLAUDE.md', 'docs/style.md', '.claude/skills/notes/SKILL.md'"),
 ])
 def test_each_staged_path_a_git_commit_leaves_out_is_named(paths, files, left):
