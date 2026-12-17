@@ -54,7 +54,7 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 # what the run will see. Inspect has no public name for this.
 from inspect_ai._util.dotenv import init_dotenv
 
-from whitney import targets, watch
+from whitney import claude_code, targets, watch
 from whitney.agent import redact
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
@@ -623,6 +623,9 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     missing = missing_credential(args.target, args.execution, args.api_key_env, model=args.model)
     if missing:
         raise CannotRun(missing)
+    refused = refused_credential(args.target, args.execution, args.api_key_env)
+    if refused:
+        raise CannotRun(refused)
     no_package = missing_package(args.target, args.execution)
     if no_package:
         raise CannotRun(no_package)
@@ -797,6 +800,25 @@ def missing_credential(
     if name is None:
         return None
     return None if environ.get(name) else f"{name} is not set; put it in .env or the environment"
+
+
+def refused_credential(
+    target: str, execution: str, api_key_env: str | None, environ: Mapping[str, str] = os.environ
+) -> str | None:
+    """Why the Anthropic API won't take a local claude-code run's key, or None.
+
+    Only a 401 counts (claude_code.key_refused); the message names the key's
+    variable, never its value. Other runs aren't checked: in Docker mode
+    Inspect calls the model with the key itself and reports a refusal, and
+    a kilo run's key may belong to any provider. Call after
+    missing_credential, which makes sure the variable is set.
+    """
+    if target != "claude-code" or execution != "local":
+        return None
+    name = api_key_env or "ANTHROPIC_API_KEY"
+    if not claude_code.key_refused(environ[name]):
+        return None
+    return f"the Anthropic API refused the key in {name} (401 Unauthorized); check it, or name another variable with --api-key-env"
 
 
 def missing_package(target: str, execution: str) -> str | None:

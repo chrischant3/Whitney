@@ -19,6 +19,8 @@ import importlib.resources
 import json
 import os
 import tempfile
+import urllib.error
+import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -49,6 +51,9 @@ DOCKER_HOME = "/tmp/claude-eval-home"  # empty, and made for each run: the conta
 BRIDGE_KEY = "sk-none"
 VERSION_TIMEOUT = 30  # seconds; as cli.VERSION_TIMEOUT: `--version` answers at once
 MAX_VERSION_LENGTH = 200  # as cli.MAX_VERSION_LENGTH: a long first line is something else
+KEY_CHECK_URL = f"{capture_proxy.CLAUDE_CODE_UPSTREAM}/v1/models"  # listing models calls none, so the check costs nothing
+KEY_CHECK_TIMEOUT = 15  # seconds
+API_VERSION = "2023-06-01"  # the anthropic-version header the API requires
 
 
 @agent
@@ -180,6 +185,22 @@ def claude_code(
         return state
 
     return execute_in_docker if execution == "docker" else execute
+
+
+def key_refused(key: str) -> bool:
+    """True if the Anthropic API answers 401 Unauthorized to `key` when asked for one model (KEY_CHECK_URL).
+
+    Any other answer, or none, is False: the key may still work, and if it
+    doesn't, the run's own results say so (_outcome's auth_failed).
+    """
+    request = urllib.request.Request(f"{KEY_CHECK_URL}?limit=1", headers={"x-api-key": key, "anthropic-version": API_VERSION})
+    try:
+        urllib.request.urlopen(request, timeout=KEY_CHECK_TIMEOUT).close()
+    except urllib.error.HTTPError as e:
+        return e.code == 401
+    except OSError:  # no answer: refused connection, DNS, timeout
+        return False
+    return False
 
 
 async def _container_version(sbox) -> str | None:

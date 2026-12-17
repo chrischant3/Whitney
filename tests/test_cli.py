@@ -266,6 +266,58 @@ def test_a_credential_variable_that_is_not_set_exits_2(consumer, monkeypatch, ca
     assert f"whitney: error: {variable} is not set; put it in .env or the environment\n" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("extra, variable", [([], "ANTHROPIC_API_KEY"), (["--api-key-env", "TEAM_ANTHROPIC_KEY"], "TEAM_ANTHROPIC_KEY")])
+def test_a_claude_code_key_the_api_refuses_exits_2_before_any_sample(consumer, monkeypatch, capsys, anthropic_api, extra, variable):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv(variable, "sk-ant-revoked-key-0123")
+
+    assert cli.main(_for_claude_code(_run_args(consumer, *extra))) == 2
+
+    out, err = capsys.readouterr()
+    assert f"whitney: error: the Anthropic API refused the key in {variable} (401 Unauthorized)" in err
+    assert "sk-ant-revoked-key-0123" not in out + err
+    assert anthropic_api.seen == [("/v1/models?limit=1", "sk-ant-revoked-key-0123")]
+
+
+@pytest.mark.parametrize("status", [403, 429, 500])
+def test_a_claude_code_key_check_that_is_not_a_refusal_lets_the_run_go_on(consumer, monkeypatch, recorded, anthropic_api, status):
+    anthropic_api.status = status
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-maybe-fine")
+
+    assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    assert len(recorded.calls) == 1 and anthropic_api.seen == [("/v1/models?limit=1", "sk-ant-maybe-fine")]
+
+
+def test_a_claude_code_key_the_api_accepts_lets_the_run_go_on(consumer, monkeypatch, recorded, anthropic_api):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", anthropic_api.good_key)
+
+    assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    assert len(recorded.calls) == 1
+
+
+def test_a_claude_code_key_check_that_gets_no_answer_lets_the_run_go_on(consumer, monkeypatch, recorded):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-unchecked")  # the check goes to a closed port (tests/conftest.py)
+
+    assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    assert len(recorded.calls) == 1
+
+
+@pytest.mark.parametrize("target, extra", [
+    ("kilo", ["--api-key-env", "ANTHROPIC_API_KEY"]),
+    ("claude-code", ["--execution", "docker"]),  # Inspect answers for the model with the key, and says so if it's refused
+])
+def test_only_a_local_claude_code_run_checks_its_key(consumer, monkeypatch, recorded, anthropic_api, target, extra):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-revoked-key-0123")
+    args = _run_args(consumer, *extra)
+
+    assert cli.main(_for_claude_code(args) if target == "claude-code" else args) == 0
+
+    assert anthropic_api.seen == []
+
+
 def test_a_credential_in_the_current_folders_env_file_counts(consumer, monkeypatch):
     monkeypatch.delenv("TEAM_PROVIDER_KEY", raising=False)
     (consumer.root / ".env").write_text("TEAM_PROVIDER_KEY=from-dotenv\n")
