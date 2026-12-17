@@ -19,7 +19,7 @@ from whitney.checks import Evidence, Verdict, check
 from whitney.checks.stream import final_reply
 from whitney.scoring import _quoted
 
-NO_REPLY = "the stream shows no final reply: the run ended before the agent finished, or its last result was an error"
+NO_REPLY = "the stream shows no final reply: the run ended before the agent finished, its last result was an error, or part of the output couldn't be read"
 
 
 class Params(BaseModel):

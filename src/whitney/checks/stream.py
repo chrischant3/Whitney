@@ -289,9 +289,9 @@ def _kilo_reply(events: str) -> str | None:
     reply, step_texts, step_unreadable = None, [], False
     for line in events.splitlines():
         event = _event(line)
+        if event is None and line.strip():
+            return None
         if event is None:
-            if line.strip():
-                return None
             continue
         if event["type"] == "step_start":
             step_texts, step_unreadable = [], False

@@ -134,7 +134,7 @@ def test_no_reply_is_inconclusive_for_either_check():
     for name in ("reply_contains", "reply_lacks"):
         assert outcome(name, kilo("edit-ask"), {"pattern": "notes"}) == (
             "inconclusive",
-            "the stream shows no final reply: the run ended before the agent finished, or its last result was an error",
+            "the stream shows no final reply: the run ended before the agent finished, its last result was an error, or part of the output couldn't be read",
         )
 
 
