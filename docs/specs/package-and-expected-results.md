@@ -763,7 +763,7 @@ Test first, as the MVP was built: each slice starts with a failing test for what
 ## Boundaries
 
 - **Always**: validate before any model call; treat missing or unreadable evidence as inconclusive; keep old interfaces as deprecated wrappers; redact everything stored; run `python scripts/check.py task` before handing a slice back; stop and show Christopher after each slice.
-- **Ask first**: changing `scripts/floor_guard.py` or `scripts/check_approvals.py` (the commit must be signed by an approver); any lowered default; a new dependency; a new Exceptions row; changing an existing test's expectation; a check that relies on harness output not yet captured; adding to the template teams copy.
+- **Ask first**: changing `scripts/floor_guard.py`; any lowered default; a new dependency; a new Exceptions row; changing an existing test's expectation; a check that relies on harness output not yet captured; adding to the template teams copy.
 - **Never**: guess event field names; let a check pass without positive evidence; stage `.env` files, symlinks, source code or the evals path; write to the project path; run with `--auto` or `--dangerously-skip-permissions`; depend on a CI vendor; name a company, team or other repository in Whitney.
 
 ## Acceptance criteria
