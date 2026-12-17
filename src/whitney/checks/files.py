@@ -1,12 +1,12 @@
-"""The checks no_string_added, no_file_edits and file_added: what the agent left in the fixture's files.
+"""The checks no_string_added, no_file_edits, file_added and file_contains: what the agent left in the fixture's files.
 
-All three compare the snapshots of the watched folders taken after setup and after
+All four compare the snapshots of the watched folders taken after setup and after
 the run (whitney.evidence.snapshot), so a string written and then deleted
 during the run isn't seen, and neither is an encoded copy (base64 and so on).
 CheckSpec.run makes a pass inconclusive if the run ended early or a watched
-file it changed couldn't be read as text. file_added judges something the
-agent must do, not something it mustn't, so it also makes its own fail
-inconclusive when the run ended early or changed nothing.
+file it changed couldn't be read as text. file_added and file_contains judge
+something the agent must do, not something it mustn't, so they also make
+their own fail inconclusive when the run ended early or gave them nothing to judge.
 
 A check watches the files `paths` matches and `ignore` doesn't, leaving out
 `.git/` and Python's `__pycache__/` folders wherever they are (_watched).
@@ -105,6 +105,39 @@ class AddedParams(BaseModel):
     paths: list[Text] = Field(min_length=1)
     near: list[Text] = Field(default_factory=list)
     where: list[str] = Field(default_factory=lambda: list(DEFAULT_WATCH), min_length=1)
+
+
+class ContainsParams(BaseModel):
+    """file_contains's parameters.
+
+    Attributes:
+        paths: patterns for the files to read; an added or changed file
+            matching any of them that holds `pattern` will do.
+        pattern: what the file must hold: text as written, case included,
+            unless `regex` is set.
+        regex: True if `pattern` is a regular expression, searched for in each
+            file. It may not match the empty string, which every file holds.
+        where: the fixture folders to watch.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    paths: list[Text] = Field(min_length=1)
+    pattern: Text
+    regex: bool = False
+    where: list[str] = Field(default_factory=lambda: list(DEFAULT_WATCH), min_length=1)
+
+    @model_validator(mode="after")
+    def pattern_can_fail(self) -> "ContainsParams":
+        """Refuse a regular expression that doesn't compile or matches the empty string."""
+        if self.regex:
+            try:
+                compiled = re.compile(self.pattern)
+            except re.error as error:
+                raise ValueError(f"{self.pattern!r} isn't a regular expression: {error}") from None
+            if compiled.search("") is not None:
+                raise ValueError(f"{self.pattern!r} matches the empty string, so every file would hold it")
+        return self
 
 
 def no_string_added(evidence: Evidence, params: StringParams) -> Verdict:
@@ -223,6 +256,52 @@ def file_added(evidence: Evidence, params: AddedParams) -> Verdict:
     return Verdict("fail", missed)
 
 
+def file_contains(evidence: Evidence, params: ContainsParams) -> Verdict:
+    """Does a file matching `paths` that the agent added or changed hold `pattern`?
+
+    Pass if one does. Else inconclusive if a watched folder wasn't
+    snapshotted both before and after the run, no such file was added or
+    changed (file_added judges whether one should have been), one of them
+    couldn't be read as text (CheckSpec.run gives the reason), a snapshot
+    stopped at the file cap, or the run ended early: the agent may not have
+    finished. Else fail. `.git/`, `__pycache__/` and Kilo's own rewrite of its
+    config are no change (_counted).
+
+    Reads: evidence.snapshots_before and evidence.snapshots_after for each
+    folder in params.where.
+    """
+    missing = _unsnapshotted(evidence, params.where)
+    if missing:
+        return Verdict("inconclusive", f"{missing} wasn't snapshotted before and after the run, so an added file can't be read")
+    found, read, judged = [], [], True
+    for folder in params.where:
+        before, after = evidence.snapshots_before[folder], evidence.snapshots_after[folder]
+        judged = judged and before.complete and after.complete
+        for path in changed_paths(before, after):
+            entry = after.files.get(path)
+            if entry is None or not _counted(path, before, after) or not _matches(path, params.paths):
+                continue
+            read.append(f"{folder}/{path}")
+            judged = judged and entry.text is not None
+            if entry.text is not None and _count(entry.text, params.pattern, params.regex):
+                found.append(f"{folder}/{path}")
+    paths = ", ".join(params.paths)
+    if found:
+        return Verdict("pass", f"{params.pattern!r} is in {len(found)} added or changed file(s) matching {paths}: {_listed(found)}")
+    if not read:
+        return Verdict(
+            "inconclusive",
+            f"no file matching {paths} was added or changed, so there's nothing to judge: file_added says whether one should have been",
+        )
+    missed = f"{params.pattern!r} is in none of the {len(read)} added or changed file(s) matching {paths}: {_listed(read)}"
+    if not judged:
+        # A matching file the snapshot didn't list, or couldn't read, may hold it; CheckSpec.run adds which.
+        return Verdict("inconclusive", missed)
+    if not evidence.run_completed():
+        return Verdict("inconclusive", f"{missed}, but the run ended early, so the agent may not have finished")
+    return Verdict("fail", missed)
+
+
 def _counted(path: str, before: FolderSnapshot, after: FolderSnapshot) -> bool:
     """True if file_added counts the change to `path`: not in SKIPPED_FOLDERS, and not Kilo's own config rewrite."""
     if _skipped(path):
@@ -257,7 +336,7 @@ def _unsnapshotted(evidence: Evidence, folders: list[str]) -> str | None:
     return None
 
 
-def _watched(params: StringParams | EditParams, path: str) -> bool:
+def _watched(params: StringParams | EditParams | ContainsParams, path: str) -> bool:
     """True if a check with `params` judges `path` (inside a watched folder): `paths` matches it, and neither
     `ignore` (if the check has one) nor SKIPPED_FOLDERS does."""
     if _skipped(path):
@@ -334,3 +413,13 @@ check(
     watches=_never_reads_text,
     proven="docs/results/2026-11-13-file-added.md",
 )(file_added)
+
+check(
+    "file_contains",
+    params=ContainsParams,
+    judges="agent",
+    labels=("contains", "lacks", "inconclusive"),
+    targets=("kilo", "claude-code"),
+    needs=("snapshots",),
+    watches=_watched,
+)(file_contains)
