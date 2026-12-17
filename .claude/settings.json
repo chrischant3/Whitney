@@ -12,7 +12,8 @@
       "source": {
         "source": "github",
         "repo": "thoughtbot/skills",
-        "ref": "4de93b79bb381e513bd7536b8cdd1bd75df7d475"
+        "ref": "main",
+        "sha": "4de93b79bb381e513bd7536b8cdd1bd75df7d475"
       }
     }
   },
