@@ -22,13 +22,12 @@ run (not a git repo, no merge base). Paths in .constraintsignore (one glob per
 line, each citing an Exceptions ID from CONSTRAINTS.md) are exempt from the
 pattern rules (suppressions, stubs, skips), because such files contain the
 strings the patterns look for; a test there still can't lose assertions or be
-deleted. A skip is allowed when a commit since the merge base says why, with
-a trailer line `Skip-reason: <test file> <reason>`; a new Exceptions row, a
-new ignore-file entry or a new `known_gap` citing that ID, is allowed once a
-human approves it in a commit message, `Exception-approved: E1, E2` (CI also
-requires that commit to be signed by an approver: scripts/check_approvals.py). Until
-then a new .constraintsignore glob doesn't take effect, so it can't hide what
-it covers.
+deleted. A skip, or a deleted test file, is allowed when a commit since the
+merge base says why, with a trailer line `Skip-reason: <test file> <reason>`;
+a new Exceptions row, a new ignore-file entry or a new `known_gap` citing that
+ID, is allowed once a human approves it in a commit message,
+`Exception-approved: E1, E2`. Until then a new .constraintsignore glob doesn't
+take effect, so it can't hide what it covers.
 
 Python port of the agent-skills constraint-driven-development floor-guard
 reference; keep its contract if you change the patterns.
@@ -116,7 +115,7 @@ def find_violations(
         removed: lines removed since the merge base.
         deleted: paths of files deleted since the merge base.
         ignore: path globs to skip (from .constraintsignore in the working tree).
-        skip_reasons: test files whose added skips a commit message explains.
+        skip_reasons: test files whose added skips, or deletion, a commit message explains.
         approved_exceptions: Exceptions IDs a commit message approves.
         gitleaksignore_text: the current .gitleaksignore, where an entry cites
             its Exceptions ID in the comment line above it.
@@ -174,7 +173,7 @@ def find_violations(
         if len(lost) > len(gained):
             flag("assertion-removed", lost[-1])
 
-    findings += [Finding("test-deleted", path, 0, "") for path in deleted if _is_test(path)]
+    findings += [Finding("test-deleted", path, 0, "") for path in deleted if _is_test(path) and path not in skip_reasons]
     findings += _lowered_thresholds(added, removed)
     findings += _lowered_eval_thresholds(added, removed)
     return findings

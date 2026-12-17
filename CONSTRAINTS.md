@@ -26,12 +26,13 @@ gitleaks with the rest of `check.py task` (`.github/workflows/checks.yml`).
 
 Human decisions are recorded as commit-message trailers, so they show up in review:
 - `Skip-reason: <test file> <why>` allows the skips added in that test file.
+- The same trailer allows deleting that test file, and it's the only thing that does, even for a test in `.constraintsignore`.
 - `Exception-approved: E3` allows a new Exceptions row. Only a human adds this line.
 - The same trailer allows a new entry in `.constraintsignore` (citing its ID inline, `path  # E3`) or `.gitleaksignore` (citing it in the comment line above the entry). Without it the entry is flagged, and a new `.constraintsignore` glob doesn't take effect.
 - A `.constraintsignore` path is exempt from the pattern rules (suppressions, stubs, skips) only. A test there still can't lose assertions or be deleted.
 - Anyone who can commit can write a trailer, agents included. Branch protection with a required human review is what makes the approval a human's.
-- A maintainer can't approve their own pull requests, so on a repository with one, a signature does that job: an approval counts only when the commit carrying it is signed by an approver. On every pull request into main, CI (`.github/workflows/floor-guard.yml`, check `floor-guard`) runs main's copy of the floor guard and of `scripts/check_approvals.py`. GitHub must show two kinds of commit as verified, and committed by an approver: each commit with an `Exception-approved:` trailer, and each commit that changes the workflow, the floor guard or the approval check. Approvers are the repository variable `APPROVERS`, comma-separated logins, or the repository's owner.
-- Sign approvals with a key on your GitHub account that an agent can't use, such as one that asks for a passphrase or a touch each time: `git commit --amend -S --no-edit --trailer "Exception-approved: E3"`.
+- A maintainer can't approve their own pull requests, and a local agent works through the maintainer's own GitHub login, so GitHub can't tell the agent's trailer from the maintainer's. Signed commits are not required (the standards repo's rule 13; signed approvals were retired on 2026-12-17, #132). Until the agent has an account of its own and the branch ruleset requires the owner's review (standards#20), the git-workflow gate and the permission deny rules keep trailers the maintainer's. They are guards, not a boundary, and that is accepted risk.
+- On every pull request into main, CI (`.github/workflows/floor-guard.yml`, check `floor-guard`) runs main's copy of the floor guard, so a pull request can't weaken the check that judges it.
 - The check only blocks once `floor-guard` is a required status check in the branch ruleset. An agent holding a token with admin rights on the repository could change the ruleset itself, so give agents a token without them.
 
 ## Enforced with numbers

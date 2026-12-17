@@ -1,5 +1,8 @@
 # Signed approvals
 
+> [!NOTE]
+> **Retired on 2026-12-17 (#132).** Whitney no longer checks that approvals are signed, in line with the standards repo's rule 13 ("Signed commits are not required"). The `floor-guard` check now runs only the floor guard, and CONSTRAINTS.md says what keeps a trailer the maintainer's until the agent has a GitHub account of its own (standards#20). Part 2 (a required check) and part 4 (an agent token without admin rights) still apply. Parts 1 and 3 describe the retired check and are kept for reference.
+
 [CONSTRAINTS.md](../CONSTRAINTS.md) records human decisions as commit-message trailers, such as `Exception-approved: E3`. Anyone who can commit can write a trailer, agents included. So on a repository where the person approving is also the pull request's author, an approval counts only when the commit carrying it is signed by an approver. The `floor-guard` check (`.github/workflows/floor-guard.yml`) enforces that on every pull request into `main`.
 
 This guide sets that up so that an agent can't produce an approval, even one running as your own operating-system user. It takes about 45 minutes and has four parts:
