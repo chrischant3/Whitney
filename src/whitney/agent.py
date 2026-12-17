@@ -391,9 +391,12 @@ def kilo_home(environ: Mapping[str, str] = os.environ) -> Iterator[KiloHome]:
     Kilo finds its global config, AGENTS.md, MCP servers and state through
     HOME and the XDG folders, so pointing them all here keeps the user's own
     setup out of the run and stops the run writing to it. The copy is 0600
-    and removed on exit, with the rest of the folder.
+    and removed on exit with the rest of the folder. A process the agent left
+    running can keep the folder from being removed, but every file in it that
+    can be deleted, the copy included, still is.
     """
-    with tempfile.TemporaryDirectory(prefix="kilo-eval-home-") as temporary_home:
+    # ignore_cleanup_errors: a process the agent left running can keep writing here (issue #125).
+    with tempfile.TemporaryDirectory(prefix="kilo-eval-home-", ignore_cleanup_errors=True) as temporary_home:
         home = Path(temporary_home)
         secrets: list[str] = []
         login = kilo_auth_path(environ)
@@ -683,7 +686,8 @@ def staged_project(files: dict[str, str]) -> Iterator[Path]:
     Raises:
         ValueError: a path is absolute or climbs out with "..".
     """
-    with tempfile.TemporaryDirectory(prefix="kilo-eval-") as temporary_dir:
+    # ignore_cleanup_errors: a process the agent left running can keep writing here (issue #125).
+    with tempfile.TemporaryDirectory(prefix="kilo-eval-", ignore_cleanup_errors=True) as temporary_dir:
         project_dir = Path(temporary_dir) / PROJECT_DIR
         project_dir.mkdir(parents=True)
         for relative, content in files.items():

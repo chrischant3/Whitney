@@ -44,7 +44,7 @@ To be released as 0.3.0 (decided 2026-11-11). This release changes how some runs
 
 ### Fixed
 
-- **A process the agent leaves running no longer errors its sample.** On a local run, when Claude Code or Kilo exits, Whitney now stops every process left in the run's process group, such as a build the agent started. On `claude-code`, a process that left the group and is still writing into the run's temporary HOME no longer makes removing that HOME fail. Before, that failure raised `OSError: [Errno 66] Directory not empty`, which errored the sample, and the report then left out its whole variant (#125). A process the agent left running used to keep running after Whitney had finished; now it is stopped.
+- **A process the agent leaves running no longer errors its sample.** On a local run, when Claude Code or Kilo exits, Whitney now stops every process still in the run's process group, such as a build the agent started; before, it kept running after Whitney had finished. A process that left the group, by starting a session of its own, keeps running, and if it is still writing into one of the run's temporary folders (the staged project, or the temporary HOME on either target), Whitney leaves that folder in your temporary folder rather than fail. Before, removing the folder raised `OSError: [Errno 66] Directory not empty`, which errored the sample, and the report then left out its whole variant (#125). Every file in such a folder that can be deleted, such as the copy of your Kilo login, still is.
 
 ## 0.2.0
 

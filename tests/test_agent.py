@@ -9,7 +9,7 @@ from inspect_ai.model import ChatMessageUser
 
 from whitney.agent import COMPOSE_FILE, _append_final_message, _run_kilo, _run_local
 
-# Above the largest pid Linux (4,194,304) or macOS (99,998) gives out, so killing the
+# Above any pid Linux (whose limit is 4,194,304) or macOS (99,998) gives out, so killing the
 # process group the runner kills after a run (agent.run_process) finds no group.
 NO_SUCH_PROCESS = 4_194_305
 
