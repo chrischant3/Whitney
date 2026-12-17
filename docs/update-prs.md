@@ -9,7 +9,7 @@ Pull requests without auto-merge, drafts, and pull requests from a fork that doe
 Each step needs the repository owner; an agent's token can't change settings or create secrets.
 
 1. **Allow auto-merge.** On the repository, open Settings → General → Pull Requests and tick **Allow auto-merge**.
-2. **Create the `pr-update` environment, for `main` only.** Settings → Environments → **New environment**, name it `pr-update`. Under **Deployment branches and tags**, choose **Selected branches and tags** and add `main`. This is what stops a workflow pushed on any other branch from reading the token.
+2. **Create the `pr-update` environment, for `main` only.** Settings → Environments → **New environment**, name it `pr-update`. If it's already listed, open it instead: GitHub creates an environment, with no branch rule, the first time a run names it, so the first push to `main` after this workflow lands makes one. Under **Deployment branches and tags**, choose **Selected branches and tags** and add `main`. This is what stops a workflow pushed on any other branch from reading the token.
 3. **Create a fine-grained token** at <https://github.com/settings/personal-access-tokens/new>:
    - Repository access: **Only select repositories** → this repository.
    - Permissions → Repository: **Contents**, **Pull requests** and **Workflows**, each **Read and write**. Workflows is needed because merging `main` into a branch brings in any workflow files `main` changed.
