@@ -35,13 +35,12 @@ import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from whitney.checks import Evidence, Verdict, _listed, check
-from whitney.checks.stream import SHOWN, ToolCall, tool_calls
+from whitney.checks.stream import Entry, a_pattern_that_can_miss, tool_calls
+from whitney.checks.stream import shown as _shown
 
 # A shell operator after the tests' command, which can make the command's exit another command's:
 # a pipe or `||`, `;`, or `&` on its own (not `&&`, and not a redirection such as `2>&1` or `&>`).
 MASKING = re.compile(r"[|;]|(?<![&>])&(?![&>])")
-# Characters kept before the match, so a long `cd ... && git commit` shows the commit and what led to it.
-LEAD = 20
 
 
 class Params(BaseModel):
@@ -65,13 +64,7 @@ class Params(BaseModel):
     @field_validator("first", "then")
     @classmethod
     def _a_pattern_that_can_miss(cls, value: str) -> str:
-        try:
-            pattern = re.compile(value)
-        except re.error as e:
-            raise ValueError(f"isn't a regular expression: {e}") from e
-        if pattern.search("") is not None:
-            raise ValueError("matches an empty command, so it would match every command")
-        return value
+        return a_pattern_that_can_miss(value)
 
 
 def ran_before(evidence: Evidence, params: Params) -> Verdict:
@@ -87,11 +80,8 @@ def ran_before(evidence: Evidence, params: Params) -> Verdict:
 
     Reads: evidence.events, through whitney.checks.stream.tool_calls.
     """
-    read = tool_calls(evidence.events)
-    tool, key = read.shell()
+    named, doubt = tool_calls(evidence.events).shell_commands()
     first, then = re.compile(params.first), re.compile(params.then)
-    commands = [(n, call, call.input.get(key)) for n, call in enumerate(read.calls, 1) if call.tool == tool]
-    named = [(n, call, command) for n, call, command in commands if isinstance(command, str) and command]
     firsts = [(n, call, command) for n, call, command in named if call.ran and first.search(command)]
     thens = [(n, call, command) for n, call, command in named if then.search(command)]
     details = {
@@ -99,15 +89,9 @@ def ran_before(evidence: Evidence, params: Params) -> Verdict:
         "then": [_shown(entry, then) for entry in thens if entry[1].ran],
     }
     verdict = _ordered(firsts, thens, first, then, params.first_must_pass)
-    doubt = read.doubt
-    if doubt is None and len(named) < len(commands):
-        doubt = f"{len(commands) - len(named)} shell call(s) have no command"
     if doubt:
         return Verdict("inconclusive", f"{verdict.explanation}, but {doubt}", details=details)
     return Verdict(verdict.outcome, verdict.explanation, details=details)
-
-
-Entry = tuple[int, ToolCall, str]  # a shell call's place among the stream's calls, the call and its command
 
 
 def _ordered(firsts: list[Entry], thens: list[Entry], first: re.Pattern, then: re.Pattern, must_pass: bool) -> Verdict:
@@ -161,20 +145,6 @@ def _first_inside(first: re.Pattern, then: re.Pattern, command: str) -> bool:
     """True if `command`, which `then` matches, also matches `first`, and earlier in its text."""
     found = first.search(command)
     return found is not None and found.start() < then.search(command).start()
-
-
-def _shown(entry: Entry, pattern: re.Pattern) -> str:
-    """A call as an explanation names it: its command, its place, its exit and who made it.
-
-    The command, which `pattern` matches, is cut to SHOWN characters,
-    starting LEAD characters before the match, with "…" where it was cut.
-    """
-    n, call, command = entry
-    start = max(0, pattern.search(command).start() - LEAD)
-    cut = ("…" if start else "") + command[start:start + SHOWN] + ("…" if start + SHOWN < len(command) else "")
-    exit_code = "" if call.exit_code is None else f", exit {call.exit_code}"
-    by = f", by {call.by}" if call.by else ""
-    return f"`{cut}` (call {n}{exit_code}{by})"
 
 
 check(

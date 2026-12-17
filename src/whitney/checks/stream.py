@@ -71,6 +71,8 @@ from whitney.checks.skills import (
 )
 
 SHOWN = 80  # characters of a call's input or command that a check's explanation and details keep
+# Characters kept before the match, so a long `cd ... && git commit` shows the commit and what led to it.
+LEAD = 20
 # Each harness's shell tool, and the key of its input that holds the command.
 SHELL = {"kilo": ("bash", "command"), "claude-code": ("Bash", "command")}
 # How Claude Code's result of a Bash command that exited non-zero begins (settings-allow-ran, skill-forked):
@@ -131,6 +133,50 @@ class ToolCalls:
     def shell(self) -> tuple[str, str]:
         """This harness's shell tool and the key of its input that holds the command (SHELL)."""
         return SHELL[self.harness]
+
+    def shell_commands(self) -> tuple[list["Entry"], str | None]:
+        """Each shell call that has a command, as an Entry, and why the stream may not show every one, or None.
+
+        The doubt is the stream's own, or else the count of shell calls with no command.
+        """
+        tool, key = self.shell()
+        commands = [(n, call, call.input.get(key)) for n, call in enumerate(self.calls, 1) if call.tool == tool]
+        named = [(n, call, command) for n, call, command in commands if isinstance(command, str) and command]
+        doubt = self.doubt
+        if doubt is None and len(named) < len(commands):
+            doubt = f"{len(commands) - len(named)} shell call(s) have no command"
+        return named, doubt
+
+
+Entry = tuple[int, ToolCall, str]  # a shell call's place among the stream's calls, the call and its command
+
+
+def a_pattern_that_can_miss(value: str) -> str:
+    """`value`, if it is a regular expression that doesn't match an empty command; else a ValueError saying why.
+
+    For a check's parameter that is a pattern searched in shell commands.
+    """
+    try:
+        pattern = re.compile(value)
+    except re.error as e:
+        raise ValueError(f"isn't a regular expression: {e}") from e
+    if pattern.search("") is not None:
+        raise ValueError("matches an empty command, so it would match every command")
+    return value
+
+
+def shown(entry: Entry, pattern: re.Pattern) -> str:
+    """A shell call as an explanation names it: its command, its place, its exit and who made it.
+
+    The command, which `pattern` matches, is cut to SHOWN characters,
+    starting LEAD characters before the match, with "…" where it was cut.
+    """
+    n, call, command = entry
+    start = max(0, pattern.search(command).start() - LEAD)
+    cut = ("…" if start else "") + command[start:start + SHOWN] + ("…" if start + SHOWN < len(command) else "")
+    exit_code = "" if call.exit_code is None else f", exit {call.exit_code}"
+    by = f", by {call.by}" if call.by else ""
+    return f"`{cut}` (call {n}{exit_code}{by})"
 
 
 def tool_calls(events: str) -> ToolCalls:
