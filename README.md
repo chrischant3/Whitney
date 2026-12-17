@@ -268,7 +268,7 @@ Kilo's own `kilo` provider can't talk to the bridge, so in Docker mode Kilo is t
 
 Claude Code runs on your machine and calls the Anthropic API with your key.
 
-1. Put the key in `.env` at the repo root (gitignored), or export it: `ANTHROPIC_API_KEY=sk-ant-...`. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`.
+1. Put the key in `.env` at the repo root (gitignored), or export it: `ANTHROPIC_API_KEY=sk-ant-...`. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`. Before the first sample, `whitney run` asks the API to list one model with the key (no model is called), and stops with exit 2 if the API refuses it.
 2. Run the evals:
 
    ```bash
