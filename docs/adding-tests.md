@@ -273,6 +273,14 @@ For example, `examples/consumer/evals/rules/data-handling-md.json` commits every
 ]
 ```
 
+The files Whitney stages from the project are in `project/` before setup runs, so a `git_commit` commits only those of them it names. On `claude-code`, commit the staged `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/` folders and imported files too: left untracked, they're the first thing the agent's `git status` shows, which a real project never does. Agents have stopped to ask whether to commit them, or deleted them to "clean" the tree. Commit everything, keeping out what must stay untracked with git's `:(exclude)` pathspec, as `examples/consumer/evals/claude-md.json` does:
+
+```json
+{"step": "git_commit", "files": [".", ":(exclude)exports"]}
+```
+
+Files the fixture's `.gitignore` names, such as `.env`, stay out of `"."`. Prefer `"."` to naming the staged files: a variant that removes one, such as the baseline removing `CLAUDE.md`, would make `git add` fail on the missing path. `whitney validate` warns when a `claude-code` eval file's `git_commit` leaves any of them out. It doesn't count `AGENTS.md`, which `kilo` stages too and has always left untracked, and it doesn't change the exit code.
+
 ## Checks
 
 `whitney checks` lists every check with its parameters and their defaults, its outcomes, its targets and its gate. Its last line for each check names the write-up of a real run in which the check failed, or says "not yet": a check that has only ever passed in real runs hasn't been shown able to fail in one.
