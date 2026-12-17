@@ -48,6 +48,9 @@ under tests/data/claude-code-events/):
 The order is the order in which the stream lists the calls. Two calls made
 in one step are taken in the order the step lists them, though the harness
 may have run them together.
+
+final_reply() reads the same streams for what the agent said when it
+stopped, for reply_contains and reply_lacks (whitney.checks.reply).
 """
 
 import re
@@ -233,6 +236,59 @@ def _claude_call(use_id: str, tool: str, given: dict[str, Any], error: str | Non
     if exited is None:
         return ToolCall(tool, given, False, None, None, by, error, use_id)
     return ToolCall(tool, given, True, False, int(exited.group(1)), by, error, use_id)
+
+
+def final_reply(events: str) -> str | None:
+    """What the agent said when it stopped, Kilo's or Claude Code's, or None if the stream shows no reply.
+
+    Claude Code: the `result` field of the stream's last `result` event, if its
+    `subtype` is "success" and `is_error` is false. A run with a background
+    subagent prints two, and the last is the answer given after it finished
+    (subagent-description); a subagent's own text is never in `result`. Any
+    other last result (max turns, an error such as an invalid key) is no reply.
+
+    Kilo: the text parts of the last step whose `step_finish` reason is
+    "stop", joined with line breaks; a stop step with no text part is an empty
+    reply. The last text in the stream won't do: in edit-ask the run ended
+    with an error after a step of tool calls, whose text only says what the
+    agent was about to do. A text part that isn't a string leaves the step unread.
+
+    Args:
+        events: the harness's event stream, one JSON event a line.
+    """
+    if _is_claude_codes(events):
+        return _claude_reply(events)
+    return _kilo_reply(events)
+
+
+def _claude_reply(events: str) -> str | None:
+    """final_reply for Claude Code's stream."""
+    results = [event for event in map(lambda line: _event(line, ("result",)), events.splitlines()) if event]
+    last = results[-1] if results else {}
+    reply = last.get("result")
+    finished = last.get("subtype") == "success" and last.get("is_error") is False
+    return reply if finished and isinstance(reply, str) else None
+
+
+def _kilo_reply(events: str) -> str | None:
+    """final_reply for Kilo's stream."""
+    reply, texts = None, []  # texts: the current step's text parts, or None once one isn't a string
+    for event in filter(None, map(_event, events.splitlines())):
+        if event["type"] == "step_start":
+            texts = []
+        elif event["type"] == "text":
+            part = event.get("part")
+            said = part.get("text") if isinstance(part, dict) else None
+            texts = texts + [said] if isinstance(said, str) and texts is not None else None
+        elif event["type"] == "step_finish" and _stopped(event):
+            reply = None if texts is None else "\n".join(texts)
+    return reply
+
+
+def _stopped(event: dict) -> bool:
+    """True if a `step_finish` event says its step ended with the agent's reply ("stop")."""
+    part = event.get("part")
+    return isinstance(part, dict) and part.get("reason") == "stop"
 
 
 def _words(content: Any) -> str:
