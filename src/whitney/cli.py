@@ -786,7 +786,7 @@ def missing_credential(
     api_key_env, are refused when the task is built.
     """
     if target == "claude-code" and execution == "local":
-        name = api_key_env or "ANTHROPIC_API_KEY"
+        name = claude_code.key_variable(api_key_env)
     elif execution == "local":
         name = api_key_env
     elif model.startswith("kilo/"):
@@ -815,7 +815,7 @@ def refused_credential(
     """
     if target != "claude-code" or execution != "local":
         return None
-    name = api_key_env or "ANTHROPIC_API_KEY"
+    name = claude_code.key_variable(api_key_env)
     if not claude_code.key_refused(environ[name]):
         return None
     return f"the Anthropic API refused the key in {name} (401 Unauthorized); check it, or name another variable with --api-key-env"

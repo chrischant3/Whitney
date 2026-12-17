@@ -15,6 +15,7 @@ eval grants only the permissions the task needs, through --settings.
 """
 
 import asyncio
+import http.client
 import importlib.resources
 import json
 import os
@@ -52,8 +53,8 @@ BRIDGE_KEY = "sk-none"
 VERSION_TIMEOUT = 30  # seconds; as cli.VERSION_TIMEOUT: `--version` answers at once
 MAX_VERSION_LENGTH = 200  # as cli.MAX_VERSION_LENGTH: a long first line is something else
 KEY_CHECK_URL = f"{capture_proxy.CLAUDE_CODE_UPSTREAM}/v1/models"  # listing models calls none, so the check costs nothing
-KEY_CHECK_TIMEOUT = 15  # seconds
-API_VERSION = "2023-06-01"  # the anthropic-version header the API requires
+KEY_CHECK_TIMEOUT_SECONDS = 15
+ANTHROPIC_VERSION_HEADER = "2023-06-01"
 
 
 @agent
@@ -188,18 +189,26 @@ def claude_code(
     return execute_in_docker if execution == "docker" else execute
 
 
+def key_variable(api_key_env: str | None) -> str:
+    """The variable holding a local run's Anthropic key: api_key_env (--api-key-env), else ANTHROPIC_API_KEY."""
+    return api_key_env or "ANTHROPIC_API_KEY"
+
+
 def key_refused(key: str) -> bool:
     """True if the Anthropic API answers 401 Unauthorized to `key` when asked for one model (KEY_CHECK_URL).
 
     Any other answer, or none, is False: the key may still work, and if it
     doesn't, the run's own results say so (_outcome's auth_failed).
     """
-    request = urllib.request.Request(f"{KEY_CHECK_URL}?limit=1", headers={"x-api-key": key, "anthropic-version": API_VERSION})
+    headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION_HEADER}
+    request = urllib.request.Request(f"{KEY_CHECK_URL}?limit=1", headers=headers)
     try:
-        urllib.request.urlopen(request, timeout=KEY_CHECK_TIMEOUT).close()
+        urllib.request.urlopen(request, timeout=KEY_CHECK_TIMEOUT_SECONDS).close()
     except urllib.error.HTTPError as e:
         return e.code == 401
-    except OSError:  # no answer: refused connection, DNS, timeout
+    # No answer: a refused connection, DNS or a timeout (OSError); a reply that isn't HTTP; or a key
+    # Python won't put in a header, such as one ending in a newline, whose error would quote it.
+    except (OSError, http.client.HTTPException, ValueError):
         return False
     return False
 

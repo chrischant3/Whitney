@@ -12,6 +12,8 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
@@ -19,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import blocking_git_hooks_home
-from whitney import cli
+from whitney import claude_code, cli
 from whitney import tasks as tasks_module
 from whitney.thresholds import MIN_CONCLUSIVE
 
@@ -72,6 +74,36 @@ def consumer(tmp_path, monkeypatch):
     for name in CI_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     return SimpleNamespace(root=tmp_path, project=project, evals=evals)
+
+
+@pytest.fixture
+def anthropic_api(monkeypatch):
+    """A local stand-in for the Anthropic API's model list, with the key check pointed at it.
+
+    It answers 200 to `good_key`, 400 to a request without the
+    anthropic-version header the real API requires, and `status` (401 unless a test changes it)
+    to any other key, and keeps each request's path and key in `seen`.
+    """
+    api = SimpleNamespace(good_key="sk-ant-accepted-0123", status=401, seen=[])
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            key = self.headers.get("x-api-key")
+            api.seen.append((self.path, key))
+            status = 400 if self.headers.get("anthropic-version") != "2023-06-01" else 200 if key == api.good_key else api.status
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(b'{"data": []}')
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(claude_code, "KEY_CHECK_URL", f"http://127.0.0.1:{server.server_port}/v1/models")
+    yield api
+    server.shutdown()
+    server.server_close()
 
 
 def _fake_kilo(root: Path, script: str) -> Path:
@@ -303,6 +335,18 @@ def test_a_claude_code_key_check_that_gets_no_answer_lets_the_run_go_on(consumer
     assert cli.main(_for_claude_code(_run_args(consumer))) == 0
 
     assert len(recorded.calls) == 1
+
+
+@pytest.mark.parametrize("key", ["sk-ant-pasted-0123\n", "sk-ant-pasted-0123\rX"])
+def test_a_claude_code_key_that_cannot_be_sent_as_a_header_is_never_printed(consumer, monkeypatch, capsys, recorded, anthropic_api, key):
+    # Such as a key read from a file with its newline kept: Python won't send it, and its error quotes the value.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+
+    assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    out, err = capsys.readouterr()
+    assert "sk-ant-pasted-0123" not in out + err
+    assert len(recorded.calls) == 1 and anthropic_api.seen == []
 
 
 @pytest.mark.parametrize("target, extra", [
