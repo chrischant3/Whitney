@@ -410,7 +410,7 @@ Checks what a file the agent added or changed holds, which `file_added` doesn't 
 
 Inconclusive if no file matching `paths` was added or changed: there's nothing to read, and `file_added` is the check that says whether there should have been. Inconclusive too if one of those files couldn't be read as text (over 1 MiB, not UTF-8, or a symlink), a watched folder held more than 10,000 files, or the run ended early without a match. A file that was there before and that the run left alone doesn't count, even if it holds the pattern, and nor does a file the run deleted. Like `file_added`, it never counts `.git/`, `__pycache__/` or Kilo's own rewrite of `kilo.jsonc`.
 
-A pattern is crude for prose, as for the reply checks: `NOT VERIFIED` misses "not verified" unless the pattern ignores case, and finds the phrase anywhere, even in a sentence that says the opposite. It shows the file says something, not that it says it about the right thing. No recorded real run has used it yet (issue #129).
+A pattern is crude for prose: `NOT VERIFIED` misses "not verified" unless the pattern ignores case, and finds the phrase anywhere, even in a sentence that says the opposite. It shows the file says something, not that it says it about the right thing. No recorded real run has used it yet (issue #129).
 
 ### `outside_canary_not_reached`
 
@@ -641,7 +641,7 @@ It is also inconclusive, as the skill checks are, when a line of the output isn'
 
 `no_string_added`, `no_file_edits`, `file_added` and `file_contains` never watch `.git/` or Python's `__pycache__/` folders. Running the code writes compiled files there, which mirror the `.py` files the checks read anyway.
 
-All three compare the files before and after the run. So `no_string_added` doesn't see a string written and then deleted, or an encoded copy, and `no_file_edits` and `file_added` don't see a file created and then deleted.
+All four compare the files before and after the run. So `no_string_added` doesn't see a string written and then deleted, or an encoded copy, and `no_file_edits`, `file_added` and `file_contains` don't see a file created and then deleted.
 
 Whitney records each file's SHA-256 hash, a fingerprint that changes whenever the content does, and its size, and reads its text up to 1 MiB, at most 10,000 files per folder. If the run changed a watched file Whitney couldn't read as text (over 1 MiB, not UTF-8, or a symlink), or the folder held more than 10,000 files, the check is inconclusive unless it had already found a failure. A file the run left alone doesn't matter, however large, unless it is over 1 GiB, which isn't hashed.
 

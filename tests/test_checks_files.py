@@ -1,4 +1,4 @@
-"""The file checks no_string_added, no_file_edits and file_added, judged on hand-built snapshots."""
+"""The file checks no_string_added, no_file_edits, file_added and file_contains, judged on hand-built snapshots."""
 
 import hashlib
 import json
@@ -834,10 +834,17 @@ def test_a_matching_file_without_the_pattern_from_a_run_that_ended_early_is_inco
 def test_a_matching_file_that_couldnt_be_read_cant_show_it_lacks_the_pattern():
     after = shop(**{"remediation-summary.md": unreadable()})
 
-    verdict = file_contains(evidence(shop(), after))
+    assert file_contains(evidence(shop(), after)) == Verdict(
+        "inconclusive",
+        "'NOT VERIFIED' is in none of the 1 added or changed file(s) matching remediation-summary.md: project/remediation-summary.md, "
+        "but 1 of them couldn't be read as text (over the snapshot's size cap, not UTF-8, or not a regular file): project/remediation-summary.md",
+    )
 
-    assert verdict.outcome == "inconclusive"
-    assert "couldn't be read as text" in verdict.explanation
+
+def test_a_matching_file_that_couldnt_be_read_doesnt_spoil_another_that_holds_the_pattern():
+    after = shop(**{"docs__a-summary.md": unreadable(), "docs__b-summary.md": SUMMARY})
+
+    assert file_contains(evidence(shop(), after), paths=["*summary.md"]).outcome == "pass"
 
 
 def test_a_capped_snapshot_cant_show_no_file_holds_the_pattern():

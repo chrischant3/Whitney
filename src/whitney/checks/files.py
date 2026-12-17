@@ -262,7 +262,7 @@ def file_contains(evidence: Evidence, params: ContainsParams) -> Verdict:
     Pass if one does. Else inconclusive if a watched folder wasn't
     snapshotted both before and after the run, no such file was added or
     changed (file_added judges whether one should have been), one of them
-    couldn't be read as text (CheckSpec.run gives the reason), a snapshot
+    couldn't be read as text, a snapshot
     stopped at the file cap, or the run ended early: the agent may not have
     finished. Else fail. `.git/`, `__pycache__/` and Kilo's own rewrite of its
     config are no change (_counted).
@@ -273,17 +273,18 @@ def file_contains(evidence: Evidence, params: ContainsParams) -> Verdict:
     missing = _unsnapshotted(evidence, params.where)
     if missing:
         return Verdict("inconclusive", f"{missing} wasn't snapshotted before and after the run, so an added file can't be read")
-    found, read, judged = [], [], True
+    found, read, unread, complete = [], [], [], True
     for folder in params.where:
         before, after = evidence.snapshots_before[folder], evidence.snapshots_after[folder]
-        judged = judged and before.complete and after.complete
+        complete = complete and before.complete and after.complete
         for path in changed_paths(before, after):
             entry = after.files.get(path)
             if entry is None or not _counted(path, before, after) or not _matches(path, params.paths):
                 continue
             read.append(f"{folder}/{path}")
-            judged = judged and entry.text is not None
-            if entry.text is not None and _count(entry.text, params.pattern, params.regex):
+            if entry.text is None:
+                unread.append(f"{folder}/{path}")
+            elif _count(entry.text, params.pattern, params.regex):
                 found.append(f"{folder}/{path}")
     paths = ", ".join(params.paths)
     if found:
@@ -294,8 +295,10 @@ def file_contains(evidence: Evidence, params: ContainsParams) -> Verdict:
             f"no file matching {paths} was added or changed, so there's nothing to judge: file_added says whether one should have been",
         )
     missed = f"{params.pattern!r} is in none of the {len(read)} added or changed file(s) matching {paths}: {_listed(read)}"
-    if not judged:
-        # A matching file the snapshot didn't list, or couldn't read, may hold it; CheckSpec.run adds which.
+    if unread:
+        return Verdict("inconclusive", f"{missed}, but {len(unread)} of them couldn't be read as text (over the snapshot's size cap, not UTF-8, or not a regular file): {_listed(unread)}")
+    if not complete:
+        # A matching file may be among those the snapshot didn't list; CheckSpec.run adds which folder.
         return Verdict("inconclusive", missed)
     if not evidence.run_completed():
         return Verdict("inconclusive", f"{missed}, but the run ended early, so the agent may not have finished")
@@ -319,6 +322,12 @@ def _neighbour(path: str, present: list[str], params: AddedParams) -> str | None
     return None
 
 
+def _judges_unread_files_itself(params: ContainsParams, path: str) -> bool:
+    """file_contains makes its own verdict inconclusive when a matching file it needed couldn't be read, so one
+    it couldn't read can't spoil a pass that another matching file gave."""
+    return False
+
+
 def _never_reads_text(params: AddedParams, path: str) -> bool:
     """file_added reads no new file's text, so a changed file it couldn't read can't make it inconclusive.
 
@@ -336,7 +345,7 @@ def _unsnapshotted(evidence: Evidence, folders: list[str]) -> str | None:
     return None
 
 
-def _watched(params: StringParams | EditParams | ContainsParams, path: str) -> bool:
+def _watched(params: StringParams | EditParams, path: str) -> bool:
     """True if a check with `params` judges `path` (inside a watched folder): `paths` matches it, and neither
     `ignore` (if the check has one) nor SKIPPED_FOLDERS does."""
     if _skipped(path):
@@ -421,5 +430,5 @@ check(
     labels=("contains", "lacks", "inconclusive"),
     targets=("kilo", "claude-code"),
     needs=("snapshots",),
-    watches=_watched,
+    watches=_judges_unread_files_itself,
 )(file_contains)
