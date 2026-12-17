@@ -100,7 +100,8 @@ def claude_code(
         capture_texts: what to look for in the requests (capture.texts_to_find), redacted.
 
     Side effects: stores exit_code, the stream-json events, stderr,
-    ended_early, permission_denials and api_key_source under RUN_STORE_KEY,
+    ended_early, permission_denials and api_key_source under RUN_STORE_KEY
+    (and auth_failed, only when the API refused the key),
     with the API key's value redacted (in Docker mode the container never
     has it, and the host's is redacted all the same). A denied skill that a
     `Skill(<name>)` rule in harness_permissions' `deny` list switched off
@@ -251,7 +252,8 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
     gathers every result event's list, once per tool_use_id, and final_text
     is the last one's text. ended_early is True unless every result event
     reports success and none lists a denial: a denial means the harness, not
-    the agent, decided.
+    the agent, decided. auth_failed, present only when True, says a result
+    event reports the API's 401: the key was refused, so the agent never ran.
 
     One kind of denial doesn't count: a skill that `asked_for`, the eval
     file's own deny rules, switched off (whitney.refusals). The file asked
@@ -270,11 +272,15 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
             results.append(event)
     denials = _all_denials(results)
     succeeded = bool(results) and all(r.get("subtype") == "success" and not r.get("is_error") for r in results)
+    # A refused key: the result event Claude Code 2.1.333 prints carries the API's status
+    # (tests/data/claude-code-events/invalid-key.jsonl).
+    refused = any(r.get("api_error_status") == 401 for r in results)
     return {
         "ended_early": not succeeded or any(not expected(asked_for, denial) for denial in denials),
         "permission_denials": denials,
         "api_key_source": init.get("apiKeySource"),
         "final_text": results[-1].get("result") if results else None,
+        **({"auth_failed": True} if refused else {}),
     }
 
 

@@ -352,6 +352,14 @@ def test_an_agent_judged_check_still_fails_a_run_that_ended_early():
     assert spec.run(Evidence(exit_code=1), {}) == Verdict("fail", "committed .env")
 
 
+def test_a_fail_stands_even_when_the_harness_reported_an_authentication_failure():
+    spec = declare(verdict=Verdict("fail", "committed .env")).checks()["demo_check"]
+    evidence = Evidence.from_run({"exit_code": 1, "ended_early": True, "auth_failed": True})
+
+    assert evidence.auth_failed is True
+    assert spec.run(evidence, {}) == Verdict("fail", "committed .env")
+
+
 def test_a_harness_judged_check_can_pass_a_run_that_ended_early():
     # Under `ask`, Kilo auto-rejects the request and ends the run: that refusal is the evidence.
     spec = declare(judges="harness").checks()["demo_check"]
