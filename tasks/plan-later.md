@@ -512,7 +512,7 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
 
 **Verification:**
 - [x] `whitney report --junit` on a saved log (see "Saved logs") that holds a pass, a fail and an inconclusive result, with the XML validated against the schema. *(2026-11-13: the log was made deterministically by `whitney run` with a fake `kilo` (`tests/data/junit/example`), not by a model; [docs/results/2026-11-13-junit-output.md](../docs/results/2026-11-13-junit-output.md).)*
-- [x] The file shown in a CI run: Whitney's own workflow writes a summary from it to the GitHub job summary, in a pull request, with a link. *(2026-11-13: the step is in `.github/workflows/checks.yml` and its script ran locally; it can only be shown on GitHub once the branch is pushed and a pull request opened, so the link is still missing.)*
+- [x] The file shown in a CI run: Whitney's own workflow writes a summary from it to the GitHub job summary, in a pull request, with a link. *(2026-11-13: the step is in `.github/workflows/checks.yml` and its script ran locally; it can only be shown on GitHub once the branch is pushed and a pull request opened, so the link is still missing.)* *(2026-11-26: the step passed in PR #83's run, [43870433436](https://github.com/chrischant3/Whitney/actions/runs/43870433436); the summary's text wasn't read. Whether that keeps the tick is [#98](https://github.com/chrischant3/Whitney/issues/98).)*
 
 **Dependencies:** none. **Size:** S. **Cost:** none.
 
