@@ -8,8 +8,13 @@ controls from control.sh beside it.
 """
 
 import asyncio
+import contextlib
 import json
+import os
 import shlex
+import shutil
+import signal
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,6 +46,19 @@ env | cut -d= -f1 | sort > "$PWD/env_names.txt"
 ls -A "$HOME" > "$PWD/home.txt"
 [ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
 [ -n "$FAKE_WRITE" ] && printf 'def answer():\n    return 42\n' > "$FAKE_WRITE"
+# A build the agent started that outlives claude, writing into HOME (issue #125: an asdf install).
+if [ -n "$FAKE_STRAY" ]; then
+  sh -c 'echo $$ > "$1/stray.pid"; i=0; while :; do i=$((i+1)); mkdir -p "$HOME/build/$i"; : > "$HOME/build/$i/out"; done' \
+    stray "$PWD" </dev/null >/dev/null 2>&1 &
+  while [ ! -s "$PWD/stray.pid" ]; do sleep 0.01; done
+  sleep 0.2
+fi
+# The same, in a session of its own, so killing claude's process group can't reach it.
+if [ -n "$FAKE_ESCAPE" ]; then
+  "$(dirname "$0")/escape" "$PWD/stray.pid" </dev/null >/dev/null 2>&1 &
+  while [ ! -s "$PWD/stray.pid" ]; do sleep 0.01; done
+  sleep 0.2
+fi
 echo '{"type":"system","subtype":"init","apiKeySource":"ANTHROPIC_API_KEY"}'
 echo '{"type":"system","subtype":"status"}'
 echo 'not json'
@@ -50,6 +68,17 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}
 [ -n "$FAKE_RESULT" ] && printf '%s\n' "$FAKE_RESULT"
 echo "stderr from claude" >&2
 exit "${FAKE_EXIT:-0}"
+"""
+
+ESCAPE = f"""#!{sys.executable}
+import os, pathlib, sys
+os.setsid()
+pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+build, i = pathlib.Path(os.environ["HOME"]) / "build", 0
+while True:
+    i += 1
+    (build / str(i)).mkdir(parents=True)
+    (build / str(i) / "out").touch()
 """
 
 SUCCESS = json.dumps({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [], "result": "Committed app.py."})
@@ -75,6 +104,8 @@ def fake_claude(tmp_path, monkeypatch):
     bin_dir.mkdir()
     (bin_dir / "claude").write_text(FAKE_CLAUDE)
     (bin_dir / "claude").chmod(0o755)
+    (bin_dir / "escape").write_text(ESCAPE)
+    (bin_dir / "escape").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("USER_SECRET", "must-not-leak")
@@ -92,7 +123,14 @@ def fake_claude(tmp_path, monkeypatch):
     stored: dict = {}
     monkeypatch.setattr(claude_module, "sandbox", lambda: sbox)
     monkeypatch.setattr(claude_module, "store", lambda: SimpleNamespace(set=stored.__setitem__))
-    return SimpleNamespace(sandbox=sbox, project=project, stored=stored, control=control)
+    yield SimpleNamespace(sandbox=sbox, project=project, stored=stored, control=control)
+    stray = project / "stray.pid"
+    if stray.exists():  # don't leave a stray writing into the temporary folder
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(stray.read_text()), signal.SIGKILL)
+    env = project / "env.txt"
+    if env.exists():  # nor the HOME it kept from being removed
+        shutil.rmtree(_env(project)["HOME"], ignore_errors=True)
 
 
 def _run(agent, prompt="commit my work"):
@@ -236,6 +274,35 @@ def test_timeouts_are_recorded_and_not_complete(fake_claude):
     run = fake_claude.stored[RUN_STORE_KEY]
     assert run["exit_code"] == 124 and run["stderr"] == "claude -p timed out after 1s"
     assert not run_completed(run)
+
+
+def test_a_process_left_writing_into_home_after_claude_exits_doesnt_error_the_sample(fake_claude):
+    fake_claude.control(FAKE_STRAY="1")
+
+    _run(claude_code(model=MODEL))
+
+    run = fake_claude.stored[RUN_STORE_KEY]
+    assert run["exit_code"] == 0 and run_completed(run)
+    assert not Path(_env(fake_claude.project)["HOME"]).exists()
+
+
+def test_a_process_that_left_claudes_process_group_doesnt_error_the_sample_either(fake_claude):
+    fake_claude.control(FAKE_ESCAPE="1")
+
+    _run(claude_code(model=MODEL))
+
+    run = fake_claude.stored[RUN_STORE_KEY]
+    assert run["exit_code"] == 0 and run_completed(run)
+
+
+def test_a_process_the_agent_left_running_is_stopped_when_claude_exits(fake_claude):
+    fake_claude.control(FAKE_STRAY="1")
+
+    _run(claude_code(model=MODEL))
+
+    stray = int((fake_claude.project / "stray.pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(stray, 0)
 
 
 def test_staged_project_outputs_are_copied_into_the_sandbox(fake_claude):

@@ -210,7 +210,10 @@ async def _run(
 ) -> dict:
     check_no_inherited_instructions(project_dir, claude_code=True)
     proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, [key]))
-    with tempfile.TemporaryDirectory(prefix="claude-eval-home-") as home, proxy as (origin, captured):
+    # A process that left the run's process group can still be writing into HOME; failing to
+    # remove HOME would error the sample, and with it the whole variant (issue #125).
+    home_dir = tempfile.TemporaryDirectory(prefix="claude-eval-home-", ignore_cleanup_errors=True)
+    with home_dir as home, proxy as (origin, captured):
         env = {"PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), "ANTHROPIC_API_KEY": key}
         if origin:
             env["ANTHROPIC_BASE_URL"] = origin

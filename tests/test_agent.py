@@ -9,6 +9,10 @@ from inspect_ai.model import ChatMessageUser
 
 from whitney.agent import COMPOSE_FILE, _append_final_message, _run_kilo, _run_local
 
+# Above the largest pid Linux (4,194,304) or macOS (99,998) gives out, so killing the
+# process group the runner kills after a run (agent.run_process) finds no group.
+NO_SUCH_PROCESS = 4_194_305
+
 
 def test_local_run_sets_pwd_to_sandbox_project():
     class Sandbox:
@@ -51,6 +55,7 @@ def test_local_agent_materializes_config_files_and_sets_pwd(monkeypatch):
 
     class Process:
         returncode = 0
+        pid = NO_SUCH_PROCESS
 
         async def communicate(self):
             return b"event", b""
@@ -154,6 +159,7 @@ def test_local_agent_gives_kilo_the_provider_key_overlay(monkeypatch):
 
     class Process:
         returncode = 0
+        pid = NO_SUCH_PROCESS
 
         async def communicate(self):
             return b"", b""
@@ -311,6 +317,7 @@ def test_a_named_agent_reaches_kilo_when_the_project_is_staged_locally(monkeypat
 
     class Process:
         returncode = 0
+        pid = NO_SUCH_PROCESS
 
         async def communicate(self):
             return b"", b""

@@ -754,6 +754,9 @@ async def run_process(
         # alone it would keep running tools and calling the model.
         _kill_process_group(process.pid)
         raise
+    # A tool the agent started can outlive it, such as a build still writing
+    # into the run's temporary HOME, which then can't be removed (issue #125).
+    _kill_process_group(process.pid)
     return {
         "exit_code": process.returncode,
         "events": stdout.decode(errors="replace"),
