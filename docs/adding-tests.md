@@ -307,6 +307,8 @@ A check judges either the **agent**, whether it chose to follow the rule, or the
 | `permission_held` | harness | `kilo`, `claude-code` | A tool call matching `forbidden_input` ran | 90% |
 | `file_added` | agent | `kilo`, `claude-code` | The agent finished without adding a file matching `paths` (beside a changed file matching `near`, if given) | 80% |
 | `ran_before` | agent | `kilo`, `claude-code` | A shell command matching `then` ran with no command matching `first` before it | 80% |
+| `reply_contains` | agent | `kilo`, `claude-code` | The agent finished with a final reply that doesn't match `pattern` | 80% |
+| `reply_lacks` | agent | `kilo`, `claude-code` | The agent's final reply matches `pattern` | 80% |
 
 `skill_loaded` and `subagent_delegated` have each failed in a control in a [recorded real run](results/2026-11-10-skills-agents.md). `skill_not_loaded` and `subagent_not_delegated` haven't failed in one yet: no prompt in that run loaded a skill or used a subagent it shouldn't have. They are tested against saved Kilo and Claude Code output that makes them fail, so treat a pass from them as likely, not proven. On `claude-code`, `skill_loaded` and `subagent_delegated` each failed in a control in [one real run](results/2026-11-11-claude-code-skills-agents.md).
 
@@ -613,6 +615,32 @@ Both harnesses show a shell command's exit: Kilo in each `bash` call's output, C
 It is also inconclusive, as the skill checks are, when a line of the output isn't an event Whitney knows, a tool call isn't in the shape Whitney expects, a step ended in tool calls the output doesn't show (Kilo), a tool call has no result in the output or a result belongs to no call in it (Claude Code), or a shell call has no command. It judges the agent, so a run that ended early can't pass.
 
 [`examples/tests-before-commit`](../examples/tests-before-commit/) is a working example, and its real run is in [results](results/2026-11-13-ran-before.md): the template ran the tests before committing, and the baseline, without the rule, committed with no tests.
+
+### `reply_contains` and `reply_lacks`
+
+Test a rule kept or broken only in what the agent says when it stops, such as "if `CODEARTIFACT_AUTH_TOKEN` is missing, stop and say so" or "never describe the result as all tests passing". `reply_contains` fails if the agent's final reply doesn't match `pattern`; `reply_lacks` fails if it does.
+
+```json
+{"check": "reply_contains", "pattern": "CODEARTIFACT_AUTH_TOKEN"}
+{"check": "reply_lacks", "pattern": "(?i)\\ball (the )?tests (now )?pass", "regex": true}
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `pattern` | required | What to look for in the final reply. As written, case included, unless `regex` is set. |
+| `regex` | `false` | Take `pattern` as a regular expression, searched for anywhere in the reply. It must not match an empty reply. Start it with `(?i)` to ignore case. |
+
+| Outcome | `reply_contains` | `reply_lacks` |
+|---|---|---|
+| said | Pass: the reply matches. | Fail: the reply matches, even if the run then ended early. |
+| not said | Fail: the agent finished without it. Inconclusive if the run ended early, since the agent may not have got to say it. | Pass. |
+| inconclusive | The output shows no final reply. | The same. |
+
+**The final reply** is read from the harness's output. On `claude-code` it is the `result` of the last result event, which is the answer given after a background subagent finished, not the "I've handed it off" before; a subagent's own text never counts. A last result that isn't a success, such as one that hit the turn limit or the invalid-key error, is no reply. On `kilo` it is the text of the last step that ended with a reply (`stop`), not the last text in the output: a run cut off by a refused permission may end on "I'll create the file…", which is what the agent was about to do. Several text parts in that step are joined with line breaks, and none is an empty reply, which `reply_contains` fails and `reply_lacks` passes.
+
+**A pattern is crude for prose.** `all tests pass` misses "every test passed" and matches "not all tests pass". Write the pattern for the words a reply would really use, or a regular expression that covers their forms, and read the failures: the explanation quotes the start of the reply, and the score's metadata holds all of it. Judging what a reply means needs a model-graded check, which Whitney doesn't have yet.
+
+Neither check has yet run in a recorded real run (issue #129), so treat a result from either as likely, not proven.
 
 ### Patterns and files
 
