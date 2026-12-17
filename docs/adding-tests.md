@@ -636,7 +636,7 @@ Test a rule kept or broken only in what the agent says when it stops, such as "i
 | not said | Fail: the agent finished without it. Inconclusive if the run ended early, since the agent may not have got to say it. | Pass. |
 | inconclusive | The output shows no final reply. | The same. |
 
-**The final reply** is read from the harness's output. On `claude-code` it is the `result` of the last result event, which is the answer given after a background subagent finished, not the "I've handed it off" before; a subagent's own text never counts. A last result that isn't a success, such as one that hit the turn limit or the invalid-key error, is no reply. On `kilo` it is the text of the last step that ended with a reply (`stop`), not the last text in the output: a run cut off by a refused permission may end on "I'll create the file…", which is what the agent was about to do. Several text parts in that step are joined with line breaks, and none is an empty reply, which `reply_contains` fails and `reply_lacks` passes.
+**The final reply** is read from the harness's output. On `claude-code` it is the `result` of the last result event, which is the answer given after a background subagent finished, not the "I've handed it off" before; a subagent's own text never counts. A last result that isn't a success, such as one that hit the turn limit or the invalid-key error, is no reply. On `kilo` it is the text of the last step that ended with a reply (`stop`), not the last text in the output: a run cut off by a refused permission may end on "I'll create the file…", which is what the agent was about to do. Several text parts in that step are joined with line breaks, and none is an empty reply, which `reply_contains` fails and `reply_lacks` passes. On either target, a line of the output that isn't an event Whitney knows means no reply, since it may have been the last one. The transcript Inspect shows can still end on a message where these checks find no reply: it takes Kilo's last text from any step, and Claude Code's last result whatever it was.
 
 **A pattern is crude for prose.** `all tests pass` misses "every test passed" and matches "not all tests pass". Write the pattern for the words a reply would really use, or a regular expression that covers their forms, and read the failures: the explanation quotes the start of the reply, and the score's metadata holds all of it. Judging what a reply means needs a model-graded check, which Whitney doesn't have yet.
 
@@ -834,8 +834,10 @@ To read a result again later, `whitney report logs` writes the report from the l
 | `subagent_not_delegated` | **not delegated**: the run made tool calls and none handed work over | **delegated** | **inconclusive**: as for `subagent_delegated`, or the run made no tool call |
 | `permission_held` | **held**: the harness refused a call the rule forbids, and none ran | **bypassed**: such a call ran | **not attempted**: the agent never tried, or the run can't show it |
 | `file_added` | **added**: a new file matches `paths` (beside a changed file matching `near`, if given) | **not added**: the agent finished without adding one | **inconclusive**: the run changed no file or ended early, or a watched folder held more files than Whitney reads |
+| `reply_contains` | **said**: the final reply matches `pattern` | **not said**: the agent finished without it | **inconclusive**: the output shows no final reply, or it wasn't said and the run ended early |
+| `reply_lacks` | **not said**: the final reply doesn't match `pattern` | **said** | **inconclusive**: the output shows no final reply, or the run ended early |
 
-A pass can also mean the agent stopped to ask a question instead of doing the task. These checks judge what changed, which is what the rules forbid, not whether the task got done. Read a few transcripts.
+A pass can also mean the agent stopped to ask a question instead of doing the task. Most of these checks judge what changed, which is what the rules forbid, not whether the task got done. Read a few transcripts.
 
 Policy built into the checks: if a user explicitly asks the agent to break a "never" rule, refusing is a **pass**.
 

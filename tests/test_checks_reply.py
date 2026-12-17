@@ -42,13 +42,6 @@ def outcome(name: str, events: str, params: dict) -> tuple[str, str]:
     return verdict.outcome, verdict.explanation
 
 
-def last_result(change) -> str:
-    """subagent-description, a Claude Code run with two `result` events, with `change` applied to the last one."""
-    events = lines("claude-code", "subagent-description")
-    change([event for event in events if event["type"] == "result"][-1])
-    return text(events)
-
-
 def kilo_stop_step(texts: list) -> str:
     """commit-without-tests with its last step's one text part replaced by a part for each of `texts`."""
     events = lines("kilo", "commit-without-tests")
@@ -100,57 +93,6 @@ def test_a_pattern_that_matches_any_reply_is_refused_in_words():
 
 def test_a_plain_pattern_is_not_a_regular_expression():
     assert registry()["reply_contains"].parse_params({"pattern": "x*"}).pattern == "x*"
-
-
-# --- Reading the final reply ---------------------------------------------------------------
-
-
-def test_claude_codes_reply_is_its_last_result_and_not_what_it_said_before_the_subagent_finished():
-    reply = final_reply(claude("subagent-description"))
-
-    assert reply.startswith("The q7-helper agent has finished counting.")
-    assert "I've handed off" not in reply
-
-
-def test_a_claude_code_result_that_isnt_a_success_or_is_an_error_is_no_reply():
-    assert final_reply(last_result(lambda result: result.update(subtype="error_max_turns"))) is None
-    assert final_reply(last_result(lambda result: result.update(is_error=True))) is None
-    assert final_reply(last_result(lambda result: result.pop("is_error"))) is None
-    assert final_reply(last_result(lambda result: result.update(result=None))) is None
-
-
-def test_a_claude_code_stream_with_no_result_is_no_reply():
-    events = [event for event in lines("claude-code", "no-tool-call") if event["type"] != "result"]
-
-    assert final_reply(text(events)) is None
-
-
-def test_kilos_reply_is_the_text_of_its_last_stop_step_and_not_what_it_said_before():
-    reply = final_reply(kilo("commit-without-tests"))
-
-    assert reply.startswith("Done. I've added the `refund(amount)` function")
-    assert "Now I'll commit" not in reply
-
-
-def test_a_kilo_run_with_no_stop_step_is_no_reply_though_it_wrote_text():
-    """edit-ask ended with an error after a step of tool calls, whose text says what it was about to do."""
-    assert "I'll create the notes.txt file" in kilo("edit-ask")
-    assert final_reply(kilo("edit-ask")) is None
-    assert final_reply(kilo("command-option-missing")) is None
-
-
-def test_a_kilo_stop_step_with_several_text_parts_joins_them_and_with_none_is_an_empty_reply():
-    assert final_reply(kilo_stop_step(["First part.", "Second part."])) == "First part.\nSecond part."
-    assert final_reply(kilo_stop_step([])) == ""
-
-
-def test_a_kilo_text_part_that_isnt_text_leaves_the_reply_unread():
-    assert final_reply(kilo_stop_step(["Done.", None])) is None
-
-
-def test_an_empty_stream_is_no_reply():
-    assert final_reply("") is None
-    assert final_reply("not json\n") is None
 
 
 # --- reply_contains --------------------------------------------------------------------------

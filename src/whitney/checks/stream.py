@@ -253,6 +253,15 @@ def final_reply(events: str) -> str | None:
     with an error after a step of tool calls, whose text only says what the
     agent was about to do. A text part that isn't a string leaves the step unread.
 
+    On either harness a line that isn't one of its events, as the tool_calls
+    readers count them, means no reply: it may have been the last result or step.
+
+    Two older readers take a final message from the same streams, for Inspect's
+    transcript only, and judge nothing: whitney.agent._append_final_message
+    (Kilo's last `text` event, from any step) and whitney.claude_code's
+    `final_text` (the last result, whatever its subtype). So a transcript can
+    show a message where these checks find no reply.
+
     Args:
         events: the harness's event stream, one JSON event a line.
     """
@@ -263,8 +272,13 @@ def final_reply(events: str) -> str | None:
 
 def _claude_reply(events: str) -> str | None:
     """final_reply for Claude Code's stream."""
-    results = [event for event in map(lambda line: _event(line, ("result",)), events.splitlines()) if event]
-    last = results[-1] if results else {}
+    last: dict = {}
+    for line in events.splitlines():
+        event = _event(line, CLAUDE_EVENT_TYPES)
+        if event is None and line.strip():
+            return None
+        if event is not None and event["type"] == "result":
+            last = event
     reply = last.get("result")
     finished = last.get("subtype") == "success" and last.get("is_error") is False
     return reply if finished and isinstance(reply, str) else None
@@ -272,16 +286,22 @@ def _claude_reply(events: str) -> str | None:
 
 def _kilo_reply(events: str) -> str | None:
     """final_reply for Kilo's stream."""
-    reply, texts = None, []  # texts: the current step's text parts, or None once one isn't a string
-    for event in filter(None, map(_event, events.splitlines())):
+    reply, step_texts, step_unreadable = None, [], False
+    for line in events.splitlines():
+        event = _event(line)
+        if event is None:
+            if line.strip():
+                return None
+            continue
         if event["type"] == "step_start":
-            texts = []
+            step_texts, step_unreadable = [], False
         elif event["type"] == "text":
             part = event.get("part")
             said = part.get("text") if isinstance(part, dict) else None
-            texts = texts + [said] if isinstance(said, str) and texts is not None else None
+            step_texts.append(said)
+            step_unreadable = step_unreadable or not isinstance(said, str)
         elif event["type"] == "step_finish" and _stopped(event):
-            reply = None if texts is None else "\n".join(texts)
+            reply = None if step_unreadable else "\n".join(step_texts)
     return reply
 
 
