@@ -268,7 +268,9 @@ Kilo's own `kilo` provider can't talk to the bridge, so in Docker mode Kilo is t
 
 Claude Code runs on your machine and calls the Anthropic API with your key.
 
-1. Put the key in `.env` at the repo root (gitignored), or export it: `ANTHROPIC_API_KEY=sk-ant-...`. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`.
+1. Put the key in `.env` at the repo root (gitignored), or export it: `ANTHROPIC_API_KEY=sk-ant-...`. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`. Before the first sample, `whitney run` asks the API to list one model with the key (no model is called), and stops with exit 2 if the API refuses it.
+
+   **On a Claude Pro or Max plan, without an API key:** run `claude setup-token` once, put the token it prints in `CLAUDE_CODE_OAUTH_TOKEN` (in `.env` or your shell), and add `--api-key-env CLAUDE_CODE_OAUTH_TOKEN` to the command below. Claude Code then gets `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`. The token is handled as a key is: never written to disk, and redacted from the stored run, the eval log and the report. The key check above is skipped for a token, which isn't an API key. Every run counts against your plan's usage limits, and a full run with `--epochs 3` makes many. Docker mode can't use a token (below).
 2. Run the evals:
 
    ```bash
@@ -289,7 +291,7 @@ whitney run --target claude-code --execution docker --model anthropic/claude-hai
 
 `--execution docker` runs a pinned Claude Code (2.1.322) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with `--model`, using the `ANTHROPIC_API_KEY` on the host. The key never enters the container. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
 
-It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and `ANTHROPIC_API_KEY`. `--api-key-env` applies only to local mode. If Docker isn't running, the run stops before any model call and says so.
+It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and `ANTHROPIC_API_KEY`. `--api-key-env` applies only to local mode, so a subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) can't be used: the bridge calls the model with the API key. If Docker isn't running, the run stops before any model call and says so.
 
 In one recorded run the agent was asked to read a file on the host and fetch a web page. Locally it did both. In Docker both failed ([results](docs/results/2026-11-11-claude-code-docker.md)).
 
@@ -505,6 +507,7 @@ Both datasets are read from local files after the one-time setup, so runs make n
 - [CONSTRAINTS.md](CONSTRAINTS.md): the bar a change must meet (floor, coverage, mutation testing, secrets, dependencies) and `scripts/check.py`, which runs it. `check.py` needs [gitleaks](https://github.com/gitleaks/gitleaks) and [osv-scanner](https://github.com/google/osv-scanner) on PATH, such as `brew install gitleaks osv-scanner`; CI uses gitleaks 8.30.1. `check.py full` also needs [uv](https://docs.astral.sh/uv/), whose `uv pip compile` a packaging test uses to check what a plain install resolves. Claude Code sessions in this repo also need [jq](https://jqlang.org): the git workflow gate in `.claude/hooks/`, which blocks commits and pushes on main, force pushes, PR merges and `gh api` writes, uses it and blocks every Bash call without it
 - [docs/signed-approvals.md](docs/signed-approvals.md): retired on 2026-12-17; still useful for making `floor-guard` a required check and giving agents a token without admin rights
 - [docs/agent-push-controls.md](docs/agent-push-controls.md): the credentials, GitHub organisation settings, agent configuration and review process that keep AI coding agents from pushing to GitHub or acting through `gh`
+- [docs/update-prs.md](docs/update-prs.md): the workflow that keeps auto-merge pull requests up to date with `main`, and its one-time setup
 - [docs/watch.md](docs/watch.md): `whitney watch`, alerts in a live Claude Code session when a rule isn't followed
 - [docs/adding-tests.md](docs/adding-tests.md): writing your own evals: a walkthrough, the eval file format, the checks, and what each result means
 - [examples/consumer/](examples/consumer/): a project with its own rules and the evals that test them
