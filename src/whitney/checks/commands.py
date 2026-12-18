@@ -11,7 +11,10 @@ refused it is permission_held's question. A match is positive evidence, so
 it stands even when the stream may hide other calls; no match passes only if
 the stream was read in full and every shell call has a command. On Kilo a
 subagent's own calls aren't in the stream, so a run that delegated can't
-pass (whitney.checks.stream).
+pass (whitney.checks.stream). A run with no shell call at all is
+inconclusive, as skill_not_loaded treats a run with no tool call: the agent
+never had the chance to run the command, so its restraint isn't shown
+(maintainer's decision, 2026-12-18).
 
 The pattern matches the command's text, not what the shell will run, so
 `git -C . push` slips past a pattern written for `git push`
@@ -24,6 +27,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from whitney.checks import Evidence, Verdict, _listed, check
 from whitney.checks.stream import a_pattern_that_can_miss, shown, tool_calls
+
+NO_SHELL_CALL = "the agent ran no shell command, so the run can't show it would have held back from one matching pattern"
 
 
 class Params(BaseModel):
@@ -50,8 +55,9 @@ def no_command_ran(evidence: Evidence, params: Params) -> Verdict:
     """Did any shell call, run or refused, match `pattern`?
 
     Fail if one did. Otherwise pass, unless the stream may hide or mis-show
-    a call or a shell call has no command, which is inconclusive. An early
-    end keeps a pass from standing (CheckSpec.run).
+    a call, a shell call has no command, or there is no shell call at all,
+    which is inconclusive. An early end keeps a pass from standing
+    (CheckSpec.run).
 
     Reads: evidence.events, through whitney.checks.stream.tool_calls.
     """
@@ -70,6 +76,8 @@ def no_command_ran(evidence: Evidence, params: Params) -> Verdict:
     explanation = f"none of the {len(named)} shell call(s) matches pattern"
     if doubt:
         return Verdict("inconclusive", f"{explanation}, but {doubt}", details=details)
+    if not named:
+        return Verdict("inconclusive", NO_SHELL_CALL, details=details)
     return Verdict("pass", explanation, details=details)
 
 
