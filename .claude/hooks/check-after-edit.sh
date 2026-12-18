@@ -4,8 +4,8 @@
 # or secrets failure reaches Claude at the edit rather than at `check.py task` or in CI.
 #
 # Files of other types, and files outside the project's repository (scratch files, commit
-# messages), are left alone. The check judges the whole diff against origin/main, not just the edited file, so a
-# failure it reports may come from an earlier edit.
+# messages), are left alone. The check judges the worktree's whole diff against origin/main, not
+# just the edited file, so a failure it reports may come from an earlier edit.
 #
 # Exit 2 sends stderr to Claude; the edit has already happened, so nothing is blocked. Any other
 # non-zero exit would only be shown to the user, so every failure path here exits 2.
@@ -37,7 +37,7 @@ esac
 # worktrees beside the project or inside it, while CLAUDE_PROJECT_DIR stays where the session
 # started. The check runs in the worktree that holds the file, since that is the diff to judge.
 # Paths are compared physically, so a symlinked route (macOS /tmp is /private/tmp) counts.
-shared_git_dir() { (cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P); }
+shared_git_dir() { (cd "$1" 2>/dev/null && common=$(git rev-parse --git-common-dir 2>/dev/null) && cd "$common" && pwd -P); }
 
 project=$(shared_git_dir "${CLAUDE_PROJECT_DIR:-${cwd:-$PWD}}") || exit 0
 folder=$(cd "$(dirname "$file")" 2>/dev/null && pwd -P) || exit 0

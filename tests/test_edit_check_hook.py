@@ -125,6 +125,18 @@ def test_a_file_in_another_repository_is_not_checked(project, tmp_path):
     assert not (project / "check-ran").exists()
 
 
+def test_nothing_is_checked_when_the_project_is_not_a_git_repository(tmp_path):
+    plain = (tmp_path / "plain").resolve()
+    (plain / "scripts").mkdir(parents=True)
+    (plain / "scripts" / "check.py").write_text(FAKE_CHECK)
+    (plain / "check-fails").touch()
+
+    result = run_hook(plain, str(plain / "app.py"))
+
+    assert (result.returncode, result.stderr) == (0, "")
+    assert not (plain / "check-ran").exists()
+
+
 @pytest.mark.parametrize("where", ["sibling", "nested"])
 def test_an_edit_in_a_worktree_of_the_project_runs_that_worktrees_check(project, tmp_path, where):
     # Agents edit in worktrees beside the project (../Whitney-issue-<n>) or in it (.claude/worktrees/),
