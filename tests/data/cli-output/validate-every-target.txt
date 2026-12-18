@@ -1,4 +1,6 @@
 exit 0
 --- stderr
 --- stdout
-evals: 2 eval file(s), 0 problem(s), 0 warning(s)
+warning: evals/claude-md.json: defaults.setup: its git_commit leaves 'CLAUDE.md' untracked on claude-code, so the agent's git status shows them as new files, as a real project wouldn't; commit everything with "files": ["."], adding ":(exclude)<path>" for what must stay untracked
+warning: evals/team-rules-md.json: defaults.setup: its git_commit leaves 'CLAUDE.md' untracked on claude-code, so the agent's git status shows them as new files, as a real project wouldn't; commit everything with "files": ["."], adding ":(exclude)<path>" for what must stay untracked
+evals: 2 eval file(s), 0 problem(s), 2 warning(s)

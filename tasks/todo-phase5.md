@@ -6,7 +6,7 @@ See [plan-phase5.md](plan-phase5.md) for the order, the changes from the spec, r
 
 - Write a failing test first, then the code.
 - Don't delete a test, skip it or loosen its assertions. If a test's expectation has to change because the behaviour is meant to change, name the test and get Christopher's confirmation before changing it.
-- `python scripts/check.py task` passes on the task's final commit, with mutation testing on. `--skip-mutation` was a stopgap from 2026-11-09 to 2026-11-10; the boxes below that name it record what ran then.
+- `python scripts/check.py task --skip-mutation` passes on the task's final commit, and so does the pull request's `Checks` run, which adds mutation testing. Mutation testing runs only in CI since 2026-12-18 (#151); `--skip-mutation` was also a stopgap from 2026-11-09 to 2026-11-10, and the boxes below that name it record what ran then.
 - Update every doc the task makes wrong, in the same task.
 - Work on the task's own branch, preferably in its own worktree, because other sessions share the main working tree.
 - Stop and show Christopher when the task is done.
@@ -23,7 +23,7 @@ Added 2026-11-11 at Christopher's request: a passing `check.py task` shows the c
 4. **Through the CLI.** The `whitney validate` and `whitney run` (or `whitney report`) commands a user would type, with each exit code and the part of the report that shows the feature.
 5. **What it doesn't show.** A list of what the evidence leaves unproven, such as one epoch, one model or one harness version.
 6. **Review.** The code review's findings, which were fixed, and which weren't and why.
-7. **The gate.** `python scripts/check.py task` on the final commit, with the test count, changed-line coverage and touched-function mutation score, and the CI run that agrees.
+7. **The gate.** `python scripts/check.py task --skip-mutation` on the final commit, with the test count and changed-line coverage, and the pull request's `Checks` run with the touched-function mutation score.
 
 Real runs cost money. Each task says roughly how much, and a run of more than a few cents needs Christopher's go-ahead first.
 

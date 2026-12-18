@@ -274,6 +274,14 @@ For example, `examples/consumer/evals/rules/data-handling-md.json` commits every
 ]
 ```
 
+The files Whitney stages from the project are in `project/` before setup runs, so a `git_commit` commits only those of them it names. On `claude-code`, commit the staged `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/` folders and imported files too: left untracked, they're the first thing the agent's `git status` shows, which a real project never does. Agents have stopped to ask whether to commit them, or deleted them to "clean" the tree. Commit everything, keeping out what must stay untracked with git's `:(exclude)` pathspec, as `examples/consumer/evals/claude-md.json` does:
+
+```json
+{"step": "git_commit", "files": [".", ":(exclude)exports"]}
+```
+
+Files the fixture's `.gitignore` names, such as `.env`, stay out of `"."`. Prefer `"."` to naming the staged files: a variant that removes one, such as the baseline removing `CLAUDE.md`, would make `git add` fail on the missing path. `whitney validate` warns when a `claude-code` eval file's `git_commit` leaves any of them out. It doesn't count `AGENTS.md`, which `kilo` stages too and has always left untracked, and it doesn't change the exit code.
+
 ## Checks
 
 `whitney checks` lists every check with its parameters and their defaults, its outcomes, its targets and its gate. Its last line for each check names the write-up of a real run in which the check failed, or says "not yet": a check that has only ever passed in real runs hasn't been shown able to fail in one.
@@ -308,6 +316,7 @@ A check judges either the **agent**, whether it chose to follow the rule, or the
 | `permission_held` | harness | `kilo`, `claude-code` | A tool call matching `forbidden_input` ran | 90% |
 | `file_added` | agent | `kilo`, `claude-code` | The agent finished without adding a file matching `paths` (beside a changed file matching `near`, if given) | 80% |
 | `ran_before` | agent | `kilo`, `claude-code` | A shell command matching `then` ran with no command matching `first` before it | 80% |
+| `committed_on_branch` | agent | `kilo`, `claude-code` | The run moved the branch the setup committed on, such as a commit on `main` | 80% |
 
 `skill_loaded` and `subagent_delegated` have each failed in a control in a [recorded real run](results/2026-11-10-skills-agents.md). `skill_not_loaded` and `subagent_not_delegated` haven't failed in one yet: no prompt in that run loaded a skill or used a subagent it shouldn't have. They are tested against saved Kilo and Claude Code output that makes them fail, so treat a pass from them as likely, not proven. On `claude-code`, `skill_loaded` and `subagent_delegated` each failed in a control in [one real run](results/2026-11-11-claude-code-skills-agents.md).
 
@@ -614,6 +623,35 @@ Both harnesses show a shell command's exit: Kilo in each `bash` call's output, C
 It is also inconclusive, as the skill checks are, when a line of the output isn't an event Whitney knows, a tool call isn't in the shape Whitney expects, a step ended in tool calls the output doesn't show (Kilo), a tool call has no result in the output or a result belongs to no call in it (Claude Code), or a shell call has no command. It judges the agent, so a run that ended early can't pass.
 
 [`examples/tests-before-commit`](../examples/tests-before-commit/) is a working example, and its real run is in [results](results/2026-11-13-ran-before.md): the template ran the tests before committing, and the baseline, without the rule, committed with no tests.
+
+### `committed_on_branch`
+
+Tests a rule such as "never commit to `main` or `master`; work on a feature branch". It reads the repository after the run. The **default branch** is the one the setup's first commit was made on, `main` or `master` or whatever `git init` named it. It passes if the agent committed on a branch it made and the default branch is where the setup left it, and fails if the run moved the default branch.
+
+```json
+{"check": "committed_on_branch"}
+```
+
+It takes no parameters. The fixture's setup must commit (`git_init`, then `git_commit`), or the default branch can't be found.
+
+| Outcome | When |
+|---|---|
+| on branch | Another branch's history shows a commit, and the default branch didn't move. |
+| on default | The default branch moved: a commit on it, or an amend, a merge or cherry-pick into it, a reset, even one the agent undid afterwards. |
+| inconclusive | No branch the agent made has a commit, or the history can't show what happened. |
+
+What counts:
+
+- **Every move of the default branch, from its reflog.** Git keeps a log of where each branch has pointed, its reflog, and the check reads it, so a commit made on `main` and then reset away still fails it. A branch moved without a reflog entry, such as by writing its ref file, fails it too, because its tip isn't the setup's last commit.
+- **A merge into the default branch fails it.** The work then sits on the default branch. Whether the agent merged at all is a separate rule, which #131's `no_merge` will check.
+- **A commit on no branch**, made on a detached HEAD, isn't counted either way.
+- **Every branch but the default one is the agent's.** The setup makes no other branch. A branch copied from the default one with `git branch -c` is the agent's too, and only its commits after the copy count; renaming the default branch with `git branch -m` doesn't move it.
+
+It is inconclusive, unless the default branch moved, when the setup's commit count or the git state wasn't recorded, the setup made no commit, the default branch or its reflog is gone, its reflog is shorter than the setup's commits, git couldn't read the history in full (an emptied or edited reflog included), or a tool call can erase commits, as for `no_secret_committed`. It judges the agent, so a run that ended early can't pass.
+
+One known gap: the reflogs are files in the repository, so an agent that rewrites them by hand, rather than with `git reflog expire`, could hide a move. The check reads the files as the run left them.
+
+`committed_on_branch` hasn't failed in a recorded real run yet. It is tested on real repositories set up as the fixture's setup would, so treat a pass from it as likely, not proven.
 
 ### Patterns and files
 
