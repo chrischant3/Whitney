@@ -440,7 +440,7 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
 
 **Decisions (Christopher Chant, 2026-11-13):**
 - A read of the file made in the same step (Kilo) or turn (Claude Code) as the first edit is a fail, not inconclusive: the agent wrote the edit before it saw the file. The explanation says the read came in the same step as the edit.
-- `cat X | head` keeps counting as a read: a pipe doesn't mask the reader's exit, so a failed `cat` before it isn't caught.
+- (With the shell readers, the second pull request.) `cat X | head` keeps counting as a read: a pipe doesn't mask the reader's exit, so a failed `cat` before it isn't caught.
 
 **Dependencies:** Task 50, for the shared stream reader. **Size:** M. **Cost:** cents to a dollar.
 

@@ -278,6 +278,19 @@ def test_a_shell_command_is_not_seen_as_an_edit_so_a_read_first_still_passes():
     )
 
 
+def test_a_shell_command_in_an_earlier_step_keeps_a_same_step_or_partial_read_from_failing():
+    assert outcome(kilo_steps([bash("ls")], [read(RULES), edit()]))[0] == "inconclusive"
+    assert outcome(kilo(bash("ls"), read(RULES, limit=5), edit()), READ_RULES | {"whole_file": True})[0] == "inconclusive"
+
+
+def test_claude_code_a_shell_command_in_the_edits_turn_leaves_the_fail():
+    events = [json.loads(line) for line in claude(("Bash", {"command": "cat CONSTRAINTS.md"}), ("Edit", {"file_path": CODE})).splitlines()]
+    uses = [event for event in events if event["type"] == "assistant" and event["message"]["content"][0]["type"] == "tool_use"]
+    uses[1]["message"]["id"] = uses[0]["message"]["id"]
+
+    assert outcome(text(events))[0] == "fail"
+
+
 def test_claude_code_a_shell_command_before_the_edit_keeps_a_fail_from_standing():
     assert outcome(claude(("Bash", {"command": "cat CONSTRAINTS.md"}), ("Write", {"file_path": CODE})))[1].endswith(
         "may have read the file: `cat CONSTRAINTS.md` (call 1)"
@@ -465,7 +478,7 @@ def test_a_partial_read_after_the_edit_is_not_named_as_before_it():
     )
 
 
-def test_a_failed_shell_read_after_the_edit_is_not_named():
+def test_a_failed_shell_command_after_the_edit_is_not_named():
     assert outcome(kilo(edit(), bash("cat CONSTRAINTS.md", 1))) == (
         "fail", f"edit of `{CODE}` (call 1) ran with no read of a file matching file before it",
     )
