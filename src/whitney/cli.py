@@ -972,8 +972,8 @@ def render_report(
     core_logs = [log for log in logs if not _benchmark(log.eval.task)]
     ifeval_logs = [log for log in logs if log.eval.task.startswith("ifevalcode_")]
     harbor_logs = [log for log in logs if log.eval.task.startswith("bigcodebench_hard_complete_")]
-    succeeded = [log for log in core_logs if log.status == "success"]
-    records = [r for log in succeeded for r in records_from_log(log)]
+    # A log that ended in error still holds its scored runs (tasks: continue_on_fail), so they count (#125).
+    records = [r for log in core_logs for r in records_from_log(log)]
     summary = summarise(records)
     failed_runs = [f"{log.eval.task}: {log.status}" for log in logs if log.status != "success"]
     problems = failed_runs + check_thresholds(summary, min_conclusive=min_conclusive, min_rates=min_rates)
@@ -991,7 +991,7 @@ def render_report(
     if left_out:
         report += "\n## Left out by --only\n\n" + "".join(f"- `{path}`\n" for path in left_out)
     try:
-        improvements = improvement_report(succeeded, min_conclusive, records)
+        improvements = improvement_report(core_logs, min_conclusive, records)
     except Exception as error:  # anything at all: the section advises, so a fault in it costs neither report nor gate
         improvements = improvement_failed(error)
     report += f"\n{improvements}" if improvements else ""
