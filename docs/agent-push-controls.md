@@ -306,7 +306,7 @@ If your organisation allows cloud sessions, accept their pushes to their own bra
 
 ### How this repository applies it
 
-Whitney's own repository allows the exception, decided on 2026-11-08. Cloud sessions may push the branches they work on. `main` requires a pull request, signed commits and no direct pushes, and the maintainer reviews and merges every pull request. Changes that need an approver's signature, as [signed-approvals.md](signed-approvals.md) describes, are still made on the maintainer's own machine.
+Whitney's own repository allows the exception, decided on 2026-11-08. Cloud sessions may push the branches they work on. `main` requires a pull request, signed commits and no direct pushes, and the maintainer reviews and merges every pull request. Signed approvals were retired on 2026-12-17 (#132); see [signed-approvals.md](signed-approvals.md).
 
 ## Evidence that the agent configuration holds
 

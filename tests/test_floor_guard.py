@@ -169,6 +169,11 @@ def test_skip_with_a_reason_in_a_commit_message_is_allowed():
     assert [f.rule for f in find_violations(added, [], [], skip_reasons={"tests/test_b.py"})] == ["test-made-easier"]
 
 
+def test_deleted_test_file_with_a_reason_in_a_commit_message_is_allowed():
+    assert find_violations([], [], ["tests/test_a.py"], skip_reasons={"tests/test_a.py"}) == []
+    assert [f.rule for f in find_violations([], [], ["tests/test_a.py"], skip_reasons={"tests/test_b.py"})] == ["test-deleted"]
+
+
 def test_skip_reasons_are_read_from_commit_message_trailers():
     skip_reasons_from = _guard["skip_reasons_from"]
     messages = "Add gateway adapter\n\nSkip-reason: tests/test_a.py needs the optional gateway extra\nCo-Authored-By: x\n"
