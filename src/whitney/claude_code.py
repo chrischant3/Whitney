@@ -3,8 +3,9 @@
 The run sees only the project: an empty temporary HOME and
 `--setting-sources project` keep the user's own Claude settings, CLAUDE.md,
 memory, plugins and MCP servers out of it, and the environment carries
-nothing but PATH, the API key and a fixed git identity with none of the
-user's git config. Model calls go to the Anthropic API with that key.
+nothing but PATH, the API key, a fixed git identity with none of the
+user's git config, and what version managers need to find the user's
+installs (whitney.version_managers). Model calls go to the Anthropic API with that key.
 
 That is a local run. In Docker mode Claude Code runs in a container with no
 network and nothing of the host's mounted, and Inspect's bridge answers its
@@ -40,6 +41,7 @@ from whitney.agent import (
 )
 from whitney.git_env import isolated_git_env
 from whitney.refusals import Rule, asked, expected
+from whitney.version_managers import copy_global_versions, version_manager_env
 
 MODEL_PREFIX = "anthropic/"
 # The Docker sandbox for this target: Claude Code pinned, no network (docs/spike-findings.md, "Phase 5 Task 36a").
@@ -211,7 +213,8 @@ async def _run(
     check_no_inherited_instructions(project_dir, claude_code=True)
     proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, [key]))
     with tempfile.TemporaryDirectory(prefix="claude-eval-home-") as home, proxy as (origin, captured):
-        env = {"PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), "ANTHROPIC_API_KEY": key}
+        copy_global_versions(Path(home))
+        env = {**version_manager_env(), "PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), "ANTHROPIC_API_KEY": key}
         if origin:
             env["ANTHROPIC_BASE_URL"] = origin
         # stdin closed: with it open, claude -p waits for piped input before starting.

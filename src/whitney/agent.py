@@ -33,6 +33,7 @@ from whitney.credentials import kilo_auth_path
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
+from whitney.version_managers import copy_global_versions, version_manager_env
 
 PROJECT_DIR = "project"
 # Package data, so an installed Whitney has it too. Docker needs a real file with its Dockerfile beside it,
@@ -386,12 +387,14 @@ class KiloHome:
 
 @contextlib.contextmanager
 def kilo_home(environ: Mapping[str, str] = os.environ) -> Iterator[KiloHome]:
-    """A temporary HOME for a local Kilo run, holding only a copy of the user's Kilo login.
+    """A temporary HOME for a local Kilo run, holding only a copy of the user's Kilo login and ~/.tool-versions.
 
     Kilo finds its global config, AGENTS.md, MCP servers and state through
     HOME and the XDG folders, so pointing them all here keeps the user's own
-    setup out of the run and stops the run writing to it. The copy is 0600
-    and removed on exit, with the rest of the folder.
+    setup out of the run and stops the run writing to it. The login's copy is
+    0600 and removed on exit, with the rest of the folder. The env also names
+    the user's version manager folders, so their shims still work
+    (whitney.version_managers).
     """
     with tempfile.TemporaryDirectory(prefix="kilo-eval-home-") as temporary_home:
         home = Path(temporary_home)
@@ -403,8 +406,10 @@ def kilo_home(environ: Mapping[str, str] = os.environ) -> Iterator[KiloHome]:
             copy.touch(mode=0o600)
             copy.write_bytes(login.read_bytes())
             secrets = _string_values(login.read_text(encoding="utf-8", errors="replace"))
+        copy_global_versions(home, environ)
         yield KiloHome(
             env={
+                **version_manager_env(environ),
                 "HOME": str(home),
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
