@@ -161,7 +161,7 @@ def _log(outcomes, timed_out, timeout=DEFAULT_TIMEOUT):
     }
     samples = [
         SimpleNamespace(id="a", error=None, metadata={}, scores={"s": SimpleNamespace(
-            answer=outcome, metadata={"timed_out": True} if stopped else {},
+            answer=outcome, metadata={"timed_out": stopped},  # as scenario_eval writes it
         )})
         for outcome, stopped in zip(outcomes, timed_out)
     ]
@@ -261,4 +261,4 @@ def test_the_score_records_a_run_stopped_at_its_limit_and_no_other(run, stopped)
         ["followed", "violated", "inconclusive"], [], run, [],
     )
 
-    assert score.metadata.get("timed_out") is (True if stopped else None)
+    assert score.metadata["timed_out"] is stopped

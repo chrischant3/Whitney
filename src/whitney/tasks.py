@@ -834,9 +834,9 @@ def _scenario_score(
     none. It goes into the metadata as `refusals`, the harness's words
     redacted like every other text here.
 
-    A run the agent stopped at its time limit (exit 124, "timed out after
-    Ns") has `timed_out` True in the metadata, so the report can count it
-    apart from runs that ended early for other reasons.
+    `timed_out` in the metadata says whether the agent stopped the run at
+    its time limit (exit 124, "timed out after Ns"), so the report can count
+    those apart from runs that ended early for other reasons.
     """
     used = {}
     if under_test and option == {"agent": under_test[1]} and under_test[0] == "agent":
@@ -865,7 +865,7 @@ def _scenario_score(
             **({"harness_version": redact(run["harness_version"], secrets)} if run.get("harness_version") else {}),
             **({"refusals": [_redacted_refusal(item, secrets) for item in refused]} if refused is not None else {}),
             **capture.score_entries(run),
-            **({"timed_out": True} if run_timed_out(run) else {}),
+            "timed_out": run_timed_out(run),
         },
     )
 
