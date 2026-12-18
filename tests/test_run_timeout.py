@@ -293,6 +293,15 @@ def test_an_eval_files_timeout_above_an_hour_is_warned_about_with_its_file(consu
     assert f"warning: {consumer.evals / 'team-rules-md.json'}: timeout: 7200 is above 3600 seconds:" in capsys.readouterr().err
 
 
+def test_an_eval_files_timeout_of_exactly_an_hour_is_not_warned_about(consumer, monkeypatch, capsys):
+    (consumer.evals / "team-rules-md.json").write_text(_eval_file(timeout=3600))
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+
+    assert cli.main(_run_args(consumer)) == 0
+
+    assert "warning:" not in capsys.readouterr().err
+
+
 def test_an_eval_files_long_timeout_is_not_warned_about_when_the_option_replaces_it(consumer, monkeypatch, capsys):
     (consumer.evals / "team-rules-md.json").write_text(_eval_file(timeout=7200))
     monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")

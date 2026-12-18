@@ -694,7 +694,7 @@ def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> li
     """
     if timeout is not None:
         return [f"--timeout {timeout} {_TOO_LONG}"] if timeout > LONG_TIMEOUT else []
-    return [Problem(f.path, "timeout", f"{f.timeout} {_TOO_LONG}") for f in eval_files if (f.timeout or 0) > LONG_TIMEOUT]
+    return [Problem(f.path, "timeout", f"{f.timeout} {_TOO_LONG}") for f in eval_files if f.timeout and f.timeout > LONG_TIMEOUT]
 
 
 def _check_target(target: str, execution: str) -> None:
