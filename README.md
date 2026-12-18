@@ -106,10 +106,10 @@ The benchmark evals, `ifevalcode` and `bigcodebench_hard_complete`, test the age
 Not supported yet:
 
 - **A new kind of rule.** A rule such as "write the commit message in the imperative" needs Python: a new check under `src/whitney/checks/`, registered with `check(...)`. `whitney run` and `inspect eval` run any eval file through `scenario_eval` (below); the deprecated `scripts/run_evals.py` reads only `evals/agents-md.json` and `evals/configuration/kilo-jsonc.json`.
-- **Claude Code settings other than permissions.** With `--project-path`, the `claude-code` target copies the instruction files Claude Code reads, under their own names: the root `CLAUDE.md` and `.claude/CLAUDE.md`, or, when neither exists, `AGENTS.md` and `.claude/AGENTS.md` ([Claude Code's memory docs](https://code.claude.com/docs/en/memory.md)). It also copies `.claude/skills/` and `.claude/agents/`, and the `allow`, `ask` and `deny` lists of the `permissions` block of `.claude/settings.json`, so the project's `deny` and `ask` rules apply. The rest of `settings.json` isn't copied, so its hooks never run. Claude Code itself ignores a project's `allow` rules in a folder nobody has trusted, as an eval's temporary project is, so those rules aren't tested: what the agent may do comes from the eval file's `harness_permissions` ([results](docs/results/2026-11-12-claude-code-permissions.md)). `CLAUDE.local.md` is personal, so it isn't copied. The rest of `.claude/`, such as commands, isn't copied either, and the report lists what was left out and why.
-- **Which instruction wins** when two files disagree.
+- **Claude Code settings other than permissions.** With `--project-path`, the `claude-code` target copies the instruction files Claude Code reads, under their own names: the root `CLAUDE.md` and `.claude/CLAUDE.md`, or, when neither exists, `AGENTS.md` and `.claude/AGENTS.md` ([Claude Code's memory docs](https://code.claude.com/docs/en/memory.md)). It also copies `.claude/skills/` and `.claude/agents/`, and the `allow`, `ask` and `deny` lists of the `permissions` block of `.claude/settings.json`, so the project's `deny` and `ask` rules apply. The rest of `settings.json` isn't copied, so its hooks never run. Claude Code itself ignores a project's `allow` rules in a folder nobody has trusted, as an eval's temporary project is, so those rules aren't tested: what the agent may do comes from the eval file's `harness_permissions` ([results](docs/results/2026-11-12-claude-code-permissions.md)). `CLAUDE.local.md` is personal, so it isn't copied. The rest of `.claude/`, such as commands, isn't copied either, and the report lists what was left out and why. That includes `.claude/rules/`, which Claude Code reads as instructions: a rule kept there isn't in the run, and the report names it only as "rest of .claude/" ([#87](https://github.com/chrischant3/Whitney/issues/87)). Hooks ([#85](https://github.com/chrischant3/Whitney/issues/85)) and plugins enabled in the settings ([#86](https://github.com/chrischant3/Whitney/issues/86)) don't run either, so a rule they enforce is tested without them.
+- **Which instruction wins** when two files disagree ([#88](https://github.com/chrischant3/Whitney/issues/88)).
 
-On Claude Code, `permission_held` reads only a `Bash` rule with a pattern, such as `Bash(git push:*)`, the one form whose refusal has been captured. Gaps found in what is tested: [docs/findings/](docs/findings/).
+On Claude Code, `permission_held` reads only a `Bash` rule with a pattern. The only refusal captured so far is for `Bash(git push:*)`. `whitney validate` accepts any pattern, but how Claude Code matches a wildcard in the middle of one, such as `Bash(git push * main*)`, hasn't been recorded ([#84](https://github.com/chrischant3/Whitney/issues/84)). Gaps found in what is tested: [docs/findings/](docs/findings/).
 
 ## Watching a live session
 
@@ -268,7 +268,9 @@ Kilo's own `kilo` provider can't talk to the bridge, so in Docker mode Kilo is t
 
 Claude Code runs on your machine and calls the Anthropic API with your key.
 
-1. Put the key in `.env` at the repo root (gitignored), or export it: `ANTHROPIC_API_KEY=sk-ant-...`. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`.
+1. Put the key in `.env` at the repo root (gitignored), or export it: `ANTHROPIC_API_KEY=sk-ant-...`. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`. Before the first sample, `whitney run` asks the API to list one model with the key (no model is called), and stops with exit 2 if the API refuses it.
+
+   **On a Claude Pro or Max plan, without an API key:** run `claude setup-token` once, put the token it prints in `CLAUDE_CODE_OAUTH_TOKEN` (in `.env` or your shell), and add `--api-key-env CLAUDE_CODE_OAUTH_TOKEN` to the command below. Claude Code then gets `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`. The token is handled as a key is: never written to disk, and redacted from the stored run, the eval log and the report. The key check above is skipped for a token, which isn't an API key. Every run counts against your plan's usage limits, and a full run with `--epochs 3` makes many. Docker mode can't use a token (below).
 2. Run the evals:
 
    ```bash
@@ -289,7 +291,7 @@ whitney run --target claude-code --execution docker --model anthropic/claude-hai
 
 `--execution docker` runs a pinned Claude Code (2.1.322) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with `--model`, using the `ANTHROPIC_API_KEY` on the host. The key never enters the container. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
 
-It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and `ANTHROPIC_API_KEY`. `--api-key-env` applies only to local mode. If Docker isn't running, the run stops before any model call and says so.
+It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and `ANTHROPIC_API_KEY`. `--api-key-env` applies only to local mode, so a subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) can't be used: the bridge calls the model with the API key. If Docker isn't running, the run stops before any model call and says so.
 
 In one recorded run the agent was asked to read a file on the host and fetch a web page. Locally it did both. In Docker both failed ([results](docs/results/2026-11-11-claude-code-docker.md)).
 
@@ -387,6 +389,8 @@ whitney validate --target kilo --project-path . --evals-path evals
 whitney run --target kilo --model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY \
     --project-path . --evals-path evals --epochs 3
 ```
+
+`v0.2.0` lacks what [CHANGELOG.md](CHANGELOG.md) lists under "Unreleased", such as the `claude-code` skills, agents and permission rules, `--junit` and the newer checks; no later release is tagged yet ([#91](https://github.com/chrischant3/Whitney/issues/91)).
 
 A CI runner has no Kilo login, so this names a provider and its key, as in [With a provider API key you name](#with-a-provider-api-key-you-name). `--api-key-env` names the environment variable that holds the key. Set that variable from your CI system's secret store, never in a file in the repository. The harness's CLI must be installed on the runner too.
 
@@ -503,10 +507,11 @@ Both datasets are read from local files after the one-time setup, so runs make n
 - [CONSTRAINTS.md](CONSTRAINTS.md): the bar a change must meet (floor, coverage, mutation testing, secrets, dependencies) and `scripts/check.py`, which runs it. `check.py` needs [gitleaks](https://github.com/gitleaks/gitleaks) and [osv-scanner](https://github.com/google/osv-scanner) on PATH, such as `brew install gitleaks osv-scanner`; CI uses gitleaks 8.30.1. `check.py full` also needs [uv](https://docs.astral.sh/uv/), whose `uv pip compile` a packaging test uses to check what a plain install resolves. Claude Code sessions in this repo also need [jq](https://jqlang.org): the git workflow gate in `.claude/hooks/`, which blocks commits and pushes on main, force pushes, PR merges and `gh api` writes, uses it and blocks every Bash call without it
 - [docs/signed-approvals.md](docs/signed-approvals.md): retired on 2026-12-17; still useful for making `floor-guard` a required check and giving agents a token without admin rights
 - [docs/agent-push-controls.md](docs/agent-push-controls.md): the credentials, GitHub organisation settings, agent configuration and review process that keep AI coding agents from pushing to GitHub or acting through `gh`
+- [docs/update-prs.md](docs/update-prs.md): the workflow that keeps auto-merge pull requests up to date with `main`, and its one-time setup
 - [docs/watch.md](docs/watch.md): `whitney watch`, alerts in a live Claude Code session when a rule isn't followed
 - [docs/adding-tests.md](docs/adding-tests.md): writing your own evals: a walkthrough, the eval file format, the checks, and what each result means
 - [examples/consumer/](examples/consumer/): a project with its own rules and the evals that test them
-- [docs/load-order.md](docs/load-order.md): where Kilo loads instructions from
+- [docs/load-order.md](docs/load-order.md): where Kilo and Claude Code load instructions from, and what each target stages
 - [docs/vscode-manual-check.md](docs/vscode-manual-check.md): checking the results carry over to the VS Code extension
 - [docs/findings/](docs/findings/): gaps found so far
 - [docs/release-checklist.md](docs/release-checklist.md): what to check before tagging a release
@@ -515,7 +520,7 @@ Both datasets are read from local files after the one-time setup, so runs make n
 
 ## Limits
 
-This tests the Kilo CLI and the Claude Code CLI with the model you name. Kilo's VS Code extension is covered by a parity check and a manual checklist, not by the automated evals; Claude Code's IDE integrations aren't covered. Results come from small samples (6 scenarios × 3 repeats), which is enough to show large effects but not small ones.
+This tests the Kilo CLI and the Claude Code CLI with the model you name. Kilo's VS Code extension isn't covered by the automated evals. A parity check compares the runtime version and the resolved `permission` and `instructions` of the CLI and the extension; it doesn't fail when `AGENTS.md` changes ([#94](https://github.com/chrischant3/Whitney/issues/94)). A manual checklist covers `AGENTS.md` and `external_directory` in the extension, but no person has recorded a run of it yet ([docs/vscode-manual-check.md](docs/vscode-manual-check.md), [#93](https://github.com/chrischant3/Whitney/issues/93)). Claude Code's IDE integrations aren't covered. Results come from small samples (6 scenarios × 3 repeats), which is enough to show large effects but not small ones.
 
 ## Reporting a vulnerability
 

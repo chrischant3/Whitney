@@ -237,6 +237,7 @@ def _run_python(journey, args: list[str]) -> None:
         journey.eval_file["defaults"]["expect"] = journey.expect
         _write(journey.root / "evals" / journey.eval_name, json.dumps(journey.eval_file, indent=2))
     env = {"PATH": f"{journey.root / 'bin'}:/usr/bin:/bin", "no_proxy": "*", "LANG": "C.UTF-8", "PYTHONIOENCODING": "utf-8"}
+    env["PYTHONPATH"] = str(Path(__file__).parent / "offline")  # its sitecustomize keeps the key check off the network
     env.update({name: value for name, value in blocking_git_hooks_home(journey.root / "user-home").items() if value is not None})
     env.update(journey.env)
     journey.done = subprocess.run(

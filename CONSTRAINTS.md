@@ -198,6 +198,10 @@ nothing to an event with no name, for `{}`. And
 `len(reply) <= MAX_REPLY` in `watch_client.ask`, which reads at most one more chunk
 from a reply already at the cap, and refuses it the same way.
 None of these depends on the platform.
+Issue #126 (the claude-code key check, 2026-12-18) adds two in
+`claude_code.key_refused`: the header names `"X-API-KEY"` and `"ANTHROPIC-VERSION"`
+in place of `"x-api-key"` and `"anthropic-version"`. urllib's `Request` stores each
+header name with `str.capitalize()`, so both spellings send the same request.
 One more survives here but is not equivalent: `re` flag `1` in place of `0`
 in `_glob_parts` is a bit Python 3.13 and later give no meaning, but on 3.11
 and 3.12 it is `re.TEMPLATE`, matching raises `re.error`, and
