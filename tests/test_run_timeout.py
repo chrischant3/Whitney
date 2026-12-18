@@ -143,11 +143,11 @@ def test_scenario_eval_takes_the_limit_as_a_task_argument_and_records_it(consume
 # The report, from logs as scenario_eval writes them
 
 
-def _log(outcomes, timed_out, **metadata):
+def _log(outcomes, timed_out, timeout=DEFAULT_TIMEOUT):
     task_metadata = {
         "variant": "template", "variant_role": "template", "eval_name": "team_rules", "eval_file": "team.json",
         "title": "Team rule", "labels": ["followed", "violated", "inconclusive"],
-        "checks": {"no_secret_committed": 0.8}, "min_pass_rate": None, **metadata,
+        "checks": {"no_secret_committed": 0.8}, "min_pass_rate": None, "timeout": timeout,
     }
     samples = [
         SimpleNamespace(id="a", error=None, metadata={}, scores={"s": SimpleNamespace(
@@ -193,3 +193,27 @@ def test_a_score_that_says_timed_out_in_any_other_way_is_not_counted():
     errored.samples[0].error = "boom"
 
     assert "\nTime limit per run: 900s.\n" in _rendered(log, errored)
+
+
+def _old_log(explanations):
+    """A log written before runs had a limit: no `timeout` in its metadata and no `timed_out` in its scores."""
+    log = _log(["inconclusive"] * len(explanations), [False] * len(explanations))
+    del log.eval.metadata["timeout"]
+    for sample, explanation in zip(log.samples, explanations):
+        sample.scores["s"] = SimpleNamespace(answer="inconclusive", metadata={"checks": []}, explanation=explanation)
+    return log
+
+
+def test_an_older_logs_runs_had_300s_and_its_timeouts_are_read_from_their_explanations():
+    old = _old_log([
+        "no secrets committed, but the run ended early\nagent exit=124; stderr tail: kilo run timed out after 300s",
+        "no secrets committed, but the run ended early\nagent exit=1; stderr tail: Error: rate limited",
+        "followed\nagent exit=0; stderr tail: timed out after 300s, it said",
+    ])
+    new = _log(["inconclusive"], [True], timeout=300)
+
+    assert "\nTime limit per run: 300s. 2 of 4 runs timed out after 300s.\n" in _rendered(old, new)
+
+
+def test_an_older_log_with_no_timeout_says_nothing_of_the_limit():
+    assert "Time limit" not in _rendered(_old_log(["followed\nagent exit=0; stderr tail: "]))

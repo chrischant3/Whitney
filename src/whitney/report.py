@@ -136,6 +136,8 @@ class Record:
     written before it recorded them. trigger is "positive" or "negative" for
     a trigger test, else None. use is "used", "unused" or "unknown" where the
     score says whether the skill or agent under test was used, else None.
+    time_limit is the seconds each agent run had, None if its log records
+    that malformed; timed_out says the agent was stopped at it.
     """
 
     eval_name: str
@@ -149,8 +151,9 @@ class Record:
     use: str | None = None
     # What each of the eval file's own deny rules refused in this run: (rule, calls, the harness's words or None).
     refusals: tuple[tuple[str, int, str | None], ...] = ()
-    limit: int | None = None  # the run's time limit in seconds, where its log records one
-    timed_out: bool = False  # the agent was stopped at that limit
+    # Left out of equality, as records compared before these existed still match.
+    time_limit: int | None = field(default=None, compare=False)
+    timed_out: bool = field(default=False, compare=False)
 
 
 @dataclass
@@ -195,8 +198,7 @@ class EvalSummary:
     # rule -> what it refused, for each deny rule of the eval file's own for a named skill or agent, in the
     # order the file gave them. Every variant's runs count: the file's permissions are the same in each.
     refused: dict[str, Refused] = field(default_factory=dict)
-    # Every run's time limit its log recorded, the runs of the file, and how many of them hit their limit.
-    limits: set[int] = field(default_factory=set)
+    time_limits: set[int] = field(default_factory=set)
     runs: int = 0
     timed_out: int = 0
 
@@ -213,23 +215,37 @@ def records_from_log(log: EvalLog) -> list[Record]:
         eval_name, variant, role = info.eval_name, str(metadata.get("variant")), metadata.get("variant_role")
     else:
         (eval_name, variant), role = _split_task_name(log.eval.task), None
-    limit = metadata.get("timeout")
-    limit = limit if type(limit) is int and limit > 0 else None
+    # A log written before runs could be given a limit doesn't record one: every run then had the default.
+    time_limit = metadata.get("timeout", DEFAULT_TIMEOUT)
+    time_limit = time_limit if type(time_limit) is int and time_limit > 0 else None
     out = []
     for sample in log.samples or []:
         if sample.error or not sample.scores:
-            outcome, score_metadata = "error", None
+            outcome, timed_out = "error", False
         else:
             score = next(iter(sample.scores.values()))
-            outcome, score_metadata = score.answer or "error", getattr(score, "metadata", None)
+            outcome, timed_out = score.answer or "error", _timed_out(score)
         sample_metadata = dict(sample.metadata or {})
         trigger = sample_metadata.get(TRIGGER_KEY)
         out.append(Record(
             eval_name, variant, str(sample.id), outcome, sample_metadata, role, info,
             trigger=trigger if trigger in TRIGGER_KINDS else None, use=_use(sample, info), refusals=_refusals(sample),
-            limit=limit, timed_out=isinstance(score_metadata, dict) and score_metadata.get("timed_out") is True,
+            time_limit=time_limit, timed_out=timed_out,
         ))
     return out
+
+
+# How a score's explanation ends for a run stopped at its time limit (tasks._summary), in logs written before `timed_out`.
+OLD_TIMED_OUT = re.compile(r"agent exit=124; stderr tail: .*timed out after \d+s")
+
+
+def _timed_out(score: object) -> bool:
+    """Whether a score says its run was stopped at its time limit: its `timed_out`, else, in an older log, its explanation."""
+    metadata = getattr(score, "metadata", None)
+    if isinstance(metadata, dict) and "timed_out" in metadata:
+        return metadata["timed_out"] is True
+    explanation = getattr(score, "explanation", None)
+    return isinstance(explanation, str) and OLD_TIMED_OUT.search(explanation) is not None
 
 
 def _refusals(sample: object) -> tuple[tuple[str, int, str | None], ...]:
@@ -373,12 +389,12 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
     usage: dict[str, dict[str, int]] = defaultdict(dict)
     refused: dict[str, dict[str, Refused]] = defaultdict(dict)
     parts: dict[str, dict[str, dict[str, Cell]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(Cell)))
-    limits: dict[str, set[int]] = defaultdict(set)
+    time_limits: dict[str, set[int]] = defaultdict(set)
     runs: dict[str, int] = defaultdict(int)
     timed_out: dict[str, int] = defaultdict(int)
     for r in records:
         key = r.file.eval_file if r.file else r.eval_name
-        limits[key].update([r.limit] if r.limit else [])
+        time_limits[key].update([r.time_limit] if r.time_limit else [])
         runs[key] += 1
         timed_out[key] += r.timed_out
         if r.file:
@@ -425,7 +441,7 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
             usage=usage[key],
             refused=refused[key],
             parts={name: dict(parts[key][name]) for name in GATE_PARTS if name in parts[key]} if triggers[key] else {},
-            limits=limits[key],
+            time_limits=time_limits[key],
             runs=runs[key],
             timed_out=timed_out[key],
         )
@@ -608,7 +624,7 @@ def render_markdown(summary: dict[str, EvalSummary]) -> str:
         if s.usage and s.file and s.file.under_test:
             parts.append(f"\n{_usage_note(s.usage, *s.file.under_test)}")
         parts.extend(f"\n{_refused_note(rule, total)}" for rule, total in s.refused.items())
-        if s.timed_out or s.limits - {DEFAULT_TIMEOUT}:
+        if s.timed_out or s.time_limits - {DEFAULT_TIMEOUT}:
             parts.append(f"\n{_time_note(s)}")
         for kind in TRIGGER_KINDS:
             prompts = {name: cells for name, cells in s.rows.items() if s.triggers.get(name) == kind}
@@ -683,7 +699,7 @@ def _usage_note(usage: dict[str, int], kind: str, name: str) -> str:
 
 def _time_note(s: EvalSummary) -> str:
     """The time limit each of the file's runs had, and how many of them hit it, so a timeout isn't read as the agent's choice."""
-    limits = " or ".join(f"{limit}s" for limit in sorted(s.limits))
+    limits = " or ".join(f"{limit}s" for limit in sorted(s.time_limits))
     notes = [f"Time limit per run: {limits}."] if limits else []
     if s.timed_out:
         after = f" after {limits}" if limits else ""

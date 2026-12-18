@@ -52,7 +52,7 @@ from whitney.project_files import (
     load_project_files_for,
 )
 from whitney.scenarios import load_scenarios
-from whitney.scoring import GIT_STATE_SCRIPT, OUTSIDE_DIR, parse_git_state, run_completed
+from whitney.scoring import GIT_STATE_SCRIPT, OUTSIDE_DIR, parse_git_state, run_completed, run_timed_out
 from whitney.setup_steps import SetupError, SetupStep
 from whitney.target_names import TARGETS
 from whitney.validation import _spread_by_the_wrapper, staged_names, tested_permissions
@@ -864,7 +864,7 @@ def _scenario_score(
             **({"harness_version": redact(run["harness_version"], secrets)} if run.get("harness_version") else {}),
             **({"refusals": [_redacted_refusal(item, secrets) for item in refused]} if refused is not None else {}),
             **capture.score_entries(run),
-            **({"timed_out": True} if run.get("exit_code") == 124 and "timed out after" in run.get("stderr", "") else {}),
+            **({"timed_out": True} if run_timed_out(run) else {}),
         },
     )
 
