@@ -180,15 +180,16 @@ def claude_code(
         key = os.environ.get(api_key_env)
         if not key:
             raise ValueError(f"{api_key_env} is not set; put it in .env or the environment")
-        given_as = SUBSCRIPTION_TOKEN if api_key_env == SUBSCRIPTION_TOKEN else "ANTHROPIC_API_KEY"
+        # Claude Code is given the key as ANTHROPIC_API_KEY (_run's default), a token as itself.
+        given_as = {"given_as": SUBSCRIPTION_TOKEN} if api_key_env == SUBSCRIPTION_TOKEN else {}
         sbox = sandbox()
         prompt = [*command, "--", state.messages[-1].text]  # "--": a prompt such as "--version" stays the prompt
         if local_project_files is None:
             project_dir = Path((await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip())
-            run = await _run(prompt, project_dir, key, timeout, asked_for, watch, given_as=given_as)
+            run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
         else:
             with staged_project(local_project_files) as project_dir:
-                run = await _run(prompt, project_dir, key, timeout, asked_for, watch, given_as=given_as)
+                run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
                 if local_output_targets:
                     run["copied_outputs"], run["missing_outputs"] = await copy_outputs(
                         sbox, project_dir, local_output_targets
