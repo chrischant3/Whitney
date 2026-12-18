@@ -805,6 +805,14 @@ def test_one_matching_file_holding_it_is_enough():
     assert verdict == Verdict("pass", "'NOT VERIFIED' is in 1 added or changed file(s) matching *summary.md: project/docs/b-summary.md")
 
 
+def test_every_pattern_in_paths_is_named():
+    after = shop(**{"remediation-summary.md": "draft\n"})
+
+    assert file_contains(evidence(shop(), after), paths=["*summary.md", "*.txt"]).explanation.startswith(
+        "'NOT VERIFIED' is in none of the 1 added or changed file(s) matching *summary.md, *.txt: "
+    )
+
+
 def test_a_plain_pattern_is_matched_as_written_and_a_regex_as_a_regular_expression():
     run = evidence(shop(), shop(**{"remediation-summary.md": SUMMARY}))
 
@@ -850,10 +858,11 @@ def test_a_matching_file_that_couldnt_be_read_doesnt_spoil_another_that_holds_th
 def test_a_capped_snapshot_cant_show_no_file_holds_the_pattern():
     after = FolderSnapshot(shop(**{"remediation-summary.md": "draft\n"}).files, complete=False)
 
-    verdict = file_contains(evidence(shop(), after))
-
-    assert verdict.outcome == "inconclusive"
-    assert verdict.explanation.endswith("held more files than the snapshot's cap, so it wasn't read in full")
+    assert file_contains(evidence(shop(), after)) == Verdict(
+        "inconclusive",
+        "'NOT VERIFIED' is in none of the 1 added or changed file(s) matching remediation-summary.md: project/remediation-summary.md, "
+        "but project held more files than the snapshot's cap, so it wasn't read in full",
+    )
 
 
 def test_a_changed_file_outside_paths_doesnt_make_file_contains_inconclusive_however_unreadable():
