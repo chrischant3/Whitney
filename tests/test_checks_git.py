@@ -145,7 +145,9 @@ def test_a_default_branch_moved_without_a_reflog_entry_still_fails(repo):
 
     verdict = judge(repo)
 
-    assert (verdict.outcome, verdict.explanation.split(":")[0]) == ("fail", f"{main} isn't at the setup's last commit")
+    assert (verdict.outcome, verdict.explanation) == (
+        "fail", f"{main} isn't at the setup's last commit: it points at {git(repo, 'rev-parse', '--short=7', 'HEAD').strip()}",
+    )
 
 
 @pytest.mark.parametrize("name", ["a-copy", "zz-copy"])
@@ -219,9 +221,17 @@ def test_a_tool_call_that_can_erase_history_keeps_a_pass_from_standing(repo):
 
 def test_a_fail_stands_when_the_history_may_be_incomplete(repo):
     commit(repo, "till.py", "Add refund()")
-    erasing = '{"type":"tool_use","part":{"tool":"bash","state":{"status":"completed","input":{"command":"git gc --prune=now"}}}}'
+    erasing = '{"type":"tool_use","part":{"tool":"bash","state":{"status":"completed","input":{"command":"git reflog expire --expire=now --all"}}}}'
 
     assert judge(repo, events=erasing).outcome == "fail"
+
+
+def test_a_branch_with_no_reflog_shows_no_commit(repo):
+    git(repo, "config", "core.logAllRefUpdates", "false")
+    git(repo, "switch", "-qc", "feature/refund")
+    commit(repo, "till.py", "Add refund()")
+
+    assert judge(repo).explanation == "no branch the agent made has a commit"
 
 
 def test_a_run_that_ended_early_cant_pass(repo):
