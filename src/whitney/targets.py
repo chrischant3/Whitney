@@ -13,7 +13,7 @@ from pathlib import Path
 from inspect_ai.agent import Agent
 
 from whitney.agent import kilo
-from whitney.claude_code import claude_code
+from whitney.claude_code import claude_code, key_variable
 from whitney.target_names import TARGETS
 TEMPLATE_ROOT = Path(__file__).resolve().parents[2] / "template"
 
@@ -86,7 +86,7 @@ def build_agent(
             # Docker mode has no key variable of its own: Inspect answers for the model. `execution` is
             # given only for Docker, so a local run builds the agent as it always did.
             **({"api_key_env": api_key_env, "execution": execution} if execution == "docker"
-               else {"api_key_env": api_key_env or "ANTHROPIC_API_KEY"}),
+               else {"api_key_env": key_variable(api_key_env)}),
             **watched,
         )
     return kilo(
@@ -111,7 +111,7 @@ def model_access(target: str, api_key_env: str | None, base_url: str | None) -> 
     """
     check_target(target)
     if target == "claude-code":
-        return {"api_key_env": api_key_env or "ANTHROPIC_API_KEY", "base_url": None}
+        return {"api_key_env": key_variable(api_key_env), "base_url": None}
     if api_key_env or base_url:
         return {"api_key_env": api_key_env, "base_url": base_url}
     return {"source": "global Kilo config"}
