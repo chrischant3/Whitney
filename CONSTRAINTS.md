@@ -206,6 +206,9 @@ and 3.12 it is `re.TEMPLATE`, matching raises `re.error`, and
 same file on a case-insensitive disk such as macOS's, survived here too until
 2026-11-07; `test_the_compose_file_is_read_by_its_exact_name_on_a_case_sensitive_disk`
 now kills it on every disk by simulating a case-sensitive one.
+The per-run time limit (#128, 2026-12-18) adds one: a missing stderr read as
+`"XXXX"` instead of `""` in `scoring.run_timed_out`, which holds no "timed out
+after" either, as with the other missing streams above.
 
 ## Not covered, on purpose
 
