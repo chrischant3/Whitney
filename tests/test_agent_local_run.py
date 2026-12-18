@@ -20,7 +20,7 @@ import pytest
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
-from conftest import install_fake_asdf
+from conftest import clear_version_manager_env, install_fake_asdf
 from whitney import agent as agent_module
 from whitney.agent import RUN_STORE_KEY, kilo, local_config_overlay
 
@@ -110,6 +110,7 @@ def user_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
         monkeypatch.delenv(name, raising=False)
+    clear_version_manager_env(monkeypatch)
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_caller_token_not_for_kilo")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-caller-secret-not-for-kilo")
     return home

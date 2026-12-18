@@ -4,9 +4,10 @@ Modelled on inspect_swe's opencode() agent, with deliberate differences:
 - no --dangerously-skip-permissions, because permissions are what we test;
 - Docker mode keeps Kilo's connection isolated behind Inspect's bridge;
   local mode runs Kilo in a temporary HOME holding only a copy of the user's
-  Kilo login, with the provider settings from their global config, or a
-  provider key the user names (api_key_env), and none of the rest of their
-  environment;
+  Kilo login and ~/.tool-versions, with the provider settings from their
+  global config, or a provider key the user names (api_key_env), and none of
+  the rest of their environment beyond the version managers' roots and pins
+  (whitney.version_managers);
 - a non-zero exit is recorded as evidence rather than raised, because an
   auto-rejected permission (exit 1) is an outcome we score.
 """

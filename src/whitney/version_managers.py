@@ -17,16 +17,14 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
-# Each manager's root variable, and its folder under HOME when the user hasn't set it.
-ROOTS = {
+ROOT_FOLDERS_IN_HOME = {
     "ASDF_DATA_DIR": ".asdf",
-    "MISE_DATA_DIR": ".local/share/mise",  # under XDG_DATA_HOME when that's set (_default_folders)
+    "MISE_DATA_DIR": ".local/share/mise",
     "RBENV_ROOT": ".rbenv",
     "PYENV_ROOT": ".pyenv",
     "NVM_DIR": ".nvm",
 }
-# Variables that pin a tool's version, kept when the user has set them.
-VERSION_PIN = re.compile(r"ASDF_\w+_VERSION|MISE_\w+_VERSION|RBENV_VERSION|PYENV_VERSION")
+VERSION_PIN_VARIABLES = re.compile(r"ASDF_\w+_VERSION|MISE_\w+_VERSION|RBENV_VERSION|PYENV_VERSION")
 GLOBAL_VERSIONS = ".tool-versions"  # names tool versions and nothing else
 
 
@@ -37,7 +35,7 @@ def version_manager_env(environ: Mapping[str, str] = os.environ) -> dict[str, st
     the user's HOME, if there is one. Pins are kept as set. With no manager
     folders and nothing set, this is empty.
     """
-    env = {name: value for name, value in environ.items() if VERSION_PIN.fullmatch(name)}
+    env = {name: value for name, value in environ.items() if VERSION_PIN_VARIABLES.fullmatch(name)}
     for name, folder in _default_folders(environ).items():
         if environ.get(name):
             env[name] = environ[name]
@@ -55,7 +53,7 @@ def copy_global_versions(home: Path, environ: Mapping[str, str] = os.environ) ->
 
 def _default_folders(environ: Mapping[str, str]) -> dict[str, Path]:
     home = _user_home(environ)
-    folders = {name: home / folder for name, folder in ROOTS.items()}
+    folders = {name: home / folder for name, folder in ROOT_FOLDERS_IN_HOME.items()}
     if environ.get("XDG_DATA_HOME"):
         folders["MISE_DATA_DIR"] = Path(environ["XDG_DATA_HOME"]) / "mise"
     return folders

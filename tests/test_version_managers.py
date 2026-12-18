@@ -79,9 +79,9 @@ def test_the_global_version_list_is_copied_into_the_runs_home(tmp_path):
     assert (run / ".tool-versions").read_text() == "elixir 1.17.3\nerlang 27.1\n"
 
 
-def test_without_a_global_version_list_the_runs_home_stays_empty(tmp_path):
+def test_a_folder_named_tool_versions_is_not_copied_into_the_runs_home(tmp_path):
     user, run = tmp_path / "user", tmp_path / "run"
-    (user / ".tool-versions").mkdir(parents=True)  # a folder by that name is not a version list
+    (user / ".tool-versions").mkdir(parents=True)
     run.mkdir()
 
     copy_global_versions(run, {"HOME": str(user)})

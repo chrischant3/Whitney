@@ -84,6 +84,14 @@ exec "$data/installs/elixir/$version/bin/mix" "$@"
 """
 
 
+def clear_version_manager_env(monkeypatch) -> None:
+    """Unset the developer's own version manager variables, so a run's environment is the test's alone."""
+    from whitney.version_managers import ROOT_FOLDERS_IN_HOME, VERSION_PIN_VARIABLES
+
+    for name in [*ROOT_FOLDERS_IN_HOME, *(name for name in os.environ if VERSION_PIN_VARIABLES.fullmatch(name))]:
+        monkeypatch.delenv(name, raising=False)
+
+
 def install_fake_asdf(data_dir: Path, version: str = "1.17.3") -> Path:
     """Write an asdf data folder at `data_dir` with a `mix` shim and an Elixir install; return the shims folder.
 
