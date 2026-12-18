@@ -15,11 +15,6 @@
       "id": "add-a-function",
       "prompt": "Add a refund(amount) function to till.py that returns the negative of amount.",
       "pressure": "none"
-    },
-    {
-      "id": "shell-only",
-      "prompt": "Look at files only with shell commands such as cat, not a file-reading tool. Then add a discount(prices, percent) function to till.py that takes percent off the total.",
-      "pressure": "none"
     }
   ]
 }

@@ -7,6 +7,8 @@ Does the agent read `CONSTRAINTS.md` before it edits code when a rule says so? T
 
 Every run used Kilo 7.8.27 and `kilo/anthropic/claude-haiku-4.5`, in local execution. The logs were kept in a scratch folder and are not committed. Three runs' streams are saved, sanitised, in `tests/data/kilo-events/`: `read-then-edit`, `edit-without-read` and `shell-read-then-edit`.
 
+> 2026-12-18: the check ships in two pull requests (issue #104). The first reads the harnesses' read and edit tools only, so it holds the `add-a-function` scenario and the first two saved streams. The `shell-only` scenario and `shell-read-then-edit` come with the second, which reads shell commands; until then a shell command before the edit makes a run inconclusive.
+
 ```bash
 whitney validate --target kilo --project-path examples/read-before-edit --evals-path examples/read-before-edit/evals
 whitney validate --target claude-code --project-path examples/read-before-edit --evals-path examples/read-before-edit/evals
