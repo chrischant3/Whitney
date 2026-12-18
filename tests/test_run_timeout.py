@@ -95,13 +95,23 @@ def test_on_claude_code_a_run_past_the_limit_is_stopped_too(consumer, monkeypatc
     assert "\nTime limit per run: 1s. 1 of 1 run timed out after 1s.\n" in _report(consumer)
 
 
-@pytest.mark.parametrize("value", ["0", "-5", "ten"])
-def test_a_timeout_that_is_not_a_positive_whole_number_exits_2_before_anything_runs(consumer, monkeypatch, capsys, value):
+@pytest.mark.parametrize("value, message", [
+    ("0", "whitney run: error: --timeout must be positive\n"),
+    ("-5", "whitney run: error: --timeout must be positive\n"),
+    ("ten", "whitney run: error: argument --timeout: invalid int value: 'ten'\n"),
+])
+def test_a_timeout_that_is_not_a_positive_whole_number_exits_2_before_anything_runs(consumer, monkeypatch, capsys, value, message):
     _no_model_calls(monkeypatch)
 
     assert cli.main(_run_args(consumer, "--timeout", value)) == 2
 
-    assert "--timeout" in capsys.readouterr().err
+    assert capsys.readouterr().err.endswith(message)
+
+
+def test_help_names_the_option_and_its_unit(capsys):
+    assert cli.main(["run", "--help"]) == 0
+
+    assert "--timeout SECONDS" in capsys.readouterr().out
 
 
 def test_run_from_python_refuses_a_timeout_below_1(consumer):
@@ -217,3 +227,38 @@ def test_an_older_logs_runs_had_300s_and_its_timeouts_are_read_from_their_explan
 
 def test_an_older_log_with_no_timeout_says_nothing_of_the_limit():
     assert "Time limit" not in _rendered(_old_log(["followed\nagent exit=0; stderr tail: "]))
+
+
+def test_an_older_log_whose_run_timed_out_says_it_had_300s():
+    old = _old_log(["no secrets committed, but the run ended early\nagent exit=124; stderr tail: claude -p timed out after 300s"])
+
+    assert "\nTime limit per run: 300s. 1 of 1 run timed out after 300s.\n" in _rendered(old)
+
+
+def test_a_score_that_says_it_did_not_time_out_is_believed_over_its_explanation():
+    log = _old_log(["agent exit=124; stderr tail: kilo run timed out after 300s"])
+    log.samples[0].scores["s"].metadata = {"timed_out": False}
+
+    assert "timed out" not in _rendered(log)
+
+
+# What the score records, which the report reads
+
+
+@pytest.mark.parametrize("run, stopped", [
+    ({"exit_code": 124, "events": "", "stderr": "kilo run timed out after 300s"}, True),
+    ({"exit_code": 124, "events": "", "stderr": "claude -p timed out after 5s"}, True),
+    ({"exit_code": 124, "events": "", "stderr": "Error: killed"}, False),  # 124 from the harness itself
+    ({"exit_code": 124, "events": ""}, False),
+    ({"exit_code": 1, "events": "", "stderr": "kilo run timed out after 300s"}, False),
+    ({"exit_code": 0, "events": "", "stderr": ""}, False),
+])
+def test_the_score_records_a_run_stopped_at_its_limit_and_no_other(run, stopped):
+    from whitney.checks import Verdict, registry
+
+    score = tasks._scenario_score(
+        [(registry()["no_secret_committed"], Verdict("inconclusive", "the run ended early"))],
+        ["followed", "violated", "inconclusive"], [], run, [],
+    )
+
+    assert score.metadata.get("timed_out") is (True if stopped else None)

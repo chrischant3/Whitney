@@ -54,7 +54,7 @@ from whitney.project_files import (
 from whitney.scenarios import load_scenarios
 from whitney.scoring import GIT_STATE_SCRIPT, OUTSIDE_DIR, parse_git_state, run_completed, run_timed_out
 from whitney.setup_steps import SetupError, SetupStep
-from whitney.target_names import TARGETS
+from whitney.target_names import DEFAULT_TIMEOUT, TARGETS
 from whitney.validation import _spread_by_the_wrapper, staged_names, tested_permissions
 from whitney.variants import (
     TEMPLATE,
@@ -225,7 +225,7 @@ def scenario_eval(
             in Docker the task also asks Inspect for
             capture.DOCKER_THINKING_TOKENS of reasoning, which the bridge applies.
         timeout: seconds each agent run may take, in place of the eval file's
-            own `timeout`; with neither, the agents' own default (targets.DEFAULT_TIMEOUT).
+            own `timeout`; with neither, the agents' own default (DEFAULT_TIMEOUT).
 
     The task is named <eval name>_<variant> and its metadata names the eval
     file, its title, the variant's role and each check's labels (see
@@ -234,8 +234,9 @@ def scenario_eval(
 
     Raises:
         ValueError: eval_file isn't inside evals_path, timeout isn't a positive
-            whole number, the variant isn't one the file runs, the file or one of its checks doesn't apply to the
-            target, or a scenario names an unknown check or bad parameters.
+            whole number, the variant isn't one the file runs, the file or one
+            of its checks doesn't apply to the target, or a scenario names an
+            unknown check or bad parameters.
         whitney.evalfile.EvalFileError: the eval file isn't valid.
     """
     root = Path(evals_path)
@@ -593,7 +594,7 @@ def _scenario_task(
         solver=_agent_for(chosen, lambda **named: targets.build_agent(
             target, model, {target: plan.harness_permissions[target]}, execution=execution,
             api_key_env=api_key_env, base_url=base_url, **watched, **named,
-            # Given only when set, so a run without a limit builds the agent as it always did.
+            # Left out when unset, so build_agent is called, and logged, as it always was.
             **({"timeout": timeout} if timeout else {}),
         )),
         scorer=checks_scorer(
@@ -633,7 +634,7 @@ def _scenario_task(
                 for name, spec in checks.items()
             },
             "min_pass_rate": plan.min_pass_rate,
-            "timeout": timeout or targets.DEFAULT_TIMEOUT,
+            "timeout": timeout or DEFAULT_TIMEOUT,
         },
     )
 

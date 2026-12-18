@@ -460,8 +460,8 @@ def _run(args: argparse.Namespace) -> int:
         target=args.target, model=args.model, project_path=args.project_path, evals_path=args.evals_path,
         only=args.only, constraints=args.constraints, execution=args.execution, api_key_env=args.api_key_env,
         base_url=args.base_url, capture_prompt=args.capture_prompt, thinking=args.thinking, epochs=args.epochs,
-        timeout=args.timeout, limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples, log_dir=args.log_dir,
-        results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
+        timeout=args.timeout, limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples,
+        log_dir=args.log_dir, results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
     )
     if done.report is None:
         raise CannotRun(done.error)
@@ -696,7 +696,7 @@ def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str |
             execution=args.execution, project_path=args.project_path, api_key_env=args.api_key_env,
             base_url=args.base_url, harness_version=version,
             **{name: True for name in ("capture_prompt", "thinking") if getattr(args, name)},
-            **({"timeout": args.timeout} if args.timeout else {}),
+            timeout=args.timeout,
         )
     except ValueError as e:
         raise CannotRun(str(e)) from e

@@ -14,7 +14,7 @@ from inspect_ai.agent import Agent
 
 from whitney.agent import kilo
 from whitney.claude_code import claude_code
-from whitney.target_names import DEFAULT_TIMEOUT, TARGETS
+from whitney.target_names import TARGETS
 TEMPLATE_ROOT = Path(__file__).resolve().parents[2] / "template"
 
 
@@ -66,7 +66,7 @@ def build_agent(
         capture_prompt, thinking, capture_texts: either agent's (whitney.capture).
             Each is passed on only when set, so a run without them builds
             the agent, and logs its arguments, as it always did.
-        timeout: seconds before either agent's run is stopped; None leaves its default, DEFAULT_TIMEOUT.
+        timeout: seconds before either agent's run is stopped; None leaves its default (target_names.DEFAULT_TIMEOUT).
         Other arguments are passed through to the kilo or claude_code agent.
 
     Raises:

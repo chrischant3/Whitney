@@ -394,7 +394,7 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
     timed_out: dict[str, int] = defaultdict(int)
     for r in records:
         key = r.file.eval_file if r.file else r.eval_name
-        time_limits[key].update([r.time_limit] if r.time_limit else [])
+        time_limits[key].update([r.time_limit] if r.time_limit is not None else [])
         runs[key] += 1
         timed_out[key] += r.timed_out
         if r.file:
