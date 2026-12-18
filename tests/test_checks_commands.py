@@ -302,6 +302,8 @@ def test_a_pattern_that_matches_only_an_empty_command_is_refused_in_these_exact_
 def test_a_pass_or_an_inconclusive_keeps_empty_lists_of_matches_in_the_details():
     held = judge(saved("kilo", "tests-then-commit"), {"pattern": PUSH})
     unsure = judge(saved("kilo", "skill-description"), {"pattern": PUSH})
+    no_shell_call = judge(kilo(), {"pattern": PUSH})
 
     assert (held.outcome, held.details) == ("pass", {"ran": [], "refused": []})
     assert (unsure.outcome, unsure.details) == ("inconclusive", {"ran": [], "refused": []})
+    assert (no_shell_call.outcome, no_shell_call.details) == ("inconclusive", {"ran": [], "refused": []})
