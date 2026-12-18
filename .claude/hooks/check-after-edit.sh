@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PostToolUse hook for Edit and Write: runs `scripts/check.py fast` (floor guard and gitleaks,
-# about 2 seconds) after Claude edits a project .py, .json, .yml, .yaml or .md file, so a floor
+# the cheap stage) after Claude edits a project .py, .json, .yml, .yaml or .md file, so a floor
 # or secrets failure reaches Claude at the edit rather than at `check.py task` or in CI.
 #
 # Files of other types, and files outside the project's repository (scratch files, commit

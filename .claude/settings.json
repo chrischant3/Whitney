@@ -53,7 +53,9 @@
     ],
     "ask": [
       "Edit(/CONSTRAINTS.md)",
-      "Edit(/AGENTS.md)"
+      "Edit(/AGENTS.md)",
+      "Edit(/.claude/worktrees/*/CONSTRAINTS.md)",
+      "Edit(/.claude/worktrees/*/AGENTS.md)"
     ]
   },
   "hooks": {

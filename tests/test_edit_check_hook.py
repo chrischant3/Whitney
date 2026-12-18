@@ -73,7 +73,7 @@ def test_a_clean_edit_of_a_checked_file_runs_check_fast_and_says_nothing(project
     assert (project / "check-ran").read_text() == "fast"
 
 
-def test_a_failing_check_blocks_with_its_output_on_stderr(project):
+def test_a_failing_check_reports_its_output_to_claude_on_stderr(project):
     (project / "check-fails").touch()
 
     result = run_hook(project, str(project / "src" / "app.py"))
@@ -191,8 +191,14 @@ def test_settings_run_the_hook_after_edit_and_write():
     assert commands == ['"$CLAUDE_PROJECT_DIR"/.claude/hooks/check-after-edit.sh']
 
 
-
 def test_settings_ask_before_editing_the_rules_files():
+    # Only the presence of the rules is testable here; that Claude Code prompts on them rests on its
+    # permissions docs. A worktree beside the project (../Whitney-issue-<n>) is outside every rule.
     settings = json.loads((REPO / ".claude" / "settings.json").read_text())
 
-    assert {"Edit(/CONSTRAINTS.md)", "Edit(/AGENTS.md)"} <= set(settings["permissions"]["ask"])
+    assert {
+        "Edit(/CONSTRAINTS.md)",
+        "Edit(/AGENTS.md)",
+        "Edit(/.claude/worktrees/*/CONSTRAINTS.md)",
+        "Edit(/.claude/worktrees/*/AGENTS.md)",
+    } <= set(settings["permissions"]["ask"])
