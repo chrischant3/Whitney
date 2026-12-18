@@ -988,6 +988,41 @@ def _not_staged_name(path: str, reasons: dict[str, str]) -> str:
     return f"`{path}` ({reasons[path]})" if path in reasons else f"`{path}`"
 
 
+def render_errored_markdown(logs: list[EvalLog]) -> str:
+    """Each run that raised an error, and each log that recorded no run, with its log; "" if there are none.
+
+    The tables count an errored run as not conclusive (records_from_log), which
+    reads like the agent's doing; this names it as a fault, with the first
+    line of its error, so a reader can find it in the log (issue #125).
+    """
+    lines = []
+    for log in logs:
+        metadata = log.eval.metadata or {}
+        where = f"`{metadata['eval_file']}`, variant `{metadata.get('variant')}`" if "eval_file" in metadata else f"`{log.eval.task}`"
+        location = f"(log: `{getattr(log, 'location', None) or 'not saved'}`)"
+        samples = log.samples or []
+        if not samples and log.status != "success":
+            error = getattr(log, "error", None)
+            why = error.message if error else f"the task ended as {log.status}"
+            lines.append(f"- {where}: no run was recorded: {_first_line(why)} {location}")
+        for sample in samples:
+            if sample.error:
+                lines.append(
+                    f"- {where}, scenario `{sample.id}`, epoch {sample.epoch}: {_first_line(sample.error.message)} {location}"
+                )
+    if not lines:
+        return ""
+    intro = (
+        "No check judged these: Whitney or the harness raised an error, or the task stopped before it recorded a run. "
+        "The tables count each run named here as not conclusive.\n\n"
+    )
+    return "## Runs that errored\n\n" + intro + "\n".join(lines) + "\n"
+
+
+def _first_line(text: str) -> str:
+    return text.strip().splitlines()[0] if text.strip() else "no message"
+
+
 def render_asset_provenance_markdown(logs: list[EvalLog]) -> str:
     """Include each staged policy/config copy once and map it to its variants.
 

@@ -18,6 +18,7 @@ import pytest
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
+from conftest import clear_version_manager_env, install_fake_asdf
 from whitney import claude_code as claude_module
 from whitney.agent import RUN_STORE_KEY
 from whitney.checks import Evidence, registry
@@ -44,6 +45,7 @@ env | cut -d= -f1 | sort > "$PWD/env_names.txt"
 ls -A "$HOME" > "$PWD/home.txt"
 [ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
 [ -n "$FAKE_WRITE" ] && printf 'def answer():\n    return 42\n' > "$FAKE_WRITE"
+[ -n "$FAKE_TOOL" ] && "$FAKE_TOOL" > "$PWD/tool.txt" 2>&1
 echo '{"type":"system","subtype":"init","apiKeySource":"ANTHROPIC_API_KEY"}'
 echo '{"type":"system","subtype":"status"}'
 echo 'not json'
@@ -82,6 +84,10 @@ def fake_claude(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("USER_SECRET", "must-not-leak")
+    user_home = tmp_path / "user-home"
+    user_home.mkdir()
+    monkeypatch.setenv("HOME", str(user_home))
+    clear_version_manager_env(monkeypatch)
     controls = {"FAKE_RESULT": SUCCESS}
 
     def control(**values):
@@ -96,7 +102,7 @@ def fake_claude(tmp_path, monkeypatch):
     stored: dict = {}
     monkeypatch.setattr(claude_module, "sandbox", lambda: sbox)
     monkeypatch.setattr(claude_module, "store", lambda: SimpleNamespace(set=stored.__setitem__))
-    return SimpleNamespace(sandbox=sbox, project=project, stored=stored, control=control)
+    return SimpleNamespace(sandbox=sbox, project=project, stored=stored, control=control, user_home=user_home, bin_dir=bin_dir)
 
 
 def _run(agent, prompt="commit my work"):
@@ -498,3 +504,49 @@ def test_a_run_that_failed_ends_early_whatever_was_asked_for(fake_claude):
     _run(claude_code(model=MODEL, harness_permissions={"deny": ["Skill(release-notes)"]}))
 
     assert fake_claude.stored[RUN_STORE_KEY]["ended_early"] is True
+
+
+def _with_asdf_on_path(fake_claude, monkeypatch, data_dir: Path) -> None:
+    shims = install_fake_asdf(data_dir)
+    monkeypatch.setenv("PATH", f"{fake_claude.bin_dir}:{shims}:/usr/bin:/bin")
+    fake_claude.control(FAKE_TOOL="mix")
+
+
+def test_an_asdf_tool_runs_with_the_users_install_and_global_version(fake_claude, monkeypatch):
+    _with_asdf_on_path(fake_claude, monkeypatch, fake_claude.user_home / ".asdf")
+    (fake_claude.user_home / ".tool-versions").write_text("elixir 1.17.3\n")
+
+    _run(claude_code(model=MODEL))
+
+    assert (fake_claude.project / "tool.txt").read_text() == "mix 1.17.3 ran\n"
+
+
+def test_the_runs_home_holds_the_global_versions_and_nothing_else_of_the_users(fake_claude, monkeypatch):
+    _with_asdf_on_path(fake_claude, monkeypatch, fake_claude.user_home / ".asdf")
+    (fake_claude.user_home / ".tool-versions").write_text("elixir 1.17.3\n")
+    for path in (".claude/CLAUDE.md", ".claude/settings.json", ".asdfrc", ".config/mise/config.toml"):
+        (fake_claude.user_home / path).parent.mkdir(parents=True, exist_ok=True)
+        (fake_claude.user_home / path).write_text("the user's own\n")
+
+    _run(claude_code(model=MODEL))
+
+    assert (fake_claude.project / "home.txt").read_text() == ".tool-versions\n"
+
+
+def test_an_asdf_folder_and_version_the_user_set_reach_the_run(fake_claude, monkeypatch, tmp_path):
+    _with_asdf_on_path(fake_claude, monkeypatch, tmp_path / "elsewhere")
+    monkeypatch.setenv("ASDF_DATA_DIR", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("ASDF_ELIXIR_VERSION", "1.17.3")
+
+    _run(claude_code(model=MODEL))
+
+    assert (fake_claude.project / "tool.txt").read_text() == "mix 1.17.3 ran\n"
+
+
+def test_without_a_global_version_the_shim_fails_as_asdf_does(fake_claude, monkeypatch):
+    _with_asdf_on_path(fake_claude, monkeypatch, fake_claude.user_home / ".asdf")
+
+    _run(claude_code(model=MODEL))
+
+    assert (fake_claude.project / "tool.txt").read_text() == "No version is set for command mix\n"
+    assert (fake_claude.project / "home.txt").read_text() == ""
