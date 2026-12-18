@@ -1,14 +1,15 @@
 """Run the CONSTRAINTS.md checks for one stage of the work.
 
     python scripts/check.py fast    # after an edit: floor guard + secrets (seconds)
-    python scripts/check.py task    # before handing work back: + tests (on every core), coverage, mutation of touched functions (~1 min)
+    python scripts/check.py task --skip-mutation   # before handing work back: + tests (on every core), coverage
+    python scripts/check.py task    # in CI on every pull request: the same + mutation of touched functions
     python scripts/check.py full    # on GitHub, weekly and on demand: + every mutant, the wheel installed in a venv, dependency vulnerabilities
     python scripts/check.py full --max-children 6   # the same with at most 6 mutmut workers, to spare memory
 
 `--skip-mutation` (task or full) runs everything except mutmut and prints a warning
-in place of the mutation scores. It is a stopgap while mutation testing is too slow
-(decided 2026-11-09, tasks/plan-phase5.md): a skipped run doesn't show the mutation
-floor or ratchet hold.
+in place of the mutation scores. It is the local default: mutation testing runs in CI
+(decided 2026-12-18, #151), so a local run doesn't show the mutation floor or ratchet
+hold; the pull request's Checks run does.
 
 `task` judges the touched functions' mutants and the cached survivors fresh, and the rest
 from mutmut's cache;

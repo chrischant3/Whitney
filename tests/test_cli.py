@@ -910,6 +910,11 @@ def test_the_report_is_its_parts_in_order(tmp_path, monkeypatch, capsys, ascii_l
 
     expected = (
         "Target: `kilo` · Model: `p/Model`\n\n<header ev {'c': 0.5}>\n<render_markdown>\n"
+        "\n## Runs that errored\n\n"
+        "No check judged these: Whitney or the harness raised an error, or the task stopped before it recorded a run. "
+        "The tables count each run named here as not conclusive.\n\n"
+        "- `agents_md_baseline`: no run was recorded: the task ended as error (log: `not saved`)\n"
+        "- `kilo_jsonc_template`: no run was recorded: the task ended as cancelled (log: `not saved`)\n"
         "\n<render_ifevalcode_markdown>\n\n<render_harbor_markdown>\n"
         "\n## Not run for this target\n\n- `x.json`: why\n"
         "\n<render_asset_provenance_markdown>\n"

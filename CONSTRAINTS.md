@@ -45,7 +45,7 @@ Numbered checks **warn until 2026-11-16, then block** (`WARN_UNTIL` in
 | Tests | Whole suite passes (blocks now; a hard constraint in CLAUDE.md) | `pytest` | task end |
 | Secrets | No secrets in history or uncommitted changes (floor, blocks now) | `gitleaks git --redact` (+ `--pre-commit`) | every edit |
 | Coverage: changed lines | ≥ 80% of lines changed since `origin/main` covered | `pytest --cov` + `diff-cover --fail-under=80` | task end |
-| Mutation: touched functions | ≥ 95% of mutants in functions the diff touched are caught | `mutmut run` on the touched functions' mutants and the cached survivors (`check.py task`) or on all of them (`check.py full`) + `scripts/check.py` | task end and on every pull request in CI (`check.py task`); weekly in CI (`check.py full`) |
+| Mutation: touched functions | ≥ 95% of mutants in functions the diff touched are caught | `mutmut run` on the touched functions' mutants and the cached survivors (`check.py task`) or on all of them (`check.py full`) + `scripts/check.py` | on every pull request in CI (`check.py task`); weekly in CI (`check.py full`); not locally (Christopher, 2026-12-18, #151) |
 | Dependencies | Nothing at high or above in the installed environment | `osv-scanner scan --no-resolve` on the installed distributions | weekly in CI (`check.py full`), and before a pull request that changes `requirements.lock` |
 
 Why these numbers:
@@ -217,6 +217,14 @@ now kills it on every disk by simulating a case-sensitive one.
 The per-run time limit (#128, 2026-12-18) adds one: a missing stderr read as
 `"XXXX"` instead of `""` in `scoring.run_timed_out`, which holds no "timed out
 after" either, as with the other missing streams above.
+`committed_on_branch` (issue #90, 2026-12-18) adds 3. `value.rpartition(" ")`
+in place of `partition` for a `BRANCH` line in `scoring.parse_git_state`, which
+splits `<name> <commit>` at the same space, since git refuses a branch name with
+a space in it and a commit name has none. In `checks.git._copied`, `default=None`
+in place of `0` for a reflog with no copy, which slices from the start and reads
+as false all the same; and `enumerate(log, )` counting from 0, which moves the
+slice back one entry onto the copy's own `Branch: copied` line, which never
+counts as a commit.
 
 ## Not covered, on purpose
 
@@ -229,7 +237,8 @@ after" either, as with the other missing streams above.
 ```bash
 pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # every extra; gitleaks and osv-scanner via brew
 python scripts/check.py fast       # after an edit, a few seconds
-python scripts/check.py task       # before handing work back: about a minute for a small diff, longer as the diff grows (mutmut runs only the touched functions' mutants and the cached survivors)
+python scripts/check.py task --skip-mutation   # before handing work back: the tests, coverage and changed-line coverage; mutation testing is left to CI (below)
+python scripts/check.py task       # the same with mutation of the touched functions, as CI runs it on every pull request; not run locally
 python scripts/check.py full       # reruns every mutant, and the dependency scan; run it on GitHub, not on a laptop (below)
 ```
 
@@ -243,7 +252,10 @@ CI runs on GitHub's hosted runners, which cost nothing for a public
 repository. Every pull request into main gets `check.py task`
 (`.github/workflows/checks.yml`), starting warm from the last weekly full
 run's mutmut results, so it mutates only the functions the diff touches, and reruns the mutants
-that run left alive.
+that run left alive. Mutation testing runs only in CI (Christopher, 2026-12-18, #151):
+on a laptop it competes with every other agent for the cores. Read a pull
+request's mutation result with `gh run view <id> --log | grep -E '\[(warn|pass|fail)\]'`,
+and fix a shortfall before the pull request leaves draft.
 `check.py full` runs from scratch every Sunday and on demand from the Actions
 tab (`.github/workflows/mutation-full.yml`); a fall in the project score fails
 that run, and GitHub emails the owner. Neither workflow edits this file: a

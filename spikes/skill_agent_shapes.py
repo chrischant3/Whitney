@@ -21,7 +21,7 @@ How it reuses Whitney's runner rather than rebuilding it:
 - The project is staged by whitney.agent.staged_project, and Kilo runs through
   whitney.agent._run_local_process: the same check for instruction files above
   the project, temporary HOME (kilo_home, holding only a copy of the Kilo
-  login), environment allow-list, git isolation and redaction as a real eval.
+  login and ~/.tool-versions, with the version manager roots set), environment allow-list, git isolation and redaction as a real eval.
 - The KILO_CONFIG overlay is built as whitney.agent.kilo does it, from
   local_config_overlay, global_provider_settings, referenced_env and
   whitney.tasks.HARNESS_PERMISSIONS.

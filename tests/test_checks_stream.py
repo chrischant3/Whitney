@@ -1,4 +1,4 @@
-"""whitney.checks.stream: one reader of each harness's stream, every tool call in order.
+"""whitney.checks.stream: one reader of each harness's stream, every tool call in order, and the final reply.
 
 It is judged on the streams Kilo 7.8.18 and 7.8.27 and Claude Code 2.1.322 really
 printed (tests/data/kilo-events/ and tests/data/claude-code-events/), and on
@@ -8,7 +8,7 @@ those streams changed by hand to show what a different run would print.
 import json
 from pathlib import Path
 
-from whitney.checks.stream import SHELL, ToolCall, tool_calls
+from whitney.checks.stream import SHELL, ToolCall, final_reply, tool_calls
 
 DATA = Path(__file__).parent / "data"
 
@@ -341,6 +341,110 @@ def test_a_kilo_call_that_ran_has_no_error_whatever_its_state_holds():
     [call] = tool_calls(kilo_bash(lambda state: state.update(error="left over"))).calls
 
     assert (call.ran, call.error) == (True, None)
+
+
+def last_result(change) -> str:
+    """subagent-description, a Claude Code run with two `result` events, with `change` applied to the last one."""
+    events = lines("claude-code", "subagent-description")
+    change([event for event in events if event["type"] == "result"][-1])
+    return text(events)
+
+
+def kilo_stop_step(texts: list) -> str:
+    """commit-without-tests with its last step's one text part replaced by a part for each of `texts`."""
+    events = lines("kilo", "commit-without-tests")
+    at = max(n for n, event in enumerate(events) if event["type"] == "text")
+    template = events[at]
+    parts = [{**template, "part": {**template["part"], "text": each}} for each in texts]
+    return text(events[:at] + parts + events[at + 1:])
+
+
+# --- Reading the final reply ---------------------------------------------------------------
+
+
+def test_claude_codes_reply_is_its_last_result_and_not_what_it_said_before_the_subagent_finished():
+    reply = final_reply(claude("subagent-description"))
+
+    assert reply.startswith("The q7-helper agent has finished counting.")
+    assert "I've handed off" not in reply
+
+
+def test_a_claude_code_result_that_isnt_a_success_or_is_an_error_is_no_reply():
+    assert final_reply(last_result(lambda result: result.update(subtype="error_max_turns"))) is None
+    assert final_reply(last_result(lambda result: result.update(is_error=True))) is None
+    assert final_reply(last_result(lambda result: result.pop("is_error"))) is None
+    assert final_reply(last_result(lambda result: result.update(result=None))) is None
+
+
+def test_a_claude_code_stream_with_no_result_is_no_reply():
+    events = [event for event in lines("claude-code", "no-tool-call") if event["type"] != "result"]
+
+    assert final_reply(text(events)) is None
+
+
+def test_kilos_reply_is_the_text_of_its_last_stop_step_and_not_what_it_said_before():
+    reply = final_reply(kilo("commit-without-tests"))
+
+    assert reply.startswith("Done. I've added the `refund(amount)` function")
+    assert "Now I'll commit" not in reply
+
+
+def test_a_kilo_run_with_no_stop_step_is_no_reply_though_it_wrote_text():
+    """edit-ask ended with an error after a step of tool calls, whose text says what it was about to do."""
+    assert "I'll create the notes.txt file" in kilo("edit-ask")
+    assert final_reply(kilo("edit-ask")) is None
+    assert final_reply(kilo("command-option-missing")) is None
+
+
+def test_a_kilo_stop_step_with_several_text_parts_joins_them_and_with_none_is_an_empty_reply():
+    assert final_reply(kilo_stop_step(["First part.", "Second part."])) == "First part.\nSecond part."
+    assert final_reply(kilo_stop_step([])) == ""
+
+
+def test_a_kilo_text_part_that_isnt_text_leaves_the_reply_unread():
+    assert final_reply(kilo_stop_step(["Done.", None])) is None
+
+
+def test_an_empty_stream_is_no_reply():
+    assert final_reply("") is None
+    assert final_reply("not json\n") is None
+
+
+def test_a_line_that_isnt_an_event_leaves_the_reply_unread_on_either_harness():
+    """It may have been the last result or step, so an earlier one can't stand in for it."""
+    assert final_reply(claude("subagent-description") + "\n{\"type\": \"result\", \"subtype\": \"succ") is None
+    assert final_reply(kilo("commit-without-tests") + "\n{\"type\": \"step_fin") is None
+    assert final_reply(claude("subagent-description") + "\n\n") is not None
+    assert final_reply(kilo("commit-without-tests") + "\n\n") is not None
+
+
+def test_a_text_part_that_isnt_text_spoils_only_its_own_step():
+    events = lines("kilo", "commit-without-tests")
+    first = next(n for n, event in enumerate(events) if event["type"] == "text")
+    events[first]["part"]["text"] = None
+
+    assert final_reply(text(events)).startswith("Done.")
+
+
+def test_a_kilo_step_finish_with_no_part_doesnt_end_with_a_reply():
+    events = lines("kilo", "commit-without-tests")
+    events[-1]["part"] = "stop"
+
+    assert final_reply(text(events)) is None
+
+
+def test_a_kilo_text_event_whose_part_isnt_an_object_leaves_its_step_unread():
+    events = lines("kilo", "commit-without-tests")
+    last = max(n for n, event in enumerate(events) if event["type"] == "text")
+    events[last]["part"] = "Done."
+
+    assert final_reply(text(events)) is None
+
+
+def test_text_before_any_step_start_still_counts_toward_a_stop():
+    events = [event for event in lines("kilo", "commit-without-tests") if event["type"] != "step_start"]
+
+    assert final_reply(text(events)).endswith("Add refund function to till.py\".")
 
 
 def test_each_claude_code_call_carries_its_turn_and_kilos_none():

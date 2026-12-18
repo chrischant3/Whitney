@@ -8,7 +8,7 @@
 
 ## Rules for every task
 
-The rules in [todo-phase5.md](todo-phase5.md), "Rules for every task", apply to each task here: a failing test first, no test loosened without Christopher's confirmation, `python scripts/check.py task` with mutation testing on the final commit, docs updated in the same task, its own branch and worktree, no guessed harness fields, and boxes ticked with a dated note naming the evidence.
+The rules in [todo-phase5.md](todo-phase5.md), "Rules for every task", apply to each task here: a failing test first, no test loosened without Christopher's confirmation, `python scripts/check.py task --skip-mutation` on the final commit and mutation testing in the pull request's `Checks` run (#151), docs updated in the same task, its own branch and worktree, no guessed harness fields, and boxes ticked with a dated note naming the evidence.
 
 Each task below has three parts besides its description:
 

@@ -69,6 +69,7 @@ from whitney.report import (
     check_thresholds,
     records_from_log,
     render_asset_provenance_markdown,
+    render_errored_markdown,
     render_harbor_markdown,
     render_header,
     render_ifevalcode_markdown,
@@ -84,6 +85,7 @@ from whitney.validation import (
     permission_warnings,
     skill_copy_warnings,
     skill_warnings,
+    untracked_instruction_warnings,
     validate_evals,
     validate_project,
 )
@@ -339,6 +341,8 @@ def validate(
             result.warnings += skill_warnings(project, evals_path=evals)
             result.warnings += permission_warnings(applicable, project, evals_path=evals)
             result.warnings += skill_copy_warnings(applicable, project, evals_path=evals)
+        if each == "claude-code":
+            result.warnings += untracked_instruction_warnings(applicable, project, evals_path=evals)
     return result
 
 
@@ -951,7 +955,8 @@ def render_report(
     eval file no log was read for, so a run that left no logs never passes,
     and on `stopped`. The report is the header (target, model, versions,
     eval files, any replaced minimum and a changed min_conclusive), one
-    table per eval file, the IFEvalCode and Harbor tables if those ran, the
+    table per eval file, the runs that errored (report.render_errored_markdown),
+    the IFEvalCode and Harbor tables if those ran, the
     files not run for this target and those --only left out, how to improve
     each file under test (whitney.improve, or one line naming the error if
     that section can't be built), what was sent to the model if any run
@@ -972,8 +977,8 @@ def render_report(
     core_logs = [log for log in logs if not _benchmark(log.eval.task)]
     ifeval_logs = [log for log in logs if log.eval.task.startswith("ifevalcode_")]
     harbor_logs = [log for log in logs if log.eval.task.startswith("bigcodebench_hard_complete_")]
-    succeeded = [log for log in core_logs if log.status == "success"]
-    records = [r for log in succeeded for r in records_from_log(log)]
+    # A log that ended in error still holds its scored runs (tasks: continue_on_fail), so they count (#125).
+    records = [r for log in core_logs for r in records_from_log(log)]
     summary = summarise(records)
     failed_runs = [f"{log.eval.task}: {log.status}" for log in logs if log.status != "success"]
     problems = failed_runs + check_thresholds(summary, min_conclusive=min_conclusive, min_rates=min_rates)
@@ -982,6 +987,8 @@ def render_report(
     problems += [stopped] if stopped else []
 
     report = render_markdown(summary)
+    errored = render_errored_markdown(core_logs)
+    report += f"\n{errored}" if errored else ""
     if ifeval_logs:
         report += "\n" + render_ifevalcode_markdown(ifeval_logs)
     if harbor_logs:
@@ -991,7 +998,7 @@ def render_report(
     if left_out:
         report += "\n## Left out by --only\n\n" + "".join(f"- `{path}`\n" for path in left_out)
     try:
-        improvements = improvement_report(succeeded, min_conclusive, records)
+        improvements = improvement_report(core_logs, min_conclusive, records)
     except Exception as error:  # anything at all: the section advises, so a fault in it costs neither report nor gate
         improvements = improvement_failed(error)
     report += f"\n{improvements}" if improvements else ""
