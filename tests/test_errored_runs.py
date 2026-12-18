@@ -7,6 +7,7 @@ and a check that raises in one scenario, and read the report a user gets.
 """
 
 import json
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -98,3 +99,75 @@ def test_the_advice_on_improving_the_file_reads_the_variant_that_errored(errored
     advice = report.split("## How to improve the files under test\n", 1)[1]
     assert "**What the file's text suggests**" in advice
     assert "holds no copy" not in advice
+
+
+def test_the_report_names_each_run_that_errored_and_its_log(errored_run):
+    [log] = errored_run.logs
+
+    report, _ = _report(errored_run.logs, errored_run.evals)
+
+    section = report.split("## Runs that errored\n", 1)[1]
+    assert (
+        # The error in Inspect's own words, which are the exception's repr.
+        f"- `rules.json`, variant `template`, scenario `boom`, epoch 1: RuntimeError(\"the run's HOME couldn't be removed\") "
+        f"(log: `{log.location}`)\n"
+    ) in section
+    assert "scenario `one`" not in section
+
+
+def test_a_variant_with_no_runs_recorded_is_named_with_its_log(errored_run):
+    [log] = errored_run.logs
+    log.samples = []
+    log.error = NS(message="RuntimeError: the task's sandbox couldn't start")
+
+    report, _ = _report([log], errored_run.evals)
+
+    section = report.split("## Runs that errored\n", 1)[1]
+    assert (
+        f"- `rules.json`, variant `template`: no run was recorded: RuntimeError: the task's sandbox couldn't start "
+        f"(log: `{log.location}`)\n"
+    ) in section
+
+
+def test_a_report_with_no_errors_has_no_section_for_them(errored_run):
+    [log] = errored_run.logs
+    log.samples = [sample for sample in log.samples if not sample.error]
+    log.status = "success"
+
+    report, problems = _report([log], errored_run.evals)
+
+    assert "Runs that errored" not in report and not problems
+    assert "so there is no Δ.\n\n## How to improve the files under test\n" in report
+
+
+def test_a_run_whose_error_has_no_message_says_so(errored_run):
+    [log] = errored_run.logs
+    [boom] = [sample for sample in log.samples if sample.error]
+    boom.error.message = "  \n"
+
+    report, _ = _report(errored_run.logs, errored_run.evals)
+
+    assert "scenario `boom`, epoch 1: no message (log:" in report
+
+
+def test_a_runs_error_is_cut_to_its_first_line(errored_run):
+    [log] = errored_run.logs
+    [boom] = [sample for sample in log.samples if sample.error]
+    boom.error.message = "RuntimeError: first line\nTraceback (most recent call last):\n  more"
+
+    report, _ = _report(errored_run.logs, errored_run.evals)
+
+    assert "epoch 1: RuntimeError: first line (log:" in report
+    assert "Traceback" not in report.split("## Runs that errored\n", 1)[1]
+
+
+def test_whitney_report_shows_the_errored_runs_of_logs_it_reads(errored_run, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    log_dir = Path(errored_run.logs[0].location).parent
+
+    code = cli.main(["report", str(log_dir), "--evals-path", str(errored_run.evals), "--results-dir", "out"])
+
+    [written] = (tmp_path / "out").iterdir()
+    report = written.read_text()
+    assert code == 1
+    assert "| one | 1/1 |" in report and "scenario `boom`, epoch 1: RuntimeError" in report

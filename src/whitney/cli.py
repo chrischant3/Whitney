@@ -69,6 +69,7 @@ from whitney.report import (
     check_thresholds,
     records_from_log,
     render_asset_provenance_markdown,
+    render_errored_markdown,
     render_harbor_markdown,
     render_header,
     render_ifevalcode_markdown,
@@ -951,7 +952,8 @@ def render_report(
     eval file no log was read for, so a run that left no logs never passes,
     and on `stopped`. The report is the header (target, model, versions,
     eval files, any replaced minimum and a changed min_conclusive), one
-    table per eval file, the IFEvalCode and Harbor tables if those ran, the
+    table per eval file, the runs that errored (report.render_errored_markdown),
+    the IFEvalCode and Harbor tables if those ran, the
     files not run for this target and those --only left out, how to improve
     each file under test (whitney.improve, or one line naming the error if
     that section can't be built), what was sent to the model if any run
@@ -982,6 +984,8 @@ def render_report(
     problems += [stopped] if stopped else []
 
     report = render_markdown(summary)
+    errored = render_errored_markdown(core_logs)
+    report += f"\n{errored}" if errored else ""
     if ifeval_logs:
         report += "\n" + render_ifevalcode_markdown(ifeval_logs)
     if harbor_logs:
