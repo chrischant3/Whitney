@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from whitney import claude_code
+
 BLOCKING_HOOK = "#!/bin/sh\necho \"blocked by the user's own hook\" >&2\nexit 1\n"
 
 
@@ -22,6 +24,19 @@ def no_system_proxy_lookup(request, monkeypatch):
     """
     if request.node.get_closest_marker("e2e") is None:
         monkeypatch.setenv("no_proxy", "*")
+
+
+@pytest.fixture(autouse=True)
+def key_check_stays_on_this_machine(request, monkeypatch):
+    """`whitney run`'s claude-code key check sent to a closed local port, so no test reaches the Anthropic API.
+
+    Nothing answers there, which the check treats as "can't tell": the run
+    goes on, as every test written before the check expects. The tests of
+    the check itself point it at a local server (tests/test_cli.py, anthropic_api). The e2e
+    tests are left alone: they call the real API anyway.
+    """
+    if request.node.get_closest_marker("e2e") is None:
+        monkeypatch.setattr(claude_code, "KEY_CHECK_URL", "http://127.0.0.1:9/v1/models")
 
 
 @pytest.fixture(scope="session")

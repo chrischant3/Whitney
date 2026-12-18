@@ -13,7 +13,7 @@ from pathlib import Path
 from inspect_ai.agent import Agent
 
 from whitney.agent import kilo
-from whitney.claude_code import claude_code
+from whitney.claude_code import claude_code, key_variable
 from whitney.target_names import TARGETS
 TEMPLATE_ROOT = Path(__file__).resolve().parents[2] / "template"
 
@@ -51,6 +51,7 @@ def build_agent(
     capture_prompt: bool = False,
     thinking: bool = False,
     capture_texts: dict[str, str] | None = None,
+    timeout: int | None = None,
 ) -> Agent:
     """The agent that runs `target`'s harness on `model`.
 
@@ -65,6 +66,7 @@ def build_agent(
         capture_prompt, thinking, capture_texts: either agent's (whitney.capture).
             Each is passed on only when set, so a run without them builds
             the agent, and logs its arguments, as it always did.
+        timeout: seconds before either agent's run is stopped; None leaves its default (target_names.DEFAULT_TIMEOUT).
         Other arguments are passed through to the kilo or claude_code agent.
 
     Raises:
@@ -73,9 +75,8 @@ def build_agent(
     check_target(target, execution, base_url)
     if target != "kilo" and (kilo_agent or kilo_command):
         raise ValueError(f"only the kilo target runs a named agent or command; got them for {target}")
-    watched = {
-        key: value for key, value in (("capture_prompt", capture_prompt), ("thinking", thinking), ("capture_texts", capture_texts)) if value
-    }
+    given = (("capture_prompt", capture_prompt), ("thinking", thinking), ("capture_texts", capture_texts), ("timeout", timeout))
+    watched = {key: value for key, value in given if value}
     if target == "claude-code":
         return claude_code(
             model=model,
@@ -85,7 +86,7 @@ def build_agent(
             # Docker mode has no key variable of its own: Inspect answers for the model. `execution` is
             # given only for Docker, so a local run builds the agent as it always did.
             **({"api_key_env": api_key_env, "execution": execution} if execution == "docker"
-               else {"api_key_env": api_key_env or "ANTHROPIC_API_KEY"}),
+               else {"api_key_env": key_variable(api_key_env)}),
             **watched,
         )
     return kilo(
@@ -110,7 +111,7 @@ def model_access(target: str, api_key_env: str | None, base_url: str | None) -> 
     """
     check_target(target)
     if target == "claude-code":
-        return {"api_key_env": api_key_env or "ANTHROPIC_API_KEY", "base_url": None}
+        return {"api_key_env": key_variable(api_key_env), "base_url": None}
     if api_key_env or base_url:
         return {"api_key_env": api_key_env, "base_url": base_url}
     return {"source": "global Kilo config"}

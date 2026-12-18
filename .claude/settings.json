@@ -7,10 +7,19 @@
         "ref": "0.6.9",
         "sha": "84ee50673804b95c287d1e4eb4f1c1dad7c5188a"
       }
+    },
+    "skills": {
+      "source": {
+        "source": "github",
+        "repo": "thoughtbot/skills",
+        "ref": "main",
+        "sha": "4de93b79bb381e513bd7536b8cdd1bd75df7d475"
+      }
     }
   },
   "enabledPlugins": {
-    "agent-skills@addy-agent-skills": true
+    "agent-skills@addy-agent-skills": true,
+    "rails-consultant@skills": true
   },
   "permissions": {
     "allow": [
@@ -50,6 +59,12 @@
       "Bash(gh pr merge *)",
       "Bash(gh api *merge*)",
       "Bash(gh api *protection*)"
+    ],
+    "ask": [
+      "Edit(/CONSTRAINTS.md)",
+      "Edit(/AGENTS.md)",
+      "Edit(/.claude/worktrees/*/CONSTRAINTS.md)",
+      "Edit(/.claude/worktrees/*/AGENTS.md)"
     ]
   },
   "hooks": {
@@ -60,6 +75,17 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/git-workflow-gate.sh"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-after-edit.sh"
           }
         ]
       }

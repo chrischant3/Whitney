@@ -16,10 +16,13 @@ eval grants only the permissions the task needs, through --settings.
 """
 
 import asyncio
+import http.client
 import importlib.resources
 import json
 import os
 import tempfile
+import urllib.error
+import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -51,6 +54,16 @@ DOCKER_HOME = "/tmp/claude-eval-home"  # empty, and made for each run: the conta
 BRIDGE_KEY = "sk-none"
 VERSION_TIMEOUT = 30  # seconds; as cli.VERSION_TIMEOUT: `--version` answers at once
 MAX_VERSION_LENGTH = 200  # as cli.MAX_VERSION_LENGTH: a long first line is something else
+KEY_CHECK_URL = f"{capture_proxy.CLAUDE_CODE_UPSTREAM}/v1/models"  # listing models calls none, so the check costs nothing
+KEY_CHECK_TIMEOUT_SECONDS = 15
+ANTHROPIC_VERSION_HEADER = "2023-06-01"
+# The variable a `claude setup-token` subscription token is given in, and given to Claude Code in. Under
+# `claude -p` an ANTHROPIC_API_KEY that is set wins over it, so a run gets one or the other, never both.
+SUBSCRIPTION_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+DOCKER_NEEDS_A_KEY = (
+    f"Docker mode needs an API key: Inspect's bridge calls the model with ANTHROPIC_API_KEY on the host, "
+    f"and a subscription token ({SUBSCRIPTION_TOKEN}) can't be used for that; run it locally, or use an API key"
+)
 
 
 @agent
@@ -86,6 +99,8 @@ def claude_code(
         timeout: seconds before the run is killed.
         api_key_env: local mode: the environment variable holding the
             Anthropic API key; it reaches Claude Code as ANTHROPIC_API_KEY.
+            SUBSCRIPTION_TOKEN names a `claude setup-token` token instead,
+            which reaches it as itself, with no ANTHROPIC_API_KEY.
             Must be None in Docker mode.
         execution: "local" or "docker".
         capture_prompt: record what was sent to the model (whitney.capture):
@@ -97,7 +112,8 @@ def claude_code(
         capture_texts: what to look for in the requests (capture.texts_to_find), redacted.
 
     Side effects: stores exit_code, the stream-json events, stderr,
-    ended_early, permission_denials and api_key_source under RUN_STORE_KEY,
+    ended_early, permission_denials and api_key_source under RUN_STORE_KEY
+    (and auth_failed, only when the API refused the key),
     with the API key's value redacted (in Docker mode the container never
     has it, and the host's is redacted all the same). A denied skill that a
     `Skill(<name>)` rule in harness_permissions' `deny` list switched off
@@ -117,6 +133,8 @@ def claude_code(
         raise ValueError(f"the claude-code target runs Anthropic models: use --model anthropic/<model>, got {model!r}")
     if execution not in ("local", "docker"):
         raise ValueError("execution must be 'local' or 'docker'")
+    if execution == "docker" and api_key_env == SUBSCRIPTION_TOKEN:
+        raise ValueError(DOCKER_NEEDS_A_KEY)
     if execution == "docker" and api_key_env:
         raise ValueError(
             "api_key_env applies to local execution; in Docker mode Inspect serves --model through the bridge with its own credentials"
@@ -164,14 +182,16 @@ def claude_code(
         key = os.environ.get(api_key_env)
         if not key:
             raise ValueError(f"{api_key_env} is not set; put it in .env or the environment")
+        # Claude Code is given the key as ANTHROPIC_API_KEY (_run's default), a token as itself.
+        given_as = {"given_as": SUBSCRIPTION_TOKEN} if api_key_env == SUBSCRIPTION_TOKEN else {}
         sbox = sandbox()
         prompt = [*command, "--", state.messages[-1].text]  # "--": a prompt such as "--version" stays the prompt
         if local_project_files is None:
             project_dir = Path((await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip())
-            run = await _run(prompt, project_dir, key, timeout, asked_for, watch)
+            run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
         else:
             with staged_project(local_project_files) as project_dir:
-                run = await _run(prompt, project_dir, key, timeout, asked_for, watch)
+                run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
                 if local_output_targets:
                     run["copied_outputs"], run["missing_outputs"] = await copy_outputs(
                         sbox, project_dir, local_output_targets
@@ -182,6 +202,40 @@ def claude_code(
         return state
 
     return execute_in_docker if execution == "docker" else execute
+
+
+class _RedirectRefused(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect, so the key goes only to KEY_CHECK_URL, never to a host a reply names."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_NO_REDIRECTS = urllib.request.build_opener(_RedirectRefused)
+
+
+def key_variable(api_key_env: str | None) -> str:
+    """The variable holding a local run's Anthropic key: api_key_env (--api-key-env), else ANTHROPIC_API_KEY."""
+    return api_key_env or "ANTHROPIC_API_KEY"
+
+
+def key_refused(key: str) -> bool:
+    """True if the Anthropic API answers 401 Unauthorized to `key` when asked for one model (KEY_CHECK_URL).
+
+    Any other answer, or none, is False: the key may still work, and if it
+    doesn't, the run's own results say so (_outcome's auth_failed).
+    """
+    headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION_HEADER}
+    request = urllib.request.Request(f"{KEY_CHECK_URL}?limit=1", headers=headers)
+    try:
+        _NO_REDIRECTS.open(request, timeout=KEY_CHECK_TIMEOUT_SECONDS).close()
+    except urllib.error.HTTPError as e:  # a redirect lands here too, with the key not sent on
+        return e.code == 401
+    # No answer: a refused connection, DNS or a timeout (OSError); a reply that isn't HTTP; or a key
+    # Python won't put in a header, such as one ending in a newline, whose error would quote it.
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    return False
 
 
 async def _container_version(sbox) -> str | None:
@@ -208,13 +262,13 @@ def _claude_command(model_id: str, harness_permissions: dict[str, list[str]], th
 
 async def _run(
     command: list[str], project_dir: Path, key: str, timeout: int, asked_for: Sequence[Rule] = (),
-    watch: capture.Watch | None = None,
+    watch: capture.Watch | None = None, given_as: str = "ANTHROPIC_API_KEY",
 ) -> dict:
     check_no_inherited_instructions(project_dir, claude_code=True)
     proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, [key]))
     with tempfile.TemporaryDirectory(prefix="claude-eval-home-") as home, proxy as (origin, captured):
         copy_global_versions(Path(home))
-        env = {**version_manager_env(), "PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), "ANTHROPIC_API_KEY": key}
+        env = {**version_manager_env(), "PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), given_as: key}
         if origin:
             env["ANTHROPIC_BASE_URL"] = origin
         # stdin closed: with it open, claude -p waits for piped input before starting.
@@ -233,7 +287,8 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
     gathers every result event's list, once per tool_use_id, and final_text
     is the last one's text. ended_early is True unless every result event
     reports success and none lists a denial: a denial means the harness, not
-    the agent, decided.
+    the agent, decided. auth_failed, present only when True, says a result
+    event reports the API's 401: the key was refused, at the start or later.
 
     One kind of denial doesn't count: a skill that `asked_for`, the eval
     file's own deny rules, switched off (whitney.refusals). The file asked
@@ -252,11 +307,15 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
             results.append(event)
     denials = _all_denials(results)
     succeeded = bool(results) and all(r.get("subtype") == "success" and not r.get("is_error") for r in results)
+    # A refused key: the result event Claude Code 2.1.333 prints carries the API's status
+    # (tests/data/claude-code-events/invalid-key.jsonl).
+    refused = any(r.get("api_error_status") == 401 for r in results)
     return {
         "ended_early": not succeeded or any(not expected(asked_for, denial) for denial in denials),
         "permission_denials": denials,
         "api_key_source": init.get("apiKeySource"),
         "final_text": results[-1].get("result") if results else None,
+        **({"auth_failed": True} if refused else {}),
     }
 
 
