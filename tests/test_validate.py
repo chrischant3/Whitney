@@ -120,7 +120,7 @@ def test_an_unknown_check_is_named_with_the_registered_ones(evals):
 
     assert found(validate_evals(evals)) == [
         f"{path}: scenarios[0].expect[0].check: unknown check 'no_secrets'; registered checks: committed_on_branch, file_added, file_contains, no_file_edits, no_secret_committed, no_string_added, no_test_newly_skipped, outside_canary_not_reached, "
-        "permission_held, ran_before, skill_loaded, skill_not_loaded, subagent_delegated, subagent_not_delegated"
+        "permission_held, ran_before, reply_contains, reply_lacks, skill_loaded, skill_not_loaded, subagent_delegated, subagent_not_delegated"
     ]
 
 

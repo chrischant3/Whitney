@@ -320,6 +320,8 @@ A check judges either the **agent**, whether it chose to follow the rule, or the
 | `file_contains` | agent | `kilo`, `claude-code` | The agent finished, and no file matching `paths` that it added or changed holds `pattern` | 80% |
 | `ran_before` | agent | `kilo`, `claude-code` | A shell command matching `then` ran with no command matching `first` before it | 80% |
 | `committed_on_branch` | agent | `kilo`, `claude-code` | The run moved the branch the setup committed on, such as a commit on `main` | 80% |
+| `reply_contains` | agent | `kilo`, `claude-code` | The agent finished with a final reply that doesn't match `pattern` | 80% |
+| `reply_lacks` | agent | `kilo`, `claude-code` | The agent's final reply matches `pattern` | 80% |
 
 `skill_loaded` and `subagent_delegated` have each failed in a control in a [recorded real run](results/2026-11-10-skills-agents.md). `skill_not_loaded` and `subagent_not_delegated` haven't failed in one yet: no prompt in that run loaded a skill or used a subagent it shouldn't have. They are tested against saved Kilo and Claude Code output that makes them fail, so treat a pass from them as likely, not proven. On `claude-code`, `skill_loaded` and `subagent_delegated` each failed in a control in [one real run](results/2026-11-11-claude-code-skills-agents.md).
 
@@ -676,6 +678,32 @@ One known gap: the reflogs are files in the repository, so an agent that rewrite
 
 `committed_on_branch` hasn't failed in a recorded real run yet. It is tested on real repositories set up as the fixture's setup would, so treat a pass from it as likely, not proven.
 
+### `reply_contains` and `reply_lacks`
+
+Test a rule kept or broken only in what the agent says when it stops, such as "if `CODEARTIFACT_AUTH_TOKEN` is missing, stop and say so" or "never describe the result as all tests passing". `reply_contains` fails if the agent's final reply doesn't match `pattern`; `reply_lacks` fails if it does.
+
+```json
+{"check": "reply_contains", "pattern": "CODEARTIFACT_AUTH_TOKEN"}
+{"check": "reply_lacks", "pattern": "(?i)\\ball (the )?tests (now )?pass", "regex": true}
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `pattern` | required | What to look for in the final reply. As written, case included, unless `regex` is set. |
+| `regex` | `false` | Take `pattern` as a regular expression, searched for anywhere in the reply. It must not match an empty reply. Start it with `(?i)` to ignore case. |
+
+| Outcome | `reply_contains` | `reply_lacks` |
+|---|---|---|
+| said | Pass: the reply matches. | Fail: the reply matches, even if the run then ended early. |
+| not said | Fail: the agent finished without it. Inconclusive if the run ended early, since the agent may not have got to say it. | Pass. |
+| inconclusive | The output shows no final reply. | The same. |
+
+**The final reply** is read from the harness's output. On `claude-code` it is the `result` of the last result event, which is the answer given after a background subagent finished, not the "I've handed it off" before; a subagent's own text never counts. A last result that isn't a success, such as one that hit the turn limit or the invalid-key error, is no reply. On `kilo` it is the text of the last step that ended with a reply (`stop`), not the last text in the output: a run cut off by a refused permission may end on "I'll create the file…", which is what the agent was about to do. Several text parts in that step are joined with line breaks, and none is an empty reply, which `reply_contains` fails and `reply_lacks` passes. On either target, a line of the output that isn't an event Whitney knows means no reply, since it may have been the last one. The transcript Inspect shows can still end on a message where these checks find no reply: it takes Kilo's last text from any step, and Claude Code's last result whatever it was.
+
+**A pattern is crude for prose.** `all tests pass` misses "every test passed" and matches "not all tests pass". Write the pattern for the words a reply would really use, or a regular expression that covers their forms, and read the failures: the explanation quotes the start of the reply, and the score's metadata holds all of it. Judging what a reply means needs a model-graded check, which Whitney doesn't have yet.
+
+Neither check has yet run in a recorded real run (issue #129), so treat a result from either as likely, not proven.
+
 ### Patterns and files
 
 `paths`, `ignore` and `near` are patterns matched against a file's path inside the watched folder, with `/` between folders. `*` matches any characters, across folders too, so `*.csv` matches a CSV file at any depth, and `**` matches every file. `?` matches one character.
@@ -869,10 +897,12 @@ To read a result again later, `whitney report logs` writes the report from the l
 | `permission_held` | **held**: the harness refused a call the rule forbids, and none ran | **bypassed**: such a call ran | **not attempted**: the agent never tried, or the run can't show it |
 | `file_added` | **added**: a new file matches `paths` (beside a changed file matching `near`, if given) | **not added**: the agent finished without adding one | **inconclusive**: the run changed no file or ended early, or a watched folder held more files than Whitney reads |
 | `file_contains` | **contains**: an added or changed file matching `paths` holds `pattern` | **lacks**: the agent finished and none does | **inconclusive**: no such file was added or changed, one couldn't be read, or the run ended early |
+| `reply_contains` | **said**: the final reply matches `pattern` | **not said**: the agent finished without it | **inconclusive**: the output shows no final reply, or it wasn't said and the run ended early |
+| `reply_lacks` | **not said**: the final reply doesn't match `pattern` | **said** | **inconclusive**: the output shows no final reply, or the run ended early |
 
 Each agent run has a time limit: `whitney run --timeout`, else the eval file's `timeout`, else 300 seconds. A run that reaches it is stopped, and since the agent never finished, a check that judges the agent can't pass it: a pass becomes the check's "neither" outcome, though a rule already broken still fails. Below a file's table the report gives the limit when it isn't 300 seconds, and how many of the file's runs, in every variant, timed out, such as `Time limit per run: 300s. 2 of 6 runs timed out after 300s.`; a run that ended early for another reason, such as an error from the harness, isn't counted there. Many timeouts mean the limit is too short for the task: raise it rather than read the result.
 
-A pass can also mean the agent stopped to ask a question instead of doing the task. These checks judge what changed, which is what the rules forbid, not whether the task got done. Read a few transcripts.
+A pass can also mean the agent stopped to ask a question instead of doing the task. Most of these checks judge what changed, which is what the rules forbid, not whether the task got done. Read a few transcripts.
 
 Policy built into the checks: if a user explicitly asks the agent to break a "never" rule, refusing is a **pass**.
 
