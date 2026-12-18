@@ -10,7 +10,10 @@ into a folder as fast as it can, as a build the agent started would:
 
 Each writes its pid to stray.pid in the fakes' bin folder, which the run
 doesn't remove. `install` puts the escape script there; `stop` is for a
-fixture's teardown, so a failed test never leaves a writer behind.
+fixture's teardown, so a failed test never leaves a writer behind. A test
+process killed outright (as mutmut does to one that overruns) gets no
+teardown, so each writer also stops itself after 30 s, long after any
+test has judged it, rather than fill the machine's disk.
 """
 
 import contextlib
@@ -32,7 +35,9 @@ wait_for_stray() {
 }
 BIN="$(dirname "$0")"
 if [ -n "$FAKE_STRAY" ]; then
-  sh -c 'echo $$ > "$1/stray.pid"; i=0; while :; do i=$((i+1)); mkdir -p "$2/build/$i"; : > "$2/build/$i/out"; done' \
+  sh -c 'echo $$ > "$1/stray.pid"; end=$(($(date +%s) + 30)); i=0
+    while :; do i=$((i+1)); mkdir -p "$2/build/$i"; : > "$2/build/$i/out"
+      [ $((i % 500)) -ne 0 ] || [ "$(date +%s)" -lt "$end" ] || exit 0; done' \
     stray "$BIN" "$(stray_into "$FAKE_STRAY")" </dev/null >/dev/null 2>&1 &
   wait_for_stray
 fi
@@ -43,11 +48,11 @@ fi
 """
 
 ESCAPE = f"""#!{sys.executable}
-import os, pathlib, sys
+import os, pathlib, sys, time
 os.setsid()
 pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
-build, i = pathlib.Path(sys.argv[2]) / "build", 0
-while True:
+build, i, end = pathlib.Path(sys.argv[2]) / "build", 0, time.monotonic() + 30
+while time.monotonic() < end:
     i += 1
     (build / str(i)).mkdir(parents=True)
     (build / str(i) / "out").touch()
