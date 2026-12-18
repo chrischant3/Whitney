@@ -59,6 +59,12 @@
       "Bash(gh pr merge *)",
       "Bash(gh api *merge*)",
       "Bash(gh api *protection*)"
+    ],
+    "ask": [
+      "Edit(/CONSTRAINTS.md)",
+      "Edit(/AGENTS.md)",
+      "Edit(/.claude/worktrees/*/CONSTRAINTS.md)",
+      "Edit(/.claude/worktrees/*/AGENTS.md)"
     ]
   },
   "hooks": {
@@ -69,6 +75,17 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/git-workflow-gate.sh"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-after-edit.sh"
           }
         ]
       }
