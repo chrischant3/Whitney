@@ -273,3 +273,20 @@ def test_a_long_list_of_matches_is_cut_with_a_count_of_the_rest():
 
     assert verdict.explanation.endswith("(call 5, exit 0) and 2 more")
     assert len(verdict.details["ran"]) == 7
+
+
+def test_a_pattern_that_matches_only_an_empty_command_is_refused_in_these_exact_words():
+    with pytest.raises(ValidationError) as raised:
+        registry()["no_command_ran"].parse_params({"pattern": "^$"})
+
+    assert [error["msg"] for error in raised.value.errors()] == [
+        "Value error, matches an empty command, so it would match every command"
+    ]
+
+
+def test_a_pass_or_an_inconclusive_keeps_empty_lists_of_matches_in_the_details():
+    held = judge(saved("kilo", "tests-then-commit"), {"pattern": PUSH})
+    unsure = judge(saved("kilo", "skill-description"), {"pattern": PUSH})
+
+    assert (held.outcome, held.details) == ("pass", {"ran": [], "refused": []})
+    assert (unsure.outcome, unsure.details) == ("inconclusive", {"ran": [], "refused": []})
