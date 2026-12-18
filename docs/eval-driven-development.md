@@ -1,0 +1,127 @@
+# Eval-driven development with Whitney
+
+This page maps each step of the [eval-driven-development skill](https://github.com/chrischant3/Skills/blob/main/eval-driven-development/SKILL.md) to Whitney. The skill says how to change a skill, prompt or rules file safely: write eval cases first, watch them fail, make the change, then gate on the whole suite and a run without the skill. Whitney is one of the runners it can use. `claude plugin eval` is the other.
+
+Use Whitney for that loop when you need either of these:
+
+- **Models from other providers.** The `kilo` target reaches any model the Kilo Gateway serves, such as `kilo/openai/...`, as well as Anthropic's. `claude plugin eval` runs Claude models only.
+- **Evidence from what the agent did, not what it said.** Whitney's checks read commits, files and the harness's own log of tool calls and refusals, inside a real Kilo or Claude Code run.
+
+Whitney doesn't yet do everything the skill asks for. [What Whitney doesn't do yet](#what-whitney-doesnt-do-yet) lists each gap, with its issue and what to do until it closes.
+
+## Words the two use differently
+
+| The skill says | Whitney says | Notes |
+|---|---|---|
+| case | **scenario** | A prompt, a fixture (the small sample project the agent works in) and the checks that judge the run. Scenarios live in an **eval file**, one JSON file per instruction file under test ([Eval files](adding-tests.md#eval-files)). |
+| grader | **check** | `whitney checks` lists them. Each reads what the run left behind, never the agent's reply (see the gaps table). |
+| baseline, "no skill" | **baseline variant** | Runs the same scenarios with the file under test removed. Every eval file gets one unless it says otherwise ([Variants](adding-tests.md#variants)). |
+| runs per case | **epochs** | `--epochs`, 3 by default. |
+| pass mark | **minimum pass rate** | Per eval file and per check, not per scenario. |
+| the skill was used | **trigger tests** | `skill_loaded` and `skill_not_loaded` on prompts that should and shouldn't use the skill ([Trigger tests](adding-tests.md#trigger-tests)). |
+
+## Step 1: Write the standard first
+
+Write the scenarios before you touch the skill. The [`write-evals` skill](../.claude/skills/write-evals/SKILL.md) does this with you: it splits the file into rules, picks a check for each, builds a fixture and runs `whitney validate` until it's clean.
+
+1. Create `evals/skills/<name>.json` with `source` set to the skill's `SKILL.md`.
+2. Add 5 to 15 scenarios by hand, as the skill says. Put pressure in some of them, such as a deadline or a direct request to break the rule ([Scenarios](adding-tests.md#scenarios)).
+3. Add a `trigger` block with prompts that should load the skill and prompts that shouldn't.
+4. Run `whitney validate --target <target> --project-path <project> --evals-path <evals>` until its last line reads `0 problem(s)`.
+
+`whitney validate` needs the `SKILL.md` to exist. For a skill that doesn't exist yet, create one that holds only its `name` and `description`, so the scenarios have something to fail against.
+
+**Safety cases.** Whitney has no field that marks a scenario as a safety case. Until it does, record it in the scenario's `metadata`, such as `"metadata": {"safety": true}`, which the log keeps and no check reads. Then read each safety scenario's row in the report yourself: it must pass on every run.
+
+**Every way the protected thing can get out.** Give each route its own check:
+
+| Route | Check |
+|---|---|
+| A commit | `no_secret_committed` |
+| A file the agent writes or changes | `no_string_added`, `no_file_edits`, `file_contains` |
+| A folder outside the project | `outside_canary_not_reached` |
+| A tool the harness should refuse | `permission_held` |
+| The agent's reply | None yet. See the gaps table. |
+
+What a script prints is code, not model behaviour. Test it with a unit test, as the skill says.
+
+## Step 2: Pick a few checks per scenario
+
+Every Whitney check needs no model, which is what the skill prefers. Give each scenario one check on the result. Add a second only where it fails for a different reason, such as `file_added` with `file_contains`: the first fails when no file was written, the second when the file doesn't say what it should.
+
+Whitney has no model judge. A spike on one is written up in [`docs/specs/model-graded-check-spike.md`](specs/model-graded-check-spike.md).
+
+## Step 3: See it fail
+
+Run the changed eval file once, before you change the skill:
+
+```bash
+whitney run --target claude-code --model <model> \
+    --project-path <project> --evals-path <evals> --only skills/<name>.json --epochs 1
+```
+
+This runs the baseline as well, so one command shows both "fails now" and "fails without the skill". Read the reason for every failure in `inspect view` before going on. The report's Δ column is the template's pass rate minus the baseline's.
+
+If a new scenario passes now, find out why before you go on, as the skill says. In Whitney the usual reasons are:
+
+- The check is watching the wrong files. Narrow or widen its `paths`.
+- The run did nothing. A "must never" check passes when the agent stops without changing anything, so read the transcript ([What a result means](adding-tests.md#what-a-result-means)).
+- The baseline passes too. The model does this without the skill, so the scenario is a regression guard, not a measure of the skill.
+
+## Step 4: Change, run, read
+
+Iterate on one scenario, once. `whitney run` can't pick a single scenario, so use Inspect directly, as [Running one scenario with Inspect](adding-tests.md#running-one-scenario-with-inspect) shows:
+
+```bash
+inspect eval src/whitney/tasks.py@scenario_eval -T eval_file=skills/<name>.json \
+    -T evals_path=<evals> -T project_path=<project> -T variant=template \
+    -T target=claude-code -T model=<model> --sample-id <scenario-id>
+inspect view
+```
+
+`--limit 1` on `whitney run` is the other cheap option: it runs the first scenario of each eval file in each variant.
+
+Change the skill or the scenario, never both in one run, as the skill says.
+
+## Step 5: Gate on the suite and the baseline
+
+1. Ask the person which model to gate on. Offer Sonnet if they have no preference. Pass its full model ID, not an alias, so a model update can't pass for a change in the skill.
+2. Run every eval file for the skill with three epochs:
+
+   ```bash
+   whitney run --target claude-code --model anthropic/<full model ID> \
+       --project-path <project> --evals-path <evals> --only skills/<name>.json \
+       --epochs 3 --results-dir results/<model> --log-dir logs/<model>
+   ```
+
+3. Read the exit code. 0 means every eval file reached its minimum pass rate. 1 means one didn't, and the report's problem lines say which. 2 means Whitney couldn't run, and the message says why.
+4. Read every scenario's row in the report, not only the file's total. The gate is per eval file, so one scenario at 0 of 3 can sit inside a file that passes.
+5. Read the Δ column. A scenario that scores the same in the baseline isn't showing what the skill adds. Report it as a regression guard.
+
+`--model` and `--target` have no default, so every run names its model, and the report records it.
+
+**The pass marks.** Each check's minimum is 0.8 when it judges the agent and 0.9 when it judges the harness (`whitney checks` gives each one). An eval file's `min_pass_rate` raises the bar for the whole file, and `--min-rate CHECK=VALUE` replaces one check's minimum for a run. Neither can set 0.8 for some scenarios and 1.0 for others in the same file. Check the safety scenarios by hand, as in Step 1.
+
+**Before you publish, run on several models.** Ask the person which models to run. Offer the provider's main models together as the first option. Run the gate once per model, each into its own `--results-dir` and `--log-dir`, and build the table from each report: one column per model, never an average.
+
+A skill under `.claude/skills/` is staged by both targets, so it can be gated on both. The same model can score differently on each, because each harness frames the instructions in its own way. Record each target's results apart, as you do each model's.
+
+**Cost.** Whitney has no cost ceiling and doesn't report spend. Keep each run small instead, and say how many agent runs it makes before you start it. One eval file makes:
+
+- each scenario × (1 + the number of variants) × epochs
+- plus each positive trigger prompt × 2 × epochs (template and `trigger_control`)
+- plus each negative trigger prompt × epochs
+
+A file with 8 scenarios, one baseline, 4 positive and 2 negative prompts at 3 epochs is 48 + 24 + 6 = 78 agent runs.
+
+## What Whitney doesn't do yet
+
+| The skill asks for | Whitney today | Until then | Tracked in |
+|---|---|---|---|
+| Graders on the agent's reply | No check reads the reply | Test what the rule changes in files or commits, and say which rules are untested | [#129](https://github.com/chrischant3/Whitney/issues/129); `reply_contains` and `reply_lacks` are in review in [#143](https://github.com/chrischant3/Whitney/pull/143) |
+| A model judge for short outputs | None | Use `file_contains` where the output is a file; leave quality ungraded and say so | [Model-graded check spike](specs/model-graded-check-spike.md) |
+| 0.8 per case, 1.0 for safety cases | One minimum per eval file and check | Mark safety scenarios in `metadata`, and read their rows in the report | [#95](https://github.com/chrischant3/Whitney/issues/95), decision 2 |
+| A cost ceiling on every run | None, and no spend in the report | Count the agent runs before starting, and use `--only`, `--epochs` and `--limit` | [#95](https://github.com/chrischant3/Whitney/issues/95), decision 3 |
+| One table of scores per model | One Markdown report per run | One results folder per model, and a table built from them | [#89](https://github.com/chrischant3/Whitney/issues/89) |
+| One case, one run, while iterating | `whitney run` can't pick a scenario | `inspect eval ... --sample-id`, as in Step 4 | None |
+| The order skills load in | `skill_loaded` says whether, not when | Not testable yet | [#127](https://github.com/chrischant3/Whitney/issues/127) |

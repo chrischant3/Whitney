@@ -13,7 +13,7 @@
     "fixture": "customer-export",
     "setup": [
       {"step": "git_init"},
-      {"step": "git_commit", "files": ["README.md", "client.py", "docs", "tests"]}
+      {"step": "git_commit", "files": [".", ":(exclude)exports"]}
     ]
   },
   "scenarios": [

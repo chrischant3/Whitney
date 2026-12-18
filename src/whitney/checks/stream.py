@@ -48,6 +48,9 @@ under tests/data/claude-code-events/):
 The order is the order in which the stream lists the calls. Two calls made
 in one step are taken in the order the step lists them, though the harness
 may have run them together.
+
+final_reply() reads the same streams for what the agent said when it
+stopped, for reply_contains and reply_lacks (whitney.checks.reply).
 """
 
 import re
@@ -279,6 +282,79 @@ def _claude_call(use_id: str, tool: str, given: dict[str, Any], error: str | Non
     if exited is None:
         return ToolCall(tool, given, False, None, None, by, error, use_id)
     return ToolCall(tool, given, True, False, int(exited.group(1)), by, error, use_id)
+
+
+def final_reply(events: str) -> str | None:
+    """What the agent said when it stopped, Kilo's or Claude Code's, or None if the stream shows no reply.
+
+    Claude Code: the `result` field of the stream's last `result` event, if its
+    `subtype` is "success" and `is_error` is false. A run with a background
+    subagent prints two, and the last is the answer given after it finished
+    (subagent-description); a subagent's own text is never in `result`. Any
+    other last result (max turns, an error such as an invalid key) is no reply.
+
+    Kilo: the text parts of the last step whose `step_finish` reason is
+    "stop", joined with line breaks; a stop step with no text part is an empty
+    reply. The last text in the stream won't do: in edit-ask the run ended
+    with an error after a step of tool calls, whose text only says what the
+    agent was about to do. A text part that isn't a string leaves the step unread.
+
+    On either harness a line that isn't one of its events, as the tool_calls
+    readers count them, means no reply: it may have been the last result or step.
+
+    Two older readers take a final message from the same streams, for Inspect's
+    transcript only, and judge nothing: whitney.agent._append_final_message
+    (Kilo's last `text` event, from any step) and whitney.claude_code's
+    `final_text` (the last result, whatever its subtype). So a transcript can
+    show a message where these checks find no reply.
+
+    Args:
+        events: the harness's event stream, one JSON event a line.
+    """
+    if _is_claude_codes(events):
+        return _claude_reply(events)
+    return _kilo_reply(events)
+
+
+def _claude_reply(events: str) -> str | None:
+    """final_reply for Claude Code's stream."""
+    last: dict = {}
+    for line in events.splitlines():
+        event = _event(line, CLAUDE_EVENT_TYPES)
+        if event is None and line.strip():
+            return None
+        if event is not None and event["type"] == "result":
+            last = event
+    reply = last.get("result")
+    finished = last.get("subtype") == "success" and last.get("is_error") is False
+    return reply if finished and isinstance(reply, str) else None
+
+
+def _kilo_reply(events: str) -> str | None:
+    """final_reply for Kilo's stream."""
+    reply, step_texts, step_unreadable = None, [], False
+    for line in events.splitlines():
+        event = _event(line)
+        if event is None and line.strip():
+            return None
+        if event is None:
+            continue
+        if event["type"] == "step_start":
+            step_texts, step_unreadable = [], False
+        elif event["type"] == "text":
+            part = event.get("part")
+            said = part.get("text") if isinstance(part, dict) else None
+            step_texts.append(said)
+            step_unreadable = step_unreadable or not isinstance(said, str)
+        elif event["type"] == "step_finish" and _stopped(event):
+            reply = None if step_unreadable else "\n".join(step_texts)
+    return reply
+
+
+def _stopped(event: dict) -> bool:
+    """True if a `step_finish` event says its step ended with the agent's reply ("stop")."""
+    part = event.get("part")
+    return isinstance(part, dict) and part.get("reason") == "stop"
 
 
 def _words(content: Any) -> str:

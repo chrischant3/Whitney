@@ -69,6 +69,7 @@ from whitney.report import (
     check_thresholds,
     records_from_log,
     render_asset_provenance_markdown,
+    render_errored_markdown,
     render_harbor_markdown,
     render_header,
     render_ifevalcode_markdown,
@@ -84,6 +85,7 @@ from whitney.validation import (
     permission_warnings,
     skill_copy_warnings,
     skill_warnings,
+    untracked_instruction_warnings,
     validate_evals,
     validate_project,
 )
@@ -136,6 +138,8 @@ HELP = {
         "didn't apply it in real runs (2026-11-12); a warning says so. Off by default"
     ),
     "--epochs": "runs of each scenario",
+    "--timeout": "seconds each agent run may take before it is stopped, in place of the eval files' own `timeout` "
+    "(default: an eval file's `timeout`, else 300)",
     "--limit": "at most this many scenarios per eval file and variant",
     "--sample-shuffle": f"shuffle the scenarios reproducibly (seed {SAMPLE_SHUFFLE_SEED}, the same for every variant)",
     "--max-samples": "harness runs at once; Docker mode also needs enough memory",
@@ -185,6 +189,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--capture-prompt", action="store_true", help=HELP["--capture-prompt"])
     run.add_argument("--thinking", action="store_true", help=HELP["--thinking"])
     run.add_argument("--epochs", type=int, default=3, help=HELP["--epochs"])
+    run.add_argument("--timeout", type=int, metavar="SECONDS", help=HELP["--timeout"])
     run.add_argument("--limit", type=int, help=HELP["--limit"])
     run.add_argument("--sample-shuffle", action="store_true", help=HELP["--sample-shuffle"])
     run.add_argument("--max-samples", type=int, default=2, help=HELP["--max-samples"])
@@ -248,8 +253,8 @@ def _check_args(args: argparse.Namespace) -> None:
         if args.limit is not None and args.limit < 1:
             args.parser.error("--limit must be positive")
         # Inspect waits forever with max_samples 0, and refuses epochs below 1 only once the run has started.
-        for option, value in (("--epochs", args.epochs), ("--max-samples", args.max_samples)):
-            if value < 1:
+        for option, value in (("--epochs", args.epochs), ("--max-samples", args.max_samples), ("--timeout", args.timeout)):
+            if value is not None and value < 1:
                 args.parser.error(f"{option} must be positive")
 
 
@@ -336,6 +341,8 @@ def validate(
             result.warnings += skill_warnings(project, evals_path=evals)
             result.warnings += permission_warnings(applicable, project, evals_path=evals)
             result.warnings += skill_copy_warnings(applicable, project, evals_path=evals)
+        if each == "claude-code":
+            result.warnings += untracked_instruction_warnings(applicable, project, evals_path=evals)
     return result
 
 
@@ -459,8 +466,8 @@ def _run(args: argparse.Namespace) -> int:
         target=args.target, model=args.model, project_path=args.project_path, evals_path=args.evals_path,
         only=args.only, constraints=args.constraints, execution=args.execution, api_key_env=args.api_key_env,
         base_url=args.base_url, capture_prompt=args.capture_prompt, thinking=args.thinking, epochs=args.epochs,
-        limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples, log_dir=args.log_dir,
-        results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
+        timeout=args.timeout, limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples,
+        log_dir=args.log_dir, results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
     )
     if done.report is None:
         raise CannotRun(done.error)
@@ -516,6 +523,7 @@ def run(
     capture_prompt: bool = False,
     thinking: bool = False,
     epochs: int = 3,
+    timeout: int | None = None,
     limit: int | None = None,
     sample_shuffle: bool = False,
     max_samples: int = 2,
@@ -537,7 +545,7 @@ def run(
     Args:
         target, model, project_path, evals_path: as `whitney run`'s --target, --model, --project-path and --evals-path.
         only: run only these eval files: paths relative to the evals root, or eval names (--only).
-        constraints, execution, api_key_env, base_url, capture_prompt, thinking, epochs, limit, sample_shuffle,
+        constraints, execution, api_key_env, base_url, capture_prompt, thinking, epochs, timeout, limit, sample_shuffle,
             max_samples, log_dir, results_dir, min_conclusive: as the options of the same names, with their defaults.
         min_rates: check -> the minimum pass rate replacing its default for this run (--min-rate).
         findings: where to print each problem and warning as it is found, as `whitney run` prints them to
@@ -559,7 +567,7 @@ def run(
     options = argparse.Namespace(
         target=target, model=model, project_path=project_path, evals_path=evals_path, only=only, constraints=constraints,
         execution=execution, api_key_env=api_key_env, base_url=base_url, capture_prompt=capture_prompt, thinking=thinking,
-        epochs=epochs, limit=limit, sample_shuffle=sample_shuffle, max_samples=max_samples, log_dir=log_dir,
+        epochs=epochs, timeout=timeout, limit=limit, sample_shuffle=sample_shuffle, max_samples=max_samples, log_dir=log_dir,
         results_dir=results_dir, min_rates=dict(min_rates or {}), min_conclusive=min_conclusive,
     )
     result = RunResult(exit_code=2)
@@ -579,7 +587,7 @@ def _check_run_options(options: argparse.Namespace) -> None:
             mode, or a minimum that isn't a registered check's or a number from 0 to 1.
     """
     _check_paths(options.project_path, options.evals_path, options.constraints)
-    for name in ("limit", "epochs", "max_samples"):
+    for name in ("limit", "epochs", "max_samples", "timeout"):
         value = getattr(options, name)
         if value is not None and value < 1:
             raise CannotRun(f"{name} must be positive")
@@ -697,6 +705,7 @@ def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str |
             execution=args.execution, project_path=args.project_path, api_key_env=args.api_key_env,
             base_url=args.base_url, harness_version=version,
             **{name: True for name in ("capture_prompt", "thinking") if getattr(args, name)},
+            timeout=args.timeout,
         )
     except ValueError as e:
         raise CannotRun(str(e)) from e
@@ -946,7 +955,8 @@ def render_report(
     eval file no log was read for, so a run that left no logs never passes,
     and on `stopped`. The report is the header (target, model, versions,
     eval files, any replaced minimum and a changed min_conclusive), one
-    table per eval file, the IFEvalCode and Harbor tables if those ran, the
+    table per eval file, the runs that errored (report.render_errored_markdown),
+    the IFEvalCode and Harbor tables if those ran, the
     files not run for this target and those --only left out, how to improve
     each file under test (whitney.improve, or one line naming the error if
     that section can't be built), what was sent to the model if any run
@@ -967,8 +977,8 @@ def render_report(
     core_logs = [log for log in logs if not _benchmark(log.eval.task)]
     ifeval_logs = [log for log in logs if log.eval.task.startswith("ifevalcode_")]
     harbor_logs = [log for log in logs if log.eval.task.startswith("bigcodebench_hard_complete_")]
-    succeeded = [log for log in core_logs if log.status == "success"]
-    records = [r for log in succeeded for r in records_from_log(log)]
+    # A log that ended in error still holds its scored runs (tasks: continue_on_fail), so they count (#125).
+    records = [r for log in core_logs for r in records_from_log(log)]
     summary = summarise(records)
     failed_runs = [f"{log.eval.task}: {log.status}" for log in logs if log.status != "success"]
     problems = failed_runs + check_thresholds(summary, min_conclusive=min_conclusive, min_rates=min_rates)
@@ -977,6 +987,8 @@ def render_report(
     problems += [stopped] if stopped else []
 
     report = render_markdown(summary)
+    errored = render_errored_markdown(core_logs)
+    report += f"\n{errored}" if errored else ""
     if ifeval_logs:
         report += "\n" + render_ifevalcode_markdown(ifeval_logs)
     if harbor_logs:
@@ -986,7 +998,7 @@ def render_report(
     if left_out:
         report += "\n## Left out by --only\n\n" + "".join(f"- `{path}`\n" for path in left_out)
     try:
-        improvements = improvement_report(succeeded, min_conclusive, records)
+        improvements = improvement_report(core_logs, min_conclusive, records)
     except Exception as error:  # anything at all: the section advises, so a fault in it costs neither report nor gate
         improvements = improvement_failed(error)
     report += f"\n{improvements}" if improvements else ""

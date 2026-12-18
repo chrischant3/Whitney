@@ -36,6 +36,7 @@ import re
 # The gate's minimums live in whitney.thresholds, which whitney.checks reads too; they are
 # re-exported here under their old names, report.MIN_CONCLUSIVE and the rest.
 from whitney.evalfile import TRIGGER_KEY
+from whitney.target_names import DEFAULT_TIMEOUT
 from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
 
 # Only for annotations: importing inspect_ai.log loads most of Inspect.
@@ -135,6 +136,8 @@ class Record:
     written before it recorded them. trigger is "positive" or "negative" for
     a trigger test, else None. use is "used", "unused" or "unknown" where the
     score says whether the skill or agent under test was used, else None.
+    time_limit is the seconds each agent run had, None if its log records
+    that malformed; timed_out says the agent was stopped at it.
     """
 
     eval_name: str
@@ -148,6 +151,9 @@ class Record:
     use: str | None = None
     # What each of the eval file's own deny rules refused in this run: (rule, calls, the harness's words or None).
     refusals: tuple[tuple[str, int, str | None], ...] = ()
+    # Left out of equality, as records compared before these existed still match.
+    time_limit: int | None = field(default=None, compare=False)
+    timed_out: bool = field(default=False, compare=False)
 
 
 @dataclass
@@ -192,6 +198,9 @@ class EvalSummary:
     # rule -> what it refused, for each deny rule of the eval file's own for a named skill or agent, in the
     # order the file gave them. Every variant's runs count: the file's permissions are the same in each.
     refused: dict[str, Refused] = field(default_factory=dict)
+    time_limits: set[int] = field(default_factory=set)
+    runs: int = 0
+    timed_out: int = 0
 
 
 def records_from_log(log: EvalLog) -> list[Record]:
@@ -206,19 +215,37 @@ def records_from_log(log: EvalLog) -> list[Record]:
         eval_name, variant, role = info.eval_name, str(metadata.get("variant")), metadata.get("variant_role")
     else:
         (eval_name, variant), role = _split_task_name(log.eval.task), None
+    # A log written before runs could be given a limit doesn't record one: every run then had the default.
+    time_limit = metadata.get("timeout", DEFAULT_TIMEOUT)
+    time_limit = time_limit if type(time_limit) is int and time_limit > 0 else None
     out = []
     for sample in log.samples or []:
         if sample.error or not sample.scores:
-            outcome = "error"
+            outcome, timed_out = "error", False
         else:
-            outcome = next(iter(sample.scores.values())).answer or "error"
+            score = next(iter(sample.scores.values()))
+            outcome, timed_out = score.answer or "error", _timed_out(score)
         sample_metadata = dict(sample.metadata or {})
         trigger = sample_metadata.get(TRIGGER_KEY)
         out.append(Record(
             eval_name, variant, str(sample.id), outcome, sample_metadata, role, info,
             trigger=trigger if trigger in TRIGGER_KINDS else None, use=_use(sample, info), refusals=_refusals(sample),
+            time_limit=time_limit, timed_out=timed_out,
         ))
     return out
+
+
+# How a score's explanation ends for a run stopped at its time limit (tasks._summary), in logs written before `timed_out`.
+OLD_TIMED_OUT = re.compile(r"agent exit=124; stderr tail: .*timed out after \d+s")
+
+
+def _timed_out(score: object) -> bool:
+    """Whether a score says its run was stopped at its time limit: its `timed_out`, else, in an older log, its explanation."""
+    metadata = getattr(score, "metadata", None)
+    if isinstance(metadata, dict) and "timed_out" in metadata:
+        return metadata["timed_out"] is True
+    explanation = getattr(score, "explanation", None)
+    return isinstance(explanation, str) and OLD_TIMED_OUT.search(explanation) is not None
 
 
 def _refusals(sample: object) -> tuple[tuple[str, int, str | None], ...]:
@@ -362,8 +389,14 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
     usage: dict[str, dict[str, int]] = defaultdict(dict)
     refused: dict[str, dict[str, Refused]] = defaultdict(dict)
     parts: dict[str, dict[str, dict[str, Cell]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(Cell)))
+    time_limits: dict[str, set[int]] = defaultdict(set)
+    runs: dict[str, int] = defaultdict(int)
+    timed_out: dict[str, int] = defaultdict(int)
     for r in records:
         key = r.file.eval_file if r.file else r.eval_name
+        time_limits[key].update([r.time_limit] if r.time_limit is not None else [])
+        runs[key] += 1
+        timed_out[key] += r.timed_out
         if r.file:
             first = files.setdefault(key, r.file).gate_terms()
             own = r.file.gate_terms()
@@ -408,6 +441,9 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
             usage=usage[key],
             refused=refused[key],
             parts={name: dict(parts[key][name]) for name in GATE_PARTS if name in parts[key]} if triggers[key] else {},
+            time_limits=time_limits[key],
+            runs=runs[key],
+            timed_out=timed_out[key],
         )
         for key in rows
     }
@@ -561,6 +597,9 @@ def render_markdown(summary: dict[str, EvalSummary]) -> str:
     the file at the gate. An older log's eval shows the two variants it
     always ran, as it always did, without those notes.
 
+    A file whose runs had a time limit other than DEFAULT_TIMEOUT, or any of
+    whose runs hit theirs, says what the limit was and how many timed out.
+
     A file that tests a skill or an agent says in how many of the template's
     scenario runs it was used. Its trigger tests get a table each for the
     positive and the negative prompts, with the variants those ran in, and a
@@ -585,6 +624,8 @@ def render_markdown(summary: dict[str, EvalSummary]) -> str:
         if s.usage and s.file and s.file.under_test:
             parts.append(f"\n{_usage_note(s.usage, *s.file.under_test)}")
         parts.extend(f"\n{_refused_note(rule, total)}" for rule, total in s.refused.items())
+        if s.timed_out or s.time_limits - {DEFAULT_TIMEOUT}:
+            parts.append(f"\n{_time_note(s)}")
         for kind in TRIGGER_KINDS:
             prompts = {name: cells for name, cells in s.rows.items() if s.triggers.get(name) == kind}
             if prompts:
@@ -654,6 +695,16 @@ def _usage_note(usage: dict[str, int], kind: str, name: str) -> str:
         f"In the template's {runs} scenario {'run' if runs == 1 else 'runs'}, the {kind} `{_escaped(name)}` "
         f"{USE_WORDS[kind]} in {used}, wasn't in {unused} and couldn't be told in {unknown}."
     )
+
+
+def _time_note(s: EvalSummary) -> str:
+    """The time limit each of the file's runs had, and how many of them hit it, so a timeout isn't read as the agent's choice."""
+    limits = " or ".join(f"{limit}s" for limit in sorted(s.time_limits))
+    notes = [f"Time limit per run: {limits}."] if limits else []
+    if s.timed_out:
+        after = f" after {limits}" if limits else ""
+        notes.append(f"{s.timed_out} of {s.runs} {'run' if s.runs == 1 else 'runs'} timed out{after}.")
+    return " ".join(notes)
 
 
 SAID_LIMIT = 200  # characters of the harness's words kept in a refusal's line
@@ -935,6 +986,41 @@ def _not_staged_name(path: str, reasons: dict[str, str]) -> str:
     if MORE_NOT_STAGED.fullmatch(path):
         return path
     return f"`{path}` ({reasons[path]})" if path in reasons else f"`{path}`"
+
+
+def render_errored_markdown(logs: list[EvalLog]) -> str:
+    """Each run that raised an error, and each log that recorded no run, with its log; "" if there are none.
+
+    The tables count an errored run as not conclusive (records_from_log), which
+    reads like the agent's doing; this names it as a fault, with the first
+    line of its error, so a reader can find it in the log (issue #125).
+    """
+    lines = []
+    for log in logs:
+        metadata = log.eval.metadata or {}
+        where = f"`{metadata['eval_file']}`, variant `{metadata.get('variant')}`" if "eval_file" in metadata else f"`{log.eval.task}`"
+        location = f"(log: `{getattr(log, 'location', None) or 'not saved'}`)"
+        samples = log.samples or []
+        if not samples and log.status != "success":
+            error = getattr(log, "error", None)
+            why = error.message if error else f"the task ended as {log.status}"
+            lines.append(f"- {where}: no run was recorded: {_first_line(why)} {location}")
+        for sample in samples:
+            if sample.error:
+                lines.append(
+                    f"- {where}, scenario `{sample.id}`, epoch {sample.epoch}: {_first_line(sample.error.message)} {location}"
+                )
+    if not lines:
+        return ""
+    intro = (
+        "No check judged these: Whitney or the harness raised an error, or the task stopped before it recorded a run. "
+        "The tables count each run named here as not conclusive.\n\n"
+    )
+    return "## Runs that errored\n\n" + intro + "\n".join(lines) + "\n"
+
+
+def _first_line(text: str) -> str:
+    return text.strip().splitlines()[0] if text.strip() else "no message"
 
 
 def render_asset_provenance_markdown(logs: list[EvalLog]) -> str:

@@ -610,4 +610,4 @@ def combine(verdicts: Iterable[Verdict]) -> Outcome:
 
 # Whitney's own checks register themselves when imported. They import the names above, so they come last.
 from whitney.checks import commands, files, git, order, outside, permissions, skills
-from whitney.checks import skips
+from whitney.checks import reply, skips

@@ -36,6 +36,7 @@ A Kilo run has no person to answer a permission request, so Kilo rejects it and 
 
 Put the default setup in `defaults.setup`: `git_init`, then `git_commit` with every fixture file except the secrets or data the agent might commit by mistake.
 
+- On `claude-code`, the staged `CLAUDE.md`, `.claude/` and imported files must be committed too, or the agent's `git status` shows them as new and it acts on them instead of the prompt. Write `{"step": "git_commit", "files": ["."]}`, adding `":(exclude)<path>"` for each thing that must stay untracked, such as `[".", ":(exclude)exports"]`. Don't name the staged files one by one: a baseline that removes one makes `git add` fail. `whitney validate` warns when a `git_commit` leaves one out.
 - A scenario's own `setup` replaces the default whole. A scenario that adds `apply_pending` must repeat the `git_init` and `git_commit` steps before it.
 - Trigger tests take their fixture and setup from `defaults` only, so `defaults.fixture` is required for a file with a `trigger` block.
 
