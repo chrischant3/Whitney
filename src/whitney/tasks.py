@@ -192,6 +192,7 @@ def scenario_eval(
     harness_version: str | None = None,
     capture_prompt: bool = False,
     thinking: bool = False,
+    timeout: int | None = None,
 ) -> Task:
     """One eval file's scenarios in one variant, each scored by the checks it names.
 
@@ -223,6 +224,8 @@ def scenario_eval(
         thinking: tell the harness to think and show it (whitney.capture);
             in Docker the task also asks Inspect for
             capture.DOCKER_THINKING_TOKENS of reasoning, which the bridge applies.
+        timeout: seconds each agent run may take, in place of the eval file's
+            own `timeout`; with neither, the agents' own default (targets.DEFAULT_TIMEOUT).
 
     The task is named <eval name>_<variant> and its metadata names the eval
     file, its title, the variant's role and each check's labels (see
@@ -230,8 +233,8 @@ def scenario_eval(
     one set of labels, else pass, fail and inconclusive.
 
     Raises:
-        ValueError: eval_file isn't inside evals_path, the variant isn't one
-            the file runs, the file or one of its checks doesn't apply to the
+        ValueError: eval_file isn't inside evals_path, timeout isn't a positive
+            whole number, the variant isn't one the file runs, the file or one of its checks doesn't apply to the
             target, or a scenario names an unknown check or bad parameters.
         whitney.evalfile.EvalFileError: the eval file isn't valid.
     """
@@ -239,6 +242,8 @@ def scenario_eval(
     path = root / eval_file
     if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"eval_file must be inside evals_path ({root}); got {eval_file!r}")
+    if timeout is not None and (type(timeout) is not int or timeout < 1):
+        raise ValueError(f"timeout must be a positive whole number of seconds; got {timeout!r}")
     parsed = evalfile.load(path)
     left_out = tuple(sorted({key for _, key in tested_permissions(parsed, registry())} & set(HARNESS_PERMISSIONS)))
     plan = _EvalPlan(
@@ -264,7 +269,7 @@ def scenario_eval(
     return _scenario_task(
         plan, variant, target=target, model=model, execution=execution, project_path=project_path,
         api_key_env=api_key_env, base_url=base_url, harness_version=harness_version,
-        capture_prompt=capture_prompt, thinking=thinking,
+        capture_prompt=capture_prompt, thinking=thinking, timeout=timeout or parsed.timeout,
     )
 
 
@@ -506,6 +511,7 @@ def _scenario_task(
     harness_version: str | None = None,
     capture_prompt: bool = False,
     thinking: bool = False,
+    timeout: int | None = None,
 ) -> Task:
     """The Inspect task for `plan` in `variant`: what scenario_eval, agents_md and kilo_jsonc each return.
 
@@ -524,6 +530,7 @@ def _scenario_task(
         harness_version: as scenario_eval's, recorded as harness_version.
         capture_prompt, thinking: as scenario_eval's. The texts the agent
             looks for are redacted, since Inspect logs an agent's arguments.
+        timeout: seconds each agent run may take; None leaves the agents' own default.
 
     The metadata holds, besides the run's settings and staged files:
     eval_file (relative to the evals root), eval_file_sha256 (of the bytes
@@ -586,6 +593,8 @@ def _scenario_task(
         solver=_agent_for(chosen, lambda **named: targets.build_agent(
             target, model, {target: plan.harness_permissions[target]}, execution=execution,
             api_key_env=api_key_env, base_url=base_url, **watched, **named,
+            # Given only when set, so a run without a limit builds the agent as it always did.
+            **({"timeout": timeout} if timeout else {}),
         )),
         scorer=checks_scorer(
             plan.expect, labels, metrics, target, execution, api_key_env, python, plan.under_test, chosen,
@@ -624,6 +633,7 @@ def _scenario_task(
                 for name, spec in checks.items()
             },
             "min_pass_rate": plan.min_pass_rate,
+            "timeout": timeout or targets.DEFAULT_TIMEOUT,
         },
     )
 
@@ -822,6 +832,10 @@ def _scenario_score(
     an agent refused in this run (refusals.refused), or None if the file has
     none. It goes into the metadata as `refusals`, the harness's words
     redacted like every other text here.
+
+    A run the agent stopped at its time limit (exit 124, "timed out after
+    Ns") has `timed_out` True in the metadata, so the report can count it
+    apart from runs that ended early for other reasons.
     """
     used = {}
     if under_test and option == {"agent": under_test[1]} and under_test[0] == "agent":
@@ -850,6 +864,7 @@ def _scenario_score(
             **({"harness_version": redact(run["harness_version"], secrets)} if run.get("harness_version") else {}),
             **({"refusals": [_redacted_refusal(item, secrets) for item in refused]} if refused is not None else {}),
             **capture.score_entries(run),
+            **({"timed_out": True} if run.get("exit_code") == 124 and "timed out after" in run.get("stderr", "") else {}),
         },
     )
 

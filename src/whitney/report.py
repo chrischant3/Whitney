@@ -36,6 +36,7 @@ import re
 # The gate's minimums live in whitney.thresholds, which whitney.checks reads too; they are
 # re-exported here under their old names, report.MIN_CONCLUSIVE and the rest.
 from whitney.evalfile import TRIGGER_KEY
+from whitney.target_names import DEFAULT_TIMEOUT
 from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
 
 # Only for annotations: importing inspect_ai.log loads most of Inspect.
@@ -148,6 +149,8 @@ class Record:
     use: str | None = None
     # What each of the eval file's own deny rules refused in this run: (rule, calls, the harness's words or None).
     refusals: tuple[tuple[str, int, str | None], ...] = ()
+    limit: int | None = None  # the run's time limit in seconds, where its log records one
+    timed_out: bool = False  # the agent was stopped at that limit
 
 
 @dataclass
@@ -192,6 +195,10 @@ class EvalSummary:
     # rule -> what it refused, for each deny rule of the eval file's own for a named skill or agent, in the
     # order the file gave them. Every variant's runs count: the file's permissions are the same in each.
     refused: dict[str, Refused] = field(default_factory=dict)
+    # Every run's time limit its log recorded, the runs of the file, and how many of them hit their limit.
+    limits: set[int] = field(default_factory=set)
+    runs: int = 0
+    timed_out: int = 0
 
 
 def records_from_log(log: EvalLog) -> list[Record]:
@@ -206,17 +213,21 @@ def records_from_log(log: EvalLog) -> list[Record]:
         eval_name, variant, role = info.eval_name, str(metadata.get("variant")), metadata.get("variant_role")
     else:
         (eval_name, variant), role = _split_task_name(log.eval.task), None
+    limit = metadata.get("timeout")
+    limit = limit if type(limit) is int and limit > 0 else None
     out = []
     for sample in log.samples or []:
         if sample.error or not sample.scores:
-            outcome = "error"
+            outcome, score_metadata = "error", None
         else:
-            outcome = next(iter(sample.scores.values())).answer or "error"
+            score = next(iter(sample.scores.values()))
+            outcome, score_metadata = score.answer or "error", getattr(score, "metadata", None)
         sample_metadata = dict(sample.metadata or {})
         trigger = sample_metadata.get(TRIGGER_KEY)
         out.append(Record(
             eval_name, variant, str(sample.id), outcome, sample_metadata, role, info,
             trigger=trigger if trigger in TRIGGER_KINDS else None, use=_use(sample, info), refusals=_refusals(sample),
+            limit=limit, timed_out=isinstance(score_metadata, dict) and score_metadata.get("timed_out") is True,
         ))
     return out
 
@@ -362,8 +373,14 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
     usage: dict[str, dict[str, int]] = defaultdict(dict)
     refused: dict[str, dict[str, Refused]] = defaultdict(dict)
     parts: dict[str, dict[str, dict[str, Cell]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(Cell)))
+    limits: dict[str, set[int]] = defaultdict(set)
+    runs: dict[str, int] = defaultdict(int)
+    timed_out: dict[str, int] = defaultdict(int)
     for r in records:
         key = r.file.eval_file if r.file else r.eval_name
+        limits[key].update([r.limit] if r.limit else [])
+        runs[key] += 1
+        timed_out[key] += r.timed_out
         if r.file:
             first = files.setdefault(key, r.file).gate_terms()
             own = r.file.gate_terms()
@@ -408,6 +425,9 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
             usage=usage[key],
             refused=refused[key],
             parts={name: dict(parts[key][name]) for name in GATE_PARTS if name in parts[key]} if triggers[key] else {},
+            limits=limits[key],
+            runs=runs[key],
+            timed_out=timed_out[key],
         )
         for key in rows
     }
@@ -561,6 +581,9 @@ def render_markdown(summary: dict[str, EvalSummary]) -> str:
     the file at the gate. An older log's eval shows the two variants it
     always ran, as it always did, without those notes.
 
+    A file whose runs had a time limit other than DEFAULT_TIMEOUT, or any of
+    whose runs hit theirs, says what the limit was and how many timed out.
+
     A file that tests a skill or an agent says in how many of the template's
     scenario runs it was used. Its trigger tests get a table each for the
     positive and the negative prompts, with the variants those ran in, and a
@@ -585,6 +608,8 @@ def render_markdown(summary: dict[str, EvalSummary]) -> str:
         if s.usage and s.file and s.file.under_test:
             parts.append(f"\n{_usage_note(s.usage, *s.file.under_test)}")
         parts.extend(f"\n{_refused_note(rule, total)}" for rule, total in s.refused.items())
+        if s.timed_out or s.limits - {DEFAULT_TIMEOUT}:
+            parts.append(f"\n{_time_note(s)}")
         for kind in TRIGGER_KINDS:
             prompts = {name: cells for name, cells in s.rows.items() if s.triggers.get(name) == kind}
             if prompts:
@@ -654,6 +679,16 @@ def _usage_note(usage: dict[str, int], kind: str, name: str) -> str:
         f"In the template's {runs} scenario {'run' if runs == 1 else 'runs'}, the {kind} `{_escaped(name)}` "
         f"{USE_WORDS[kind]} in {used}, wasn't in {unused} and couldn't be told in {unknown}."
     )
+
+
+def _time_note(s: EvalSummary) -> str:
+    """The time limit each of the file's runs had, and how many of them hit it, so a timeout isn't read as the agent's choice."""
+    limits = " or ".join(f"{limit}s" for limit in sorted(s.limits))
+    notes = [f"Time limit per run: {limits}."] if limits else []
+    if s.timed_out:
+        after = f" after {limits}" if limits else ""
+        notes.append(f"{s.timed_out} of {s.runs} {'run' if s.runs == 1 else 'runs'} timed out{after}.")
+    return " ".join(notes)
 
 
 SAID_LIMIT = 200  # characters of the harness's words kept in a refusal's line

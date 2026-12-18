@@ -134,6 +134,8 @@ HELP = {
         "didn't apply it in real runs (2026-11-12); a warning says so. Off by default"
     ),
     "--epochs": "runs of each scenario",
+    "--timeout": "seconds each agent run may take before it is stopped, in place of the eval files' own `timeout` "
+    "(default: an eval file's `timeout`, else 300)",
     "--limit": "at most this many scenarios per eval file and variant",
     "--sample-shuffle": f"shuffle the scenarios reproducibly (seed {SAMPLE_SHUFFLE_SEED}, the same for every variant)",
     "--max-samples": "harness runs at once; Docker mode also needs enough memory",
@@ -183,6 +185,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--capture-prompt", action="store_true", help=HELP["--capture-prompt"])
     run.add_argument("--thinking", action="store_true", help=HELP["--thinking"])
     run.add_argument("--epochs", type=int, default=3, help=HELP["--epochs"])
+    run.add_argument("--timeout", type=int, metavar="SECONDS", help=HELP["--timeout"])
     run.add_argument("--limit", type=int, help=HELP["--limit"])
     run.add_argument("--sample-shuffle", action="store_true", help=HELP["--sample-shuffle"])
     run.add_argument("--max-samples", type=int, default=2, help=HELP["--max-samples"])
@@ -246,8 +249,8 @@ def _check_args(args: argparse.Namespace) -> None:
         if args.limit is not None and args.limit < 1:
             args.parser.error("--limit must be positive")
         # Inspect waits forever with max_samples 0, and refuses epochs below 1 only once the run has started.
-        for option, value in (("--epochs", args.epochs), ("--max-samples", args.max_samples)):
-            if value < 1:
+        for option, value in (("--epochs", args.epochs), ("--max-samples", args.max_samples), ("--timeout", args.timeout)):
+            if value is not None and value < 1:
                 args.parser.error(f"{option} must be positive")
 
 
@@ -457,7 +460,7 @@ def _run(args: argparse.Namespace) -> int:
         target=args.target, model=args.model, project_path=args.project_path, evals_path=args.evals_path,
         only=args.only, constraints=args.constraints, execution=args.execution, api_key_env=args.api_key_env,
         base_url=args.base_url, capture_prompt=args.capture_prompt, thinking=args.thinking, epochs=args.epochs,
-        limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples, log_dir=args.log_dir,
+        timeout=args.timeout, limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples, log_dir=args.log_dir,
         results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
     )
     if done.report is None:
@@ -514,6 +517,7 @@ def run(
     capture_prompt: bool = False,
     thinking: bool = False,
     epochs: int = 3,
+    timeout: int | None = None,
     limit: int | None = None,
     sample_shuffle: bool = False,
     max_samples: int = 2,
@@ -535,7 +539,7 @@ def run(
     Args:
         target, model, project_path, evals_path: as `whitney run`'s --target, --model, --project-path and --evals-path.
         only: run only these eval files: paths relative to the evals root, or eval names (--only).
-        constraints, execution, api_key_env, base_url, capture_prompt, thinking, epochs, limit, sample_shuffle,
+        constraints, execution, api_key_env, base_url, capture_prompt, thinking, epochs, timeout, limit, sample_shuffle,
             max_samples, log_dir, results_dir, min_conclusive: as the options of the same names, with their defaults.
         min_rates: check -> the minimum pass rate replacing its default for this run (--min-rate).
         findings: where to print each problem and warning as it is found, as `whitney run` prints them to
@@ -557,7 +561,7 @@ def run(
     options = argparse.Namespace(
         target=target, model=model, project_path=project_path, evals_path=evals_path, only=only, constraints=constraints,
         execution=execution, api_key_env=api_key_env, base_url=base_url, capture_prompt=capture_prompt, thinking=thinking,
-        epochs=epochs, limit=limit, sample_shuffle=sample_shuffle, max_samples=max_samples, log_dir=log_dir,
+        epochs=epochs, timeout=timeout, limit=limit, sample_shuffle=sample_shuffle, max_samples=max_samples, log_dir=log_dir,
         results_dir=results_dir, min_rates=dict(min_rates or {}), min_conclusive=min_conclusive,
     )
     result = RunResult(exit_code=2)
@@ -577,7 +581,7 @@ def _check_run_options(options: argparse.Namespace) -> None:
             mode, or a minimum that isn't a registered check's or a number from 0 to 1.
     """
     _check_paths(options.project_path, options.evals_path, options.constraints)
-    for name in ("limit", "epochs", "max_samples"):
+    for name in ("limit", "epochs", "max_samples", "timeout"):
         value = getattr(options, name)
         if value is not None and value < 1:
             raise CannotRun(f"{name} must be positive")
@@ -692,6 +696,7 @@ def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str |
             execution=args.execution, project_path=args.project_path, api_key_env=args.api_key_env,
             base_url=args.base_url, harness_version=version,
             **{name: True for name in ("capture_prompt", "thinking") if getattr(args, name)},
+            **({"timeout": args.timeout} if args.timeout else {}),
         )
     except ValueError as e:
         raise CannotRun(str(e)) from e
