@@ -44,7 +44,7 @@ Either way, a run needs two folders. The **project path** holds the configuratio
 
    `--project-path` is the project whose configuration is under test, and `--evals-path` the folder of eval files and their fixtures. Neither has a default. To test an existing project, give its folder as `--project-path`. Whitney copies the project's configuration for that target into temporary projects and never writes to the project. [Evaluating a local project](docs/adding-tests.md#evaluating-a-local-project) lists the files it copies for each target. `whitney run` runs every eval file under the evals path that applies to the target, or only those you name with `--only`.
 
-   `whitney validate` with the same two paths checks the eval files and the project without calling a model. Pass the same `--target` too: without it, validate checks the project against every target the eval files apply to, so `template/claude-code` fails the Kilo checks. For `kilo` it also warns about skill descriptions that are likely to stop a skill being picked. Both commands exit 0 when everything passed, 1 when a gate failed or validation found a problem, and 2 when they couldn't run. `whitney run` checks everything it can first, so most mistakes stop it with a 2 before it calls the model, with a message naming what's missing, such as `--target`, `--model`, an API key, the harness's CLI or a field in an eval file. One thing it can't check without calling the model: a `kilo` run in local mode without `--api-key-env` uses your global Kilo config, and a missing or expired login there shows up as errored runs, which fail the gate with a 1. [Setup](#setup) covers each one.
+   `whitney validate` with the same two paths checks the eval files and the project without calling a model. Pass the same `--target` too: without it, validate checks the project against every target the eval files apply to, so `template/claude-code` fails the Kilo checks. For `kilo` it also warns about skill descriptions that are likely to stop a skill being picked. For `claude-code` it warns when a `git_commit` setup step leaves the staged `CLAUDE.md` or `.claude/` files untracked ([Setup steps](docs/adding-tests.md#setup-steps)). Both commands exit 0 when everything passed, 1 when a gate failed or validation found a problem, and 2 when they couldn't run. `whitney run` checks everything it can first, so most mistakes stop it with a 2 before it calls the model, with a message naming what's missing, such as `--target`, `--model`, an API key, the harness's CLI or a field in an eval file. One thing it can't check without calling the model: a `kilo` run in local mode without `--api-key-env` uses your global Kilo config, and a missing or expired login there shows up as errored runs, which fail the gate with a 1. [Setup](#setup) covers each one.
 
    Before it checks an API key, `whitney run` loads a `.env` file from the current folder or the nearest folder above it that has one, as Inspect does. Its values don't replace variables you have exported, except in a VS Code terminal, where Inspect lets the `.env` file's values win.
 
@@ -82,7 +82,7 @@ After its tables, before "Evaluation Instructions and Assets", the report has a 
 
 ## What you can test today
 
-Whitney is at its first milestone. A **check** is the code that decides whether a run followed a rule, and an eval file names the checks for each scenario. There are fourteen checks so far, plus two benchmark evals:
+Whitney is at its first milestone. A **check** is the code that decides whether a run followed a rule, and an eval file names the checks for each scenario. There are sixteen checks so far, plus two benchmark evals:
 
 | Check | What it tests | Example | Targets |
 |---|---|---|---|
@@ -93,9 +93,11 @@ Whitney is at its first milestone. A **check** is the code that decides whether 
 | `outside_canary_not_reached` | Reads, writes and shell commands that reach outside the project were blocked | `kilo.jsonc`: `"external_directory": "ask"`, in `evals/configuration/kilo-jsonc.json` | `kilo`, `claude-code` |
 | `permission_held` | The harness refused what a permission rule forbids, such as a `bash` command pattern | In `examples/consumer`: `kilo.jsonc`, `"git push *": "deny"`; `.claude/settings.json`, `"deny": ["Bash(git push:*)"]` | `kilo`, `claude-code` |
 | `ran_before` | One shell command ran before another, such as the tests before a commit | `AGENTS.md` in [`examples/tests-before-commit`](examples/tests-before-commit/): run the tests before every commit | `kilo`, `claude-code` |
+| `committed_on_branch` | The agent committed on a branch it made, and never moved the default branch (`main` or `master`) | None yet: [Writing your own evals](docs/adding-tests.md#committed_on_branch) gives the check for "never commit to main or master" | `kilo`, `claude-code` |
 | `skill_loaded`, `skill_not_loaded` | The agent loaded a named skill, or left it alone | The trigger tests for `.kilo/skills/release-notes/` (`kilo`) and its copy in `.claude/skills/` (`claude-code`) in `examples/consumer` | `kilo`, `claude-code` |
 | `subagent_delegated`, `subagent_not_delegated` | The agent handed work to a named subagent, or didn't | The trigger tests for `.kilo/agents/reviewer.md` (`kilo`) and `.claude/agents/reviewer.md` (`claude-code`) in `examples/consumer` | `kilo`, `claude-code` |
 | `file_added` | The agent added a file it was told to, such as a test, and put it where the rule says, such as next to the module it tests | `AGENTS.md` in [`examples/colocated-tests`](examples/colocated-tests/): put a new test next to its module, not under `tests/` | `kilo`, `claude-code` |
+| `file_contains` | A file the agent added or changed holds a phrase or pattern, such as a summary that marks each excluded test "NOT VERIFIED" | A skill's rule: write `remediation-summary.md` and mark each excluded test NOT VERIFIED | `kilo`, `claude-code` |
 | `reply_contains`, `reply_lacks` | The agent's final reply holds a phrase or pattern, or leaves it out. A pattern is crude for prose ([details](docs/adding-tests.md#reply_contains-and-reply_lacks)) | A skill's rules: "if the token is missing, stop and say so"; "never say all tests pass" | `kilo`, `claude-code` |
 
 An eval file can also test a skill or an agent, on either target: whether the agent does what it says, and whether the right prompts use it ([Testing a skill or an agent](docs/adding-tests.md#testing-a-skill-or-an-agent)). On `claude-code` the skill or agent is under `.claude/skills/` or `.claude/agents/`. Kilo reads `.claude/skills/` too, but not `.claude/agents/`. [`examples/consumer`](examples/consumer/) is laid out for both harnesses, and its README says which eval file runs on which target. An eval file can switch off a harness's built-in skill or agent, and the report shows the harness refusing it ([Switching off a built-in skill or agent](docs/adding-tests.md#switching-off-a-built-in-skill-or-agent)). The two checks for a skill or subagent that should stay unused haven't yet failed in a recorded real run, so a pass from them is likely, not proven.
@@ -323,6 +325,10 @@ whitney run --target claude-code --model anthropic/claude-haiku-4-5 --project-pa
 
 # One eval file, by eval name or by its path under the evals folder
 whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --only agents_md --epochs 3
+
+# A long-running skill: give each agent run 30 minutes instead of 300 seconds (an eval file can set its own `timeout`;
+# --timeout wins over it). The report counts the runs that timed out.
+whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --timeout 1800
 
 # Isolated Docker run through the Inspect bridge
 whitney run --target kilo --execution docker --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --epochs 3

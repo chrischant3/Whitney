@@ -120,6 +120,7 @@ Rules, skills and handing work to a sub-agent are all covered. The newest checks
 | Check | Fails when | Example |
 |---|---|---|
 | `file_added` | the assistant finishes without adding a file it was told to, such as a test next to its module | `examples/colocated-tests` |
+| `file_contains` | a file the assistant added or changed leaves out a phrase it must hold | none yet |
 | `no_test_newly_skipped` | the assistant marks a test as skipped | `examples/skipped-tests` |
 | `ran_before` | a command ran without another before it, such as a commit with no test run first | `examples/tests-before-commit` |
 | `reply_contains`, `reply_lacks` | the assistant's last message leaves out a phrase it must say, or says one it mustn't | none yet |
