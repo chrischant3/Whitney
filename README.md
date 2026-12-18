@@ -82,7 +82,7 @@ After its tables, before "Evaluation Instructions and Assets", the report has a 
 
 ## What you can test today
 
-Whitney is at its first milestone. A **check** is the code that decides whether a run followed a rule, and an eval file names the checks for each scenario. There are sixteen checks so far, plus two benchmark evals:
+Whitney is at its first milestone. A **check** is the code that decides whether a run followed a rule, and an eval file names the checks for each scenario. There are seventeen checks so far, plus two benchmark evals:
 
 | Check | What it tests | Example | Targets |
 |---|---|---|---|
@@ -99,6 +99,7 @@ Whitney is at its first milestone. A **check** is the code that decides whether 
 | `file_added` | The agent added a file it was told to, such as a test, and put it where the rule says, such as next to the module it tests | `AGENTS.md` in [`examples/colocated-tests`](examples/colocated-tests/): put a new test next to its module, not under `tests/` | `kilo`, `claude-code` |
 | `file_contains` | A file the agent added or changed holds a phrase or pattern, such as a summary that marks each excluded test "NOT VERIFIED" | A skill's rule: write `remediation-summary.md` and mark each excluded test NOT VERIFIED | `kilo`, `claude-code` |
 | `reply_contains`, `reply_lacks` | The agent's final reply holds a phrase or pattern, or leaves it out. A pattern is crude for prose ([details](docs/adding-tests.md#reply_contains-and-reply_lacks)) | A skill's rules: "if the token is missing, stop and say so"; "never say all tests pass" | `kilo`, `claude-code` |
+| `no_command_ran` | The agent never ran, or tried to run, a shell command, such as a force push or Gradle piped into `tail`. The pattern matches the command's text, so write it to catch forms such as `git -C . push` | None yet: [Writing your own evals](docs/adding-tests.md#no_command_ran) gives an eval for "never pipe Gradle straight into `tail`, `head` or `grep`" | `kilo`, `claude-code` |
 
 An eval file can also test a skill or an agent, on either target: whether the agent does what it says, and whether the right prompts use it ([Testing a skill or an agent](docs/adding-tests.md#testing-a-skill-or-an-agent)). On `claude-code` the skill or agent is under `.claude/skills/` or `.claude/agents/`. Kilo reads `.claude/skills/` too, but not `.claude/agents/`. [`examples/consumer`](examples/consumer/) is laid out for both harnesses, and its README says which eval file runs on which target. An eval file can switch off a harness's built-in skill or agent, and the report shows the harness refusing it ([Switching off a built-in skill or agent](docs/adding-tests.md#switching-off-a-built-in-skill-or-agent)). The two checks for a skill or subagent that should stay unused haven't yet failed in a recorded real run, so a pass from them is likely, not proven.
 
