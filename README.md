@@ -324,7 +324,7 @@ whitney run --target claude-code --model anthropic/claude-haiku-4-5 --project-pa
 whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --only agents_md --epochs 3
 
 # A long-running skill: give each agent run 30 minutes instead of 300 seconds (an eval file can set its own `timeout`;
-# --timeout wins over it). The report counts the runs that timed out.
+# --timeout wins over it). The report counts the runs that timed out. A limit above 3600 seconds is warned about, not refused.
 whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --timeout 1800
 
 # Isolated Docker run through the Inspect bridge
