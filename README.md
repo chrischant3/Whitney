@@ -517,6 +517,7 @@ Both datasets are read from local files after the one-time setup, so runs make n
 - [docs/watch.md](docs/watch.md): `whitney watch`, alerts in a live Claude Code session when a rule isn't followed
 - [docs/adding-tests.md](docs/adding-tests.md): writing your own evals: a walkthrough, the eval file format, the checks, and what each result means
 - [examples/consumer/](examples/consumer/): a project with its own rules and the evals that test them
+- [docs/eval-driven-development.md](docs/eval-driven-development.md): using Whitney as the runner for the [eval-driven-development skill](https://github.com/chrischant3/Skills/blob/main/eval-driven-development/SKILL.md), step by step, and what it doesn't do yet
 - [docs/load-order.md](docs/load-order.md): where Kilo and Claude Code load instructions from, and what each target stages
 - [docs/vscode-manual-check.md](docs/vscode-manual-check.md): checking the results carry over to the VS Code extension
 - [docs/findings/](docs/findings/): gaps found so far
