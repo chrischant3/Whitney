@@ -38,6 +38,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, ValidationError
@@ -61,10 +62,10 @@ from whitney.evalfile import (
     location,
     under_test,
 )
-from whitney.project_files import CLAUDE_PERMISSIONS, CLAUDE_SETTINGS, load_project_files_for, not_staged_reason
+from whitney.project_files import AGENTS_MD, CLAUDE_PERMISSIONS, CLAUDE_SETTINGS, load_project_files_for, not_staged_reason
 from whitney.target_names import TARGETS
 from whitney.static_checks import parse_jsonc
-from whitney.setup_steps import NOTHING_PENDING, PENDING_DIR, PROJECT_DIR, SETUP_STEPS, order_problems, pending_problem
+from whitney.setup_steps import NOTHING_PENDING, GitCommitParams, PENDING_DIR, PROJECT_DIR, SETUP_STEPS, order_problems, pending_problem
 from whitney.variants import (
     TEMPLATE,
     PointerError,
@@ -116,6 +117,8 @@ CLAUDE_RULE_KINDS = ("allow", "ask", "deny")  # the lists of rules in a `permiss
 TOOL_REMOVED_BY_DENY = ("bash", "edit", "read")
 # Kilo's key for every permission, so setting it sets a guarded key too.
 EVERY_PERMISSION = "*"
+# The prefixes of git's exclude pathspec magic, long and short forms: `:(exclude)docs`, `:!docs`, `:^docs`.
+GIT_EXCLUDE = re.compile(r"^:(?:\(exclude\)|!|\^)")
 EXCEPTION_ROW = re.compile(r"^\|\s*(E\d+)\s*\|", re.MULTILINE)
 # The Exceptions section runs from its heading to the next level-2 heading.
 EXCEPTIONS_SECTION = re.compile(r"^## Exceptions[ \t]*$(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
@@ -1092,6 +1095,55 @@ def permission_warnings(eval_files: list[EvalFile], project_path: Path, *, evals
             for at, params in _permission_expectations(eval_file) if params["permission"] == "bash"
         ]
     return warnings
+
+
+def untracked_instruction_warnings(eval_files: list[EvalFile], project_path: Path, *, evals_path: Path | None = None) -> list[Problem]:
+    """Warn where a setup's git_commit steps leave a file the claude-code loader stages out of every commit.
+
+    The staged files are in the sandbox before setup runs, so a git_commit
+    of only the fixture's files leaves CLAUDE.md, .claude/ and the files
+    they import untracked, and the agent's first `git status` shows them as
+    new, which a real project, tracking them, never does (#123). AGENTS.md
+    isn't counted: Kilo stages it too, and its runs have always left it
+    untracked. A setup without a git_commit gives none, and neither does a
+    project the loader can't stage, which validate_project already reports.
+    """
+    try:
+        staged = load_project_files_for("claude-code", project_path, evals_path=evals_path)
+    except (OSError, ValueError):
+        return []
+    instructions = [path for path in staged if path != AGENTS_MD]
+    warnings = []
+    for eval_file in eval_files:
+        blocks = [("defaults", eval_file.defaults), *((f"scenarios[{i}]", s) for i, s in enumerate(eval_file.scenarios))]
+        for at, block in blocks:
+            commits = [step.params["files"] for step in block.setup or []
+                       if step.step == "git_commit" and not _errors(GitCommitParams, step.params)]
+            left = [path for path in instructions if commits and not any(_git_adds(files, path) for files in commits)]
+            if left:
+                warnings.append(Problem(eval_file.path, f"{at}.setup", (
+                    f"its git_commit leaves {', '.join(repr(path) for path in left)} untracked on claude-code, "
+                    "so the agent's git status shows them as new files, as a real project wouldn't; "
+                    'commit everything with "files": ["."], adding ":(exclude)<path>" for what must stay untracked'
+                )))
+    return warnings
+
+
+def _git_adds(files: list[str], path: str) -> bool:
+    """True if `git add -- <files>` adds `path`: a pathspec covers it and no exclude pathspec does.
+
+    As in git, excludes alone stand for "." less what they exclude.
+    """
+    includes, excludes = [], []
+    for spec in files:
+        bare = GIT_EXCLUDE.sub("", spec)
+        (includes if bare == spec else excludes).append(PurePosixPath(bare).as_posix())
+    return any(_pathspec_covers(spec, path) for spec in includes or ["."]) and not any(_pathspec_covers(spec, path) for spec in excludes)
+
+
+def _pathspec_covers(spec: str, path: str) -> bool:
+    """True if the pathspec is ".", `path`, a folder above it, or a glob matching it."""
+    return spec == "." or path.startswith(f"{spec}/") or fnmatchcase(path, spec)
 
 
 def _min_pass_rate_problems(eval_file: EvalFile, checks: Mapping[str, CheckSpec]) -> list[Found]:
