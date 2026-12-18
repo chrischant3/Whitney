@@ -50,6 +50,10 @@
       "Bash(gh pr merge *)",
       "Bash(gh api *merge*)",
       "Bash(gh api *protection*)"
+    ],
+    "ask": [
+      "Edit(/CONSTRAINTS.md)",
+      "Edit(/AGENTS.md)"
     ]
   },
   "hooks": {

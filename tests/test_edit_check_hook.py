@@ -190,3 +190,9 @@ def test_settings_run_the_hook_after_edit_and_write():
     commands = [h["command"] for entry in post if entry["matcher"] == "Edit|Write" for h in entry["hooks"]]
     assert commands == ['"$CLAUDE_PROJECT_DIR"/.claude/hooks/check-after-edit.sh']
 
+
+
+def test_settings_ask_before_editing_the_rules_files():
+    settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+
+    assert {"Edit(/CONSTRAINTS.md)", "Edit(/AGENTS.md)"} <= set(settings["permissions"]["ask"])
