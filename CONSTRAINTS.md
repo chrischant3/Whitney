@@ -198,6 +198,10 @@ nothing to an event with no name, for `{}`. And
 `len(reply) <= MAX_REPLY` in `watch_client.ask`, which reads at most one more chunk
 from a reply already at the cap, and refuses it the same way.
 None of these depends on the platform.
+Issue #126 (the claude-code key check, 2026-12-18) adds two in
+`claude_code.key_refused`: the header names `"X-API-KEY"` and `"ANTHROPIC-VERSION"`
+in place of `"x-api-key"` and `"anthropic-version"`. urllib's `Request` stores each
+header name with `str.capitalize()`, so both spellings send the same request.
 One more survives here but is not equivalent: `re` flag `1` in place of `0`
 in `_glob_parts` is a bit Python 3.13 and later give no meaning, but on 3.11
 and 3.12 it is `re.TEMPLATE`, matching raises `re.error`, and
@@ -206,6 +210,9 @@ and 3.12 it is `re.TEMPLATE`, matching raises `re.error`, and
 same file on a case-insensitive disk such as macOS's, survived here too until
 2026-11-07; `test_the_compose_file_is_read_by_its_exact_name_on_a_case_sensitive_disk`
 now kills it on every disk by simulating a case-sensitive one.
+The per-run time limit (#128, 2026-12-18) adds one: a missing stderr read as
+`"XXXX"` instead of `""` in `scoring.run_timed_out`, which holds no "timed out
+after" either, as with the other missing streams above.
 `committed_on_branch` (issue #90, 2026-12-18) adds 3. `value.rpartition(" ")`
 in place of `partition` for a `BRANCH` line in `scoring.parse_git_state`, which
 splits `<name> <commit>` at the same space, since git refuses a branch name with

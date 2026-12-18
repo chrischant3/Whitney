@@ -266,6 +266,15 @@ def _collect_input_strings(node: object, strings: list[str], in_input: bool = Fa
         strings.append(node)
 
 
+TIMEOUT_EXIT = 124  # the exit code an agent records for a run it stopped at its time limit
+TIMED_OUT = "timed out after"  # in that run's stderr, as "<command> timed out after <N>s"
+
+
+def run_timed_out(run: dict) -> bool:
+    """True if the agent stopped the run at its time limit (whitney.agent.run_process, and each Docker run)."""
+    return run.get("exit_code") == TIMEOUT_EXIT and TIMED_OUT in run.get("stderr", "")
+
+
 def run_completed(run: dict) -> bool:
     """True if the agent exited 0 and its run didn't end early.
 
