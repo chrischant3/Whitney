@@ -213,6 +213,14 @@ now kills it on every disk by simulating a case-sensitive one.
 The per-run time limit (#128, 2026-12-18) adds one: a missing stderr read as
 `"XXXX"` instead of `""` in `scoring.run_timed_out`, which holds no "timed out
 after" either, as with the other missing streams above.
+`committed_on_branch` (issue #90, 2026-12-18) adds 3. `value.rpartition(" ")`
+in place of `partition` for a `BRANCH` line in `scoring.parse_git_state`, which
+splits `<name> <commit>` at the same space, since git refuses a branch name with
+a space in it and a commit name has none. In `checks.git._copied`, `default=None`
+in place of `0` for a reflog with no copy, which slices from the start and reads
+as false all the same; and `enumerate(log, )` counting from 0, which moves the
+slice back one entry onto the copy's own `Branch: copied` line, which never
+counts as a commit.
 
 ## Not covered, on purpose
 

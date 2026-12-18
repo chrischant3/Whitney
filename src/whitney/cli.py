@@ -84,6 +84,7 @@ from whitney.validation import (
     permission_warnings,
     skill_copy_warnings,
     skill_warnings,
+    untracked_instruction_warnings,
     validate_evals,
     validate_project,
 )
@@ -339,6 +340,8 @@ def validate(
             result.warnings += skill_warnings(project, evals_path=evals)
             result.warnings += permission_warnings(applicable, project, evals_path=evals)
             result.warnings += skill_copy_warnings(applicable, project, evals_path=evals)
+        if each == "claude-code":
+            result.warnings += untracked_instruction_warnings(applicable, project, evals_path=evals)
     return result
 
 

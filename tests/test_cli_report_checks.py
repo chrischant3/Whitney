@@ -308,6 +308,7 @@ def test_each_check_says_where_a_real_run_made_it_fail_or_that_none_has(capsys):
         "file_added": "docs/results/2026-11-13-file-added.md",
         "file_contains": "not yet",
         "ran_before": "docs/results/2026-11-13-ran-before.md",
+        "committed_on_branch": "not yet",
     }
 
 
