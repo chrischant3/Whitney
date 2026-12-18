@@ -55,6 +55,13 @@ MAX_VERSION_LENGTH = 200  # as cli.MAX_VERSION_LENGTH: a long first line is some
 KEY_CHECK_URL = f"{capture_proxy.CLAUDE_CODE_UPSTREAM}/v1/models"  # listing models calls none, so the check costs nothing
 KEY_CHECK_TIMEOUT_SECONDS = 15
 ANTHROPIC_VERSION_HEADER = "2023-06-01"
+# The variable a `claude setup-token` subscription token is given in, and given to Claude Code in. Under
+# `claude -p` an ANTHROPIC_API_KEY that is set wins over it, so a run gets one or the other, never both.
+SUBSCRIPTION_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+DOCKER_NEEDS_A_KEY = (
+    f"Docker mode needs an API key: Inspect's bridge calls the model with ANTHROPIC_API_KEY on the host, "
+    f"and a subscription token ({SUBSCRIPTION_TOKEN}) can't be used for that; run it locally, or use an API key"
+)
 
 
 @agent
@@ -90,6 +97,8 @@ def claude_code(
         timeout: seconds before the run is killed.
         api_key_env: local mode: the environment variable holding the
             Anthropic API key; it reaches Claude Code as ANTHROPIC_API_KEY.
+            SUBSCRIPTION_TOKEN names a `claude setup-token` token instead,
+            which reaches it as itself, with no ANTHROPIC_API_KEY.
             Must be None in Docker mode.
         execution: "local" or "docker".
         capture_prompt: record what was sent to the model (whitney.capture):
@@ -122,6 +131,8 @@ def claude_code(
         raise ValueError(f"the claude-code target runs Anthropic models: use --model anthropic/<model>, got {model!r}")
     if execution not in ("local", "docker"):
         raise ValueError("execution must be 'local' or 'docker'")
+    if execution == "docker" and api_key_env == SUBSCRIPTION_TOKEN:
+        raise ValueError(DOCKER_NEEDS_A_KEY)
     if execution == "docker" and api_key_env:
         raise ValueError(
             "api_key_env applies to local execution; in Docker mode Inspect serves --model through the bridge with its own credentials"
@@ -169,14 +180,15 @@ def claude_code(
         key = os.environ.get(api_key_env)
         if not key:
             raise ValueError(f"{api_key_env} is not set; put it in .env or the environment")
+        given_as = SUBSCRIPTION_TOKEN if api_key_env == SUBSCRIPTION_TOKEN else "ANTHROPIC_API_KEY"
         sbox = sandbox()
         prompt = [*command, "--", state.messages[-1].text]  # "--": a prompt such as "--version" stays the prompt
         if local_project_files is None:
             project_dir = Path((await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip())
-            run = await _run(prompt, project_dir, key, timeout, asked_for, watch)
+            run = await _run(prompt, project_dir, key, timeout, asked_for, watch, given_as=given_as)
         else:
             with staged_project(local_project_files) as project_dir:
-                run = await _run(prompt, project_dir, key, timeout, asked_for, watch)
+                run = await _run(prompt, project_dir, key, timeout, asked_for, watch, given_as=given_as)
                 if local_output_targets:
                     run["copied_outputs"], run["missing_outputs"] = await copy_outputs(
                         sbox, project_dir, local_output_targets
@@ -247,12 +259,12 @@ def _claude_command(model_id: str, harness_permissions: dict[str, list[str]], th
 
 async def _run(
     command: list[str], project_dir: Path, key: str, timeout: int, asked_for: Sequence[Rule] = (),
-    watch: capture.Watch | None = None,
+    watch: capture.Watch | None = None, given_as: str = "ANTHROPIC_API_KEY",
 ) -> dict:
     check_no_inherited_instructions(project_dir, claude_code=True)
     proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, [key]))
     with tempfile.TemporaryDirectory(prefix="claude-eval-home-") as home, proxy as (origin, captured):
-        env = {"PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), "ANTHROPIC_API_KEY": key}
+        env = {"PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), given_as: key}
         if origin:
             env["ANTHROPIC_BASE_URL"] = origin
         # stdin closed: with it open, claude -p waits for piped input before starting.

@@ -376,6 +376,41 @@ def test_only_a_local_claude_code_run_checks_its_key(consumer, monkeypatch, reco
     assert anthropic_api.seen == []
 
 
+def test_a_subscription_token_that_is_not_set_exits_2(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+
+    assert cli.main(_for_claude_code(_run_args(consumer, "--api-key-env", "CLAUDE_CODE_OAUTH_TOKEN"))) == 2
+
+    assert "whitney: error: CLAUDE_CODE_OAUTH_TOKEN is not set; put it in .env or the environment\n" in capsys.readouterr().err
+
+
+def test_a_subscription_token_runs_without_the_api_key_check(consumer, monkeypatch, recorded, anthropic_api):
+    # The check sends an x-api-key, which a subscription token isn't: the API would refuse it whatever it was.
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-subscription-token")
+
+    assert cli.main(_for_claude_code(_run_args(consumer, "--api-key-env", "CLAUDE_CODE_OAUTH_TOKEN"))) == 0
+
+    [(task, _)] = recorded.calls
+    assert task.metadata["target"] == "claude-code" and anthropic_api.seen == []
+
+
+@pytest.mark.parametrize("api_key", [None, "sk-ant-api03-on-the-host"])
+def test_docker_mode_with_a_subscription_token_exits_2_saying_it_needs_an_api_key(consumer, monkeypatch, capsys, api_key):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-subscription-token")
+    if api_key:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", api_key)
+    else:
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    args = _for_claude_code(_run_args(consumer, "--execution", "docker", "--api-key-env", "CLAUDE_CODE_OAUTH_TOKEN"))
+
+    assert cli.main(args) == 2
+
+    err = capsys.readouterr().err
+    assert "whitney: error: Docker mode needs an API key" in err and "sk-ant-oat01" not in err
+
+
 def test_a_credential_in_the_current_folders_env_file_counts(consumer, monkeypatch):
     monkeypatch.delenv("TEAM_PROVIDER_KEY", raising=False)
     (consumer.root / ".env").write_text("TEAM_PROVIDER_KEY=from-dotenv\n")

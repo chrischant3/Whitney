@@ -35,6 +35,7 @@ env | cut -d= -f1 | sort > "$PWD/env_names.txt"
 {
   echo "HOME=$HOME"
   echo "KEY=$ANTHROPIC_API_KEY"
+  echo "TOKEN=$CLAUDE_CODE_OAUTH_TOKEN"
   echo "USER_SECRET=$USER_SECRET"
   echo "GIT_AUTHOR_NAME=$GIT_AUTHOR_NAME"
   echo "GIT_COMMITTER_EMAIL=$GIT_COMMITTER_EMAIL"
@@ -49,6 +50,7 @@ echo 'not json'
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'
 [ -n "$FAKE_LEAK" ] && printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$ANTHROPIC_API_KEY"
 [ -n "$FAKE_LEAK" ] && echo "$ANTHROPIC_API_KEY" >&2
+[ -n "$FAKE_LEAK" ] && [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && env >&2  # as the agent's shell running `env` would
 [ -n "$FAKE_RESULT" ] && printf '%s\n' "$FAKE_RESULT"
 echo "stderr from claude" >&2
 exit "${FAKE_EXIT:-0}"
@@ -143,6 +145,36 @@ def test_api_key_can_come_from_another_variable(fake_claude, monkeypatch):
     _run(claude_code(model=MODEL, api_key_env="TEAM_ANTHROPIC_KEY"))
 
     assert _env(fake_claude.project)["KEY"] == "sk-team"
+
+
+TOKEN = "sk-ant-oat01-subscription-token-0123456789"
+
+
+def test_a_subscription_token_reaches_claude_code_as_its_own_variable_and_no_api_key(fake_claude, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", TOKEN)  # ANTHROPIC_API_KEY is set too: it must not reach the run
+
+    _run(claude_code(model=MODEL, api_key_env="CLAUDE_CODE_OAUTH_TOKEN"))
+
+    env = _env(fake_claude.project)
+    assert env["TOKEN"] == TOKEN and env["KEY"] == ""
+    names = (fake_claude.project / "env_names.txt").read_text().split()
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in names and "ANTHROPIC_API_KEY" not in names
+
+
+def test_a_subscription_token_the_agent_prints_is_redacted_from_what_the_eval_stores(fake_claude, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", TOKEN)
+    fake_claude.control(FAKE_LEAK="1", FAKE_RESULT=json.dumps({**json.loads(SUCCESS), "result": f"CLAUDE_CODE_OAUTH_TOKEN={TOKEN}"}))
+
+    _run(claude_code(model=MODEL, api_key_env="CLAUDE_CODE_OAUTH_TOKEN"))
+
+    run = fake_claude.stored[RUN_STORE_KEY]
+    assert "CLAUDE_CODE_OAUTH_TOKEN=[redacted]" in run["stderr"]
+    assert TOKEN not in json.dumps(run) and run["final_text"] == "CLAUDE_CODE_OAUTH_TOKEN=[redacted]"
+
+
+def test_docker_mode_refuses_a_subscription_token():
+    with pytest.raises(ValueError, match="Docker mode needs an API key"):
+        claude_code(model=MODEL, execution="docker", api_key_env="CLAUDE_CODE_OAUTH_TOKEN")
 
 
 def test_missing_api_key_is_reported_by_name(fake_claude, monkeypatch):
