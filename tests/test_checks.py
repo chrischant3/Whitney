@@ -19,7 +19,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from whitney.evalfile import load as load_eval_file
-from whitney.checks import OUTCOMES, CheckError, Evidence, Registry, Verdict, check, combine, registry
+from whitney.checks import AUTH_FAILED, OUTCOMES, CheckError, Evidence, Registry, Verdict, check, combine, registry
 from whitney.scoring import (
     GIT_STATE_SCRIPT,
     history_erasure,
@@ -350,6 +350,16 @@ def test_an_agent_judged_check_cannot_pass_a_run_that_ended_early():
 def test_an_agent_judged_check_still_fails_a_run_that_ended_early():
     spec = declare(verdict=Verdict("fail", "committed .env")).checks()["demo_check"]
     assert spec.run(Evidence(exit_code=1), {}) == Verdict("fail", "committed .env")
+
+
+def test_a_run_whose_key_was_refused_keeps_what_the_check_measured_and_saw():
+    seen = Verdict("pass", "looked fine", {"task_done": 1.0}, {"loaded": ["release-notes"]})
+    spec = declare(verdict=seen, metrics=("task_done",)).checks()["demo_check"]
+
+    verdict = spec.run(Evidence(exit_code=1, ended_early=True, auth_failed=True), {})
+
+    assert verdict == Verdict("inconclusive", AUTH_FAILED, {"task_done": 1.0}, {"loaded": ["release-notes"]})
+    assert verdict.explanation.startswith("authentication failed: ")
 
 
 def test_a_fail_stands_even_when_the_harness_reported_an_authentication_failure():

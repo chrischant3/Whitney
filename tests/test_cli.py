@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -335,6 +336,17 @@ def test_a_claude_code_key_check_that_gets_no_answer_lets_the_run_go_on(consumer
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-unchecked")  # the check goes to a closed port (tests/conftest.py)
 
     assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    assert len(recorded.calls) == 1
+
+
+def test_a_claude_code_key_check_that_hangs_gives_up_and_lets_the_run_go_on(consumer, monkeypatch, recorded):
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # takes the connection, never answers
+        monkeypatch.setattr(claude_code, "KEY_CHECK_URL", f"http://127.0.0.1:{silent.getsockname()[1]}/v1/models")
+        monkeypatch.setattr(claude_code, "KEY_CHECK_TIMEOUT_SECONDS", 0.5)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-unanswered")
+
+        assert cli.main(_for_claude_code(_run_args(consumer))) == 0
 
     assert len(recorded.calls) == 1
 
