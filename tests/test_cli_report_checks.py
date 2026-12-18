@@ -307,6 +307,7 @@ def test_each_check_says_where_a_real_run_made_it_fail_or_that_none_has(capsys):
         "no_test_newly_skipped": "docs/results/2026-11-13-test-skips.md",
         "file_added": "docs/results/2026-11-13-file-added.md",
         "ran_before": "docs/results/2026-11-13-ran-before.md",
+        "read_before_edit": "docs/results/2026-11-13-read-before-edit.md",
     }
 
 
