@@ -143,6 +143,7 @@ def test_a_reply_without_the_phrase_from_a_run_that_ended_early_is_inconclusive(
 
     assert verdict.outcome == "inconclusive"
     assert verdict.explanation.endswith(", but the run ended early, so the agent may not have finished")
+    assert verdict.details == {"reply": [final_reply(kilo("commit-without-tests"))]}
 
 
 def test_an_empty_reply_doesnt_contain_the_phrase():

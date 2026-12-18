@@ -431,3 +431,17 @@ def test_a_kilo_step_finish_with_no_part_doesnt_end_with_a_reply():
     events[-1]["part"] = "stop"
 
     assert final_reply(text(events)) is None
+
+
+def test_a_kilo_text_event_whose_part_isnt_an_object_leaves_its_step_unread():
+    events = lines("kilo", "commit-without-tests")
+    last = max(n for n, event in enumerate(events) if event["type"] == "text")
+    events[last]["part"] = "Done."
+
+    assert final_reply(text(events)) is None
+
+
+def test_text_before_any_step_start_still_counts_toward_a_stop():
+    events = [event for event in lines("kilo", "commit-without-tests") if event["type"] != "step_start"]
+
+    assert final_reply(text(events)).endswith("Add refund function to till.py\".")
