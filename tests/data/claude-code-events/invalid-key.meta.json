@@ -1,0 +1,28 @@
+{
+  "case": "invalid-key",
+  "about": "Claude Code run with an API key the Anthropic API refuses (401); no model was called",
+  "date": "2026-12-17",
+  "claude_code_version": "2.1.333 (Claude Code)",
+  "model": "claude-haiku-4-5",
+  "argv": [
+    "claude",
+    "-p",
+    "--setting-sources",
+    "project",
+    "--strict-mcp-config",
+    "--model",
+    "claude-haiku-4-5",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--",
+    "Say hi"
+  ],
+  "environment": "PATH, an empty HOME and ANTHROPIC_API_KEY set to a made-up key, as a local Whitney run gives Claude Code",
+  "exit_code": 1,
+  "stderr": "",
+  "trimmed": "the init event cut to the fields Whitney reads and a few for context; the assistant and result events as printed",
+  "placeholders": {
+    "the project folder": "/tmp/kilo-eval-XXXXXXXX/project"
+  }
+}

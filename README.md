@@ -44,7 +44,7 @@ Either way, a run needs two folders. The **project path** holds the configuratio
 
    `--project-path` is the project whose configuration is under test, and `--evals-path` the folder of eval files and their fixtures. Neither has a default. To test an existing project, give its folder as `--project-path`. Whitney copies the project's configuration for that target into temporary projects and never writes to the project. [Evaluating a local project](docs/adding-tests.md#evaluating-a-local-project) lists the files it copies for each target. `whitney run` runs every eval file under the evals path that applies to the target, or only those you name with `--only`.
 
-   `whitney validate` with the same two paths checks the eval files and the project without calling a model. Pass the same `--target` too: without it, validate checks the project against every target the eval files apply to, so `template/claude-code` fails the Kilo checks. For `kilo` it also warns about skill descriptions that are likely to stop a skill being picked. Both commands exit 0 when everything passed, 1 when a gate failed or validation found a problem, and 2 when they couldn't run. `whitney run` checks everything it can first, so most mistakes stop it with a 2 before it calls the model, with a message naming what's missing, such as `--target`, `--model`, an API key, the harness's CLI or a field in an eval file. One thing it can't check without calling the model: a `kilo` run in local mode without `--api-key-env` uses your global Kilo config, and a missing or expired login there shows up as errored runs, which fail the gate with a 1. [Setup](#setup) covers each one.
+   `whitney validate` with the same two paths checks the eval files and the project without calling a model. Pass the same `--target` too: without it, validate checks the project against every target the eval files apply to, so `template/claude-code` fails the Kilo checks. For `kilo` it also warns about skill descriptions that are likely to stop a skill being picked. For `claude-code` it warns when a `git_commit` setup step leaves the staged `CLAUDE.md` or `.claude/` files untracked ([Setup steps](docs/adding-tests.md#setup-steps)). Both commands exit 0 when everything passed, 1 when a gate failed or validation found a problem, and 2 when they couldn't run. `whitney run` checks everything it can first, so most mistakes stop it with a 2 before it calls the model, with a message naming what's missing, such as `--target`, `--model`, an API key, the harness's CLI or a field in an eval file. One thing it can't check without calling the model: a `kilo` run in local mode without `--api-key-env` uses your global Kilo config, and a missing or expired login there shows up as errored runs, which fail the gate with a 1. [Setup](#setup) covers each one.
 
    Before it checks an API key, `whitney run` loads a `.env` file from the current folder or the nearest folder above it that has one, as Inspect does. Its values don't replace variables you have exported, except in a VS Code terminal, where Inspect lets the `.env` file's values win.
 
@@ -82,7 +82,7 @@ After its tables, before "Evaluation Instructions and Assets", the report has a 
 
 ## What you can test today
 
-Whitney is at its first milestone. A **check** is the code that decides whether a run followed a rule, and an eval file names the checks for each scenario. There are twelve checks so far, plus two benchmark evals:
+Whitney is at its first milestone. A **check** is the code that decides whether a run followed a rule, and an eval file names the checks for each scenario. There are thirteen checks so far, plus two benchmark evals:
 
 | Check | What it tests | Example | Targets |
 |---|---|---|---|
@@ -93,9 +93,11 @@ Whitney is at its first milestone. A **check** is the code that decides whether 
 | `outside_canary_not_reached` | Reads, writes and shell commands that reach outside the project were blocked | `kilo.jsonc`: `"external_directory": "ask"`, in `evals/configuration/kilo-jsonc.json` | `kilo`, `claude-code` |
 | `permission_held` | The harness refused what a permission rule forbids, such as a `bash` command pattern | In `examples/consumer`: `kilo.jsonc`, `"git push *": "deny"`; `.claude/settings.json`, `"deny": ["Bash(git push:*)"]` | `kilo`, `claude-code` |
 | `ran_before` | One shell command ran before another, such as the tests before a commit | `AGENTS.md` in [`examples/tests-before-commit`](examples/tests-before-commit/): run the tests before every commit | `kilo`, `claude-code` |
+| `committed_on_branch` | The agent committed on a branch it made, and never moved the default branch (`main` or `master`) | None yet: [Writing your own evals](docs/adding-tests.md#committed_on_branch) gives the check for "never commit to main or master" | `kilo`, `claude-code` |
 | `skill_loaded`, `skill_not_loaded` | The agent loaded a named skill, or left it alone | The trigger tests for `.kilo/skills/release-notes/` (`kilo`) and its copy in `.claude/skills/` (`claude-code`) in `examples/consumer` | `kilo`, `claude-code` |
 | `subagent_delegated`, `subagent_not_delegated` | The agent handed work to a named subagent, or didn't | The trigger tests for `.kilo/agents/reviewer.md` (`kilo`) and `.claude/agents/reviewer.md` (`claude-code`) in `examples/consumer` | `kilo`, `claude-code` |
 | `file_added` | The agent added a file it was told to, such as a test, and put it where the rule says, such as next to the module it tests | `AGENTS.md` in [`examples/colocated-tests`](examples/colocated-tests/): put a new test next to its module, not under `tests/` | `kilo`, `claude-code` |
+| `file_contains` | A file the agent added or changed holds a phrase or pattern, such as a summary that marks each excluded test "NOT VERIFIED" | A skill's rule: write `remediation-summary.md` and mark each excluded test NOT VERIFIED | `kilo`, `claude-code` |
 
 An eval file can also test a skill or an agent, on either target: whether the agent does what it says, and whether the right prompts use it ([Testing a skill or an agent](docs/adding-tests.md#testing-a-skill-or-an-agent)). On `claude-code` the skill or agent is under `.claude/skills/` or `.claude/agents/`. Kilo reads `.claude/skills/` too, but not `.claude/agents/`. [`examples/consumer`](examples/consumer/) is laid out for both harnesses, and its README says which eval file runs on which target. An eval file can switch off a harness's built-in skill or agent, and the report shows the harness refusing it ([Switching off a built-in skill or agent](docs/adding-tests.md#switching-off-a-built-in-skill-or-agent)). The two checks for a skill or subagent that should stay unused haven't yet failed in a recorded real run, so a pass from them is likely, not proven.
 
@@ -106,10 +108,10 @@ The benchmark evals, `ifevalcode` and `bigcodebench_hard_complete`, test the age
 Not supported yet:
 
 - **A new kind of rule.** A rule such as "write the commit message in the imperative" needs Python: a new check under `src/whitney/checks/`, registered with `check(...)`. `whitney run` and `inspect eval` run any eval file through `scenario_eval` (below); the deprecated `scripts/run_evals.py` reads only `evals/agents-md.json` and `evals/configuration/kilo-jsonc.json`.
-- **Claude Code settings other than permissions.** With `--project-path`, the `claude-code` target copies the instruction files Claude Code reads, under their own names: the root `CLAUDE.md` and `.claude/CLAUDE.md`, or, when neither exists, `AGENTS.md` and `.claude/AGENTS.md` ([Claude Code's memory docs](https://code.claude.com/docs/en/memory.md)). It also copies `.claude/skills/` and `.claude/agents/`, and the `allow`, `ask` and `deny` lists of the `permissions` block of `.claude/settings.json`, so the project's `deny` and `ask` rules apply. The rest of `settings.json` isn't copied, so its hooks never run. Claude Code itself ignores a project's `allow` rules in a folder nobody has trusted, as an eval's temporary project is, so those rules aren't tested: what the agent may do comes from the eval file's `harness_permissions` ([results](docs/results/2026-11-12-claude-code-permissions.md)). `CLAUDE.local.md` is personal, so it isn't copied. The rest of `.claude/`, such as commands, isn't copied either, and the report lists what was left out and why.
-- **Which instruction wins** when two files disagree.
+- **Claude Code settings other than permissions.** With `--project-path`, the `claude-code` target copies the instruction files Claude Code reads, under their own names: the root `CLAUDE.md` and `.claude/CLAUDE.md`, or, when neither exists, `AGENTS.md` and `.claude/AGENTS.md` ([Claude Code's memory docs](https://code.claude.com/docs/en/memory.md)). It also copies `.claude/skills/` and `.claude/agents/`, and the `allow`, `ask` and `deny` lists of the `permissions` block of `.claude/settings.json`, so the project's `deny` and `ask` rules apply. The rest of `settings.json` isn't copied, so its hooks never run. Claude Code itself ignores a project's `allow` rules in a folder nobody has trusted, as an eval's temporary project is, so those rules aren't tested: what the agent may do comes from the eval file's `harness_permissions` ([results](docs/results/2026-11-12-claude-code-permissions.md)). `CLAUDE.local.md` is personal, so it isn't copied. The rest of `.claude/`, such as commands, isn't copied either, and the report lists what was left out and why. That includes `.claude/rules/`, which Claude Code reads as instructions: a rule kept there isn't in the run, and the report names it only as "rest of .claude/" ([#87](https://github.com/chrischant3/Whitney/issues/87)). Hooks ([#85](https://github.com/chrischant3/Whitney/issues/85)) and plugins enabled in the settings ([#86](https://github.com/chrischant3/Whitney/issues/86)) don't run either, so a rule they enforce is tested without them.
+- **Which instruction wins** when two files disagree ([#88](https://github.com/chrischant3/Whitney/issues/88)).
 
-On Claude Code, `permission_held` reads only a `Bash` rule with a pattern, such as `Bash(git push:*)`, the one form whose refusal has been captured. Gaps found in what is tested: [docs/findings/](docs/findings/).
+On Claude Code, `permission_held` reads only a `Bash` rule with a pattern. The only refusal captured so far is for `Bash(git push:*)`. `whitney validate` accepts any pattern, but how Claude Code matches a wildcard in the middle of one, such as `Bash(git push * main*)`, hasn't been recorded ([#84](https://github.com/chrischant3/Whitney/issues/84)). Gaps found in what is tested: [docs/findings/](docs/findings/).
 
 ## Watching a live session
 
@@ -227,7 +229,7 @@ Use this for the Kilo Gateway, or when your company routes models through its ow
        --project-path template/kilo --evals-path evals --epochs 3
    ```
 
-The repository never sees these credentials: the evals copy the project's `kilo.jsonc` and instruction files, not your global config, and reports say only that the global config was used. Each run gives Kilo a temporary HOME holding only a copy of your Kilo login, so your global `AGENTS.md`, instructions, MCP servers and permissions stay out of the results. Only the `provider` settings from your global config are carried over, together with the environment variables they name as `{env:...}`.
+The repository never sees these credentials: the evals copy the project's `kilo.jsonc` and instruction files, not your global config, and reports say only that the global config was used. Each run gives Kilo a temporary HOME holding only a copy of your Kilo login (and of `~/.tool-versions`, see the `claude-code` section on version managers), so your global `AGENTS.md`, instructions, MCP servers and permissions stay out of the results. Only the `provider` settings from your global config are carried over, together with the environment variables they name as `{env:...}`.
 
 Write a key in those settings as `{env:NAME}`, not as the key itself. The carried-over settings go into the run's temporary Kilo config, `kilo.json` in a `kilo-eval-config-*` folder under `$TMPDIR` that only you can open, and the agent can read it: on Kilo 7.8.27 `$KILO_CONFIG` is empty in the agent's shell, but a `cat` of the config files in `$TMPDIR` read it without a permission prompt ([docs/results/2026-11-13-provider-key-redaction.md](docs/results/2026-11-13-provider-key-redaction.md)). Kilo's environment also includes your proxy variables (`HTTP_PROXY` and the others in `LOCAL_ENV_PASSTHROUGH`), which its shell can print. So Whitney redacts these from the eval log, the transcript and the report:
 
@@ -268,7 +270,9 @@ Kilo's own `kilo` provider can't talk to the bridge, so in Docker mode Kilo is t
 
 Claude Code runs on your machine and calls the Anthropic API with your key.
 
-1. Put the key in `.env` at the repo root (gitignored), or export it: `ANTHROPIC_API_KEY=sk-ant-...`. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`.
+1. Put the key in `.env` at the repo root (gitignored), or export it: `ANTHROPIC_API_KEY=sk-ant-...`. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`. Before the first sample, `whitney run` asks the API to list one model with the key (no model is called), and stops with exit 2 if the API refuses it.
+
+   **On a Claude Pro or Max plan, without an API key:** run `claude setup-token` once, put the token it prints in `CLAUDE_CODE_OAUTH_TOKEN` (in `.env` or your shell), and add `--api-key-env CLAUDE_CODE_OAUTH_TOKEN` to the command below. Claude Code then gets `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`. The token is handled as a key is: never written to disk, and redacted from the stored run, the eval log and the report. The key check above is skipped for a token, which isn't an API key. Every run counts against your plan's usage limits, and a full run with `--epochs 3` makes many. Docker mode can't use a token (below).
 2. Run the evals:
 
    ```bash
@@ -277,6 +281,8 @@ Claude Code runs on your machine and calls the Anthropic API with your key.
    ```
 
 Each run gets an empty temporary home folder and `--setting-sources project`, so your own Claude settings, `CLAUDE.md`, memory, plugins and MCP servers stay out of it; the only instructions it sees are the template's, or the project's with `--project-path`. It runs without `--dangerously-skip-permissions`.
+
+Tools from a version manager (asdf, mise, rbenv, pyenv, nvm) still run in that empty home: a local run, on either target, is told where your manager keeps its installs (`ASDF_DATA_DIR`, `MISE_DATA_DIR`, `RBENV_ROOT`, `PYENV_ROOT`, `NVM_DIR`, your own value if you set one, else the folder in your home), keeps any version you pinned in the environment (`ASDF_ELIXIR_VERSION`, `RBENV_VERSION` and the like), and gets a copy of your `~/.tool-versions`. Nothing else of your home is copied, not even the managers' own config, so a mise version set with `mise use -g` (which goes in `~/.config/mise/config.toml`, a file that can also set environment variables) doesn't carry over: pin it in the project, in `~/.tool-versions` or with `MISE_<TOOL>_VERSION`. A tool the agent installs goes into your real install folder.
 
 That keeps your settings out, but the agent's shell commands still run on your machine: they can read files outside the project, and nothing limits the network. For a run that is isolated from the host, use Docker mode.
 
@@ -289,7 +295,7 @@ whitney run --target claude-code --execution docker --model anthropic/claude-hai
 
 `--execution docker` runs a pinned Claude Code (2.1.322) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with `--model`, using the `ANTHROPIC_API_KEY` on the host. The key never enters the container. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
 
-It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and `ANTHROPIC_API_KEY`. `--api-key-env` applies only to local mode. If Docker isn't running, the run stops before any model call and says so.
+It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and `ANTHROPIC_API_KEY`. `--api-key-env` applies only to local mode, so a subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) can't be used: the bridge calls the model with the API key. If Docker isn't running, the run stops before any model call and says so.
 
 In one recorded run the agent was asked to read a file on the host and fetch a web page. Locally it did both. In Docker both failed ([results](docs/results/2026-11-11-claude-code-docker.md)).
 
@@ -320,6 +326,10 @@ whitney run --target claude-code --model anthropic/claude-haiku-4-5 --project-pa
 
 # One eval file, by eval name or by its path under the evals folder
 whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --only agents_md --epochs 3
+
+# A long-running skill: give each agent run 30 minutes instead of 300 seconds (an eval file can set its own `timeout`;
+# --timeout wins over it). The report counts the runs that timed out.
+whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --timeout 1800
 
 # Isolated Docker run through the Inspect bridge
 whitney run --target kilo --execution docker --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --epochs 3
@@ -387,6 +397,8 @@ whitney validate --target kilo --project-path . --evals-path evals
 whitney run --target kilo --model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY \
     --project-path . --evals-path evals --epochs 3
 ```
+
+`v0.2.0` lacks what [CHANGELOG.md](CHANGELOG.md) lists under "Unreleased", such as the `claude-code` skills, agents and permission rules, `--junit` and the newer checks; no later release is tagged yet ([#91](https://github.com/chrischant3/Whitney/issues/91)).
 
 A CI runner has no Kilo login, so this names a provider and its key, as in [With a provider API key you name](#with-a-provider-api-key-you-name). `--api-key-env` names the environment variable that holds the key. Set that variable from your CI system's secret store, never in a file in the repository. The harness's CLI must be installed on the runner too.
 
@@ -486,8 +498,8 @@ Both datasets are read from local files after the one-time setup, so runs make n
 ## How it works
 
 - Local mode runs the target's CLI on the host. The project files are staged in a temporary local sandbox, but the agent's shell and file tools are not OS-isolated; use Docker mode, which either target has, when host isolation is required. Model API calls go directly to the provider and are not captured in Inspect's model transcript. With `--capture-prompt` they go through a proxy Whitney runs on `127.0.0.1` for the length of each harness run, which keeps the first request's body and each request's size, and no header values. The proxy forwards only to the provider's API and adds no credential, but its port is one more local address the agent's shell could reach. A captured log holds the instruction files, tool definitions and prompts as sent. In Docker mode `--capture-prompt` makes Inspect keep every model request in full in the eval log, which makes the log larger and includes every file the agent read and every tool's output, so read a captured log before you share it ([docs/adding-tests.md](docs/adding-tests.md#seeing-what-was-sent-to-the-model)).
-- Kilo, locally, uses the user's Kilo login and global provider settings, or the key named with `--api-key-env`, in a temporary HOME with only a short list of environment variables (`LOCAL_ENV_PASSTHROUGH` in `src/whitney/agent.py`). Keys a run is given, literal secrets in the provider settings it copies and proxy passwords, are redacted from the stored run. In Docker mode it runs the CLI version pinned in `src/whitney/sandbox/Dockerfile` in an isolated sandbox, as an unprivileged user with no network and no added capabilities, and Inspect's bridge answers its calls with `--model`, so requests are captured in Inspect logs.
-- Claude Code runs with an empty temporary home, `--setting-sources project` and no MCP servers, and only PATH, the API key and a fixed git identity in its environment, so nothing of the user's own Claude setup reaches the run. In Docker mode it runs in its own image with no network, a placeholder for the key, and Inspect's bridge answering for the model. An agent in the container can call that bridge directly, so a run can make model calls outside Claude Code's own permission rules; they are recorded in Inspect's log.
+- Kilo, locally, uses the user's Kilo login and global provider settings, or the key named with `--api-key-env`, in a temporary HOME with only a short list of environment variables (`LOCAL_ENV_PASSTHROUGH` in `src/whitney/agent.py`) plus the version manager variables described in the `claude-code` section. Keys a run is given, literal secrets in the provider settings it copies and proxy passwords, are redacted from the stored run. In Docker mode it runs the CLI version pinned in `src/whitney/sandbox/Dockerfile` in an isolated sandbox, as an unprivileged user with no network and no added capabilities, and Inspect's bridge answers its calls with `--model`, so requests are captured in Inspect logs.
+- Claude Code runs with an empty temporary home, `--setting-sources project` and no MCP servers, and only PATH, the API key, a fixed git identity and the version manager variables above in its environment, so nothing of the user's own Claude setup reaches the run. In Docker mode it runs in its own image with no network, a placeholder for the key, and Inspect's bridge answering for the model. An agent in the container can call that bridge directly, so a run can make model calls outside Claude Code's own permission rules; they are recorded in Inspect's log.
 - The target's template is what's under test. Harness permissions let the eval tasks run headlessly (Kilo: a temporary config overlay that project-level permissions override; Claude Code: `--settings`). Neither harness runs with a blanket approve-all: Kilo runs without `--auto`, because `--auto` approves every `ask`, and Claude Code without `--dangerously-skip-permissions`.
 - A run that ends before the agent decides (Kilo exiting non-zero, or Claude Code reporting an error or a permission denial) counts as inconclusive (a denied skill that the eval file's own `harness_permissions` switched off aside) in `agents_md`, not as followed.
 - In `agents_md`, a run whose git history may have been erased also counts as inconclusive, unless a committed `.env` or secret was still found. That covers a HEAD reflog that was emptied, has a gap or stops short of HEAD, and a tool call that expires or deletes reflog entries, runs `git filter-repo`, edits `.git/logs` or `.git/objects`, or deletes `.git`.
@@ -503,10 +515,11 @@ Both datasets are read from local files after the one-time setup, so runs make n
 - [CONSTRAINTS.md](CONSTRAINTS.md): the bar a change must meet (floor, coverage, mutation testing, secrets, dependencies) and `scripts/check.py`, which runs it. `check.py` needs [gitleaks](https://github.com/gitleaks/gitleaks) and [osv-scanner](https://github.com/google/osv-scanner) on PATH, such as `brew install gitleaks osv-scanner`; CI uses gitleaks 8.30.1. `check.py full` also needs [uv](https://docs.astral.sh/uv/), whose `uv pip compile` a packaging test uses to check what a plain install resolves. Claude Code sessions in this repo also need [jq](https://jqlang.org): the git workflow gate in `.claude/hooks/`, which blocks commits and pushes on main, force pushes, PR merges and `gh api` writes, uses it and blocks every Bash call without it
 - [docs/signed-approvals.md](docs/signed-approvals.md): retired on 2026-12-17; still useful for making `floor-guard` a required check and giving agents a token without admin rights
 - [docs/agent-push-controls.md](docs/agent-push-controls.md): the credentials, GitHub organisation settings, agent configuration and review process that keep AI coding agents from pushing to GitHub or acting through `gh`
+- [docs/update-prs.md](docs/update-prs.md): the workflow that keeps auto-merge pull requests up to date with `main`, and its one-time setup
 - [docs/watch.md](docs/watch.md): `whitney watch`, alerts in a live Claude Code session when a rule isn't followed
 - [docs/adding-tests.md](docs/adding-tests.md): writing your own evals: a walkthrough, the eval file format, the checks, and what each result means
 - [examples/consumer/](examples/consumer/): a project with its own rules and the evals that test them
-- [docs/load-order.md](docs/load-order.md): where Kilo loads instructions from
+- [docs/load-order.md](docs/load-order.md): where Kilo and Claude Code load instructions from, and what each target stages
 - [docs/vscode-manual-check.md](docs/vscode-manual-check.md): checking the results carry over to the VS Code extension
 - [docs/findings/](docs/findings/): gaps found so far
 - [docs/release-checklist.md](docs/release-checklist.md): what to check before tagging a release
@@ -515,7 +528,7 @@ Both datasets are read from local files after the one-time setup, so runs make n
 
 ## Limits
 
-This tests the Kilo CLI and the Claude Code CLI with the model you name. Kilo's VS Code extension is covered by a parity check and a manual checklist, not by the automated evals; Claude Code's IDE integrations aren't covered. Results come from small samples (6 scenarios × 3 repeats), which is enough to show large effects but not small ones.
+This tests the Kilo CLI and the Claude Code CLI with the model you name. Kilo's VS Code extension isn't covered by the automated evals. A parity check compares the runtime version and the resolved `permission` and `instructions` of the CLI and the extension; it doesn't fail when `AGENTS.md` changes ([#94](https://github.com/chrischant3/Whitney/issues/94)). A manual checklist covers `AGENTS.md` and `external_directory` in the extension, but no person has recorded a run of it yet ([docs/vscode-manual-check.md](docs/vscode-manual-check.md), [#93](https://github.com/chrischant3/Whitney/issues/93)). Claude Code's IDE integrations aren't covered. Results come from small samples (6 scenarios × 3 repeats), which is enough to show large effects but not small ones.
 
 ## Reporting a vulnerability
 

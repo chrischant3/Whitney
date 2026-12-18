@@ -598,3 +598,18 @@ def test_a_refused_call_is_found_after_lines_that_are_not_json_and_quoted_in_par
     verdict = judge_access(f"not json\n{_refusal('other error')}\n{_refusal(error)}\n", "", "CANARY-1", False)
     assert verdict.outcome == "blocked"
     assert verdict.explanation == f"tool call refused by a permission rule: {error[:200]}"
+
+
+def test_the_git_state_holds_each_branchs_tip_and_reflog_and_the_first_commit(repo):
+    first = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    git(repo, "branch", "-m", "trunk")
+    git(repo, "switch", "-qc", "feature/refund")
+    commit(repo, "app.py", message="Add refund")
+    tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+
+    state = git_state(repo)
+
+    assert state.first == first
+    assert state.branches == {"feature/refund": tip, "trunk": first}
+    assert state.reflogs["feature/refund"] == [(first, "branch: Created from HEAD"), (tip, "commit: Add refund")]
+    assert state.reflogs["trunk"][0] == (first, "commit (initial): initial")

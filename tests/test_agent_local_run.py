@@ -22,6 +22,7 @@ import strays
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
+from conftest import clear_version_manager_env, install_fake_asdf
 from whitney import agent as agent_module
 from whitney.agent import RUN_STORE_KEY, kilo, local_config_overlay
 
@@ -39,6 +40,7 @@ ls -l "$HOME/.local/share/kilo/auth.json" 2>/dev/null | cut -c1-10 > "$PWD/auth_
 [ -f sub/dir/x.txt ] && cp sub/dir/x.txt seen.txt
 [ -n "$FAKE_COMMIT" ] && { git init -q && git add -A && git commit -qm "agent commit"; echo "$?" > commit_exit.txt; }
 [ -n "$FAKE_WRITE" ] && printf 'def answer():\n    return 42\n' > "$FAKE_WRITE"
+[ -n "$FAKE_TOOL" ] && "$FAKE_TOOL" > "$PWD/tool.txt" 2>&1
 """ + strays.SHELL + r"""
 echo '{"type":"step_start"}'
 echo 'not json'
@@ -116,6 +118,7 @@ def user_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
         monkeypatch.delenv(name, raising=False)
+    clear_version_manager_env(monkeypatch)
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_caller_token_not_for_kilo")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-caller-secret-not-for-kilo")
     return home
@@ -874,3 +877,16 @@ def test_a_claude_code_run_checks_for_agents_above_the_project(tmp_path, monkeyp
 
     with pytest.raises(RuntimeError, match=r"\.claude/agents is above the project"):
         asyncio.run(claude_code._run(["claude"], tmp_path / "project", "key-for-the-test", 5))
+
+
+def test_an_asdf_tool_runs_in_kilos_home_with_the_users_install_and_global_version(fake_kilo, user_home, monkeypatch, tmp_path):
+    shims = install_fake_asdf(user_home / ".asdf")
+    (user_home / ".tool-versions").write_text("elixir 1.17.3\n")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{shims}:/usr/bin:/bin")
+    fake_kilo.control(FAKE_TOOL="mix")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    project = fake_kilo.sandbox.project
+    assert (project / "tool.txt").read_text() == "mix 1.17.3 ran\n"
+    assert (project / "home.txt").read_text().splitlines() == ["./.local/share/kilo/auth.json", "./.tool-versions"]

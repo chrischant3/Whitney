@@ -373,6 +373,7 @@ class EvalFile(BaseModel):
         harness_permissions: per target, the overlay that lets the agent work
             headlessly; None means Whitney's default.
         min_pass_rate: raises this file's bar above its checks' defaults.
+        timeout: seconds each agent run may take, in place of 300; `whitney run --timeout` replaces it.
         defaults: values for scenarios that leave them out.
         trigger: trigger tests, for a file whose source is a skill or an agent.
         scenarios: at least one.
@@ -388,6 +389,7 @@ class EvalFile(BaseModel):
     variants: dict[VariantName, Variant] | None = None
     harness_permissions: dict[TargetName, dict[str, Any]] | None = None
     min_pass_rate: float | None = Field(None, ge=0, le=1)
+    timeout: int | None = Field(None, gt=0, strict=True)
     defaults: Defaults = Field(default_factory=Defaults)
     trigger: Trigger | None = None
     scenarios: list[Scenario] = Field(min_length=1)
