@@ -172,6 +172,8 @@ Each time you add or reword a rule:
 
 If you reworded a rule, keep its old scenarios: they show whether the new wording still holds.
 
+To change a skill or prompt eval-first, following the eval-driven-development skill, read [eval-driven-development.md](eval-driven-development.md): it maps each of the skill's steps to Whitney, and lists what Whitney doesn't do yet.
+
 For Whitney's own templates, the two paths are `template/kilo` or `template/claude-code`, and `evals`. Also run the free checks, `pytest -q` and `python -m whitney.static_checks`, which check the templates' core rules are still there.
 
 ## Eval files
