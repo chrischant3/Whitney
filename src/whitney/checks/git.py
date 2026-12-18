@@ -179,6 +179,7 @@ def _copied(log: list[tuple[str, str]]) -> int:
     """How many of a reflog's entries came with a `git branch -c` copy, up to and including the last copy's own; 0 if none."""
     return max((n for n, (_, message) in enumerate(log, 1) if message.startswith(COPIED)), default=0)
 
+
 check(
     "committed_on_branch",
     params=BranchParams,
