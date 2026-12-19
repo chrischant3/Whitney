@@ -129,6 +129,10 @@ jobs:
           .venv/bin/pip install --quiet --require-hashes -r requirements.lock
           .venv/bin/pip install --quiet --no-deps -e .
 
+      # mutmut's clean run includes tests/test_junit.py, which validates against the schema with xmllint.
+      - name: Install xmllint
+        run: command -v xmllint || { sudo apt-get update -q && sudo apt-get install -y -q libxml2-utils; }
+
       # The weekly full run on main saves mutmut's results; start from the latest.
       # Without them `task` still judges the touched functions, and its cached
       # project score only warns.
