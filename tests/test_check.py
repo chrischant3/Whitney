@@ -1,5 +1,6 @@
 import fnmatch
 import json
+import re
 import subprocess
 import tempfile
 import tomllib
@@ -251,6 +252,33 @@ def test_task_also_reruns_every_mutant_the_cache_says_survived():
         "whitney.other.x_untouched__mutmut_2",
         "whitney.other.x_untouched__mutmut_3",
     ]]
+
+
+def test_task_reports_what_mutmut_ran_and_how_long_it_took():
+    """So a slow CI run can be read as fixed work or as mutants to run (#161)."""
+    statuses = {
+        "whitney.mod.x_touched__mutmut_1": "killed",
+        "whitney.mod.xǁThingǁmethod__mutmut_1": "killed",
+        "whitney.other.x_untouched__mutmut_2": "survived",
+        "whitney.other.x_untouched__mutmut_3": "no tests",
+    }
+    run, _ = _fake_mutmut(statuses)
+    checks = _checks(run)
+
+    checks.mutation(RATCHETS, TOUCHED, stage="task")
+
+    name, outcome, detail = _result(checks, "mutation run")
+    assert outcome == "pass"
+    assert re.fullmatch(r"2 touched functions and 2 cached survivors selected; mutmut ran for \d+\.\ds", detail)
+
+
+def test_full_reports_that_every_mutant_was_selected():
+    run, _ = _fake_mutmut({"whitney.mod.x_touched__mutmut_1": "killed", "whitney.mod.xǁThingǁmethod__mutmut_1": "killed"})
+    checks = _checks(run)
+
+    checks.mutation(RATCHETS, TOUCHED, stage="full")
+
+    assert re.fullmatch(r"every mutant selected; mutmut ran for \d+\.\ds", _result(checks, "mutation run")[2])
 
 
 def test_task_with_no_touched_function_still_reruns_the_cached_survivors():
