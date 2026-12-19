@@ -1189,6 +1189,8 @@ Kilo's docs page on agent permissions (`packages/kilo-docs/pages/customize/agent
 
 These are a build, drafted as Task 64 in [tasks/plan-later.md](../tasks/plan-later.md).
 
+Christopher's decision, 2026-11-13: build 2 to 4 as Task 64, with all five scenarios; file nothing with Kilo (whether to report it is Christopher's call); and have the docs say plainly that Kilo doesn't treat its permissions as a security boundary, quoting Kilo's SECURITY.md. The finding is [finding 002](findings/002-shell-paths-bypass-external-directory.md).
+
 ### Draft issue for Kilo (not filed)
 
 An AI assistant drafted this. Kilo's SECURITY.md doesn't accept AI-generated security reports, so a person must check it against Kilo's source and decide whether to post it, in their own words.
@@ -1242,6 +1244,13 @@ An AI assistant drafted this. Kilo's SECURITY.md doesn't accept AI-generated sec
 - **An aborted Kilo call**: the lost run above (Task 16, "Lost runs") had a `read` call with `state.status` `error`, `state.error` "Tool execution aborted" and `state.metadata.interrupted` true, so a Kilo `error` call may have started. No saved fixture holds one, so `interrupted` isn't read: the reader counts such a call as not run and keeps its `state.error` words.
 
 The order is the order of the calls in the stream. On Claude Code that is the order of the `tool_use` blocks, so a forked skill's `Skill` call comes before the calls its subagent made (`skill-forked`). Kilo prints a call's `tool_use` event once the call has finished.
+
+## Phase 5 Later Task 51: reads and edits in order (2026-11-13)
+
+`read_before_edit` reads the same stream as `ran_before` (`src/whitney/checks/stream.py`) and needs each read and edit tool's path. No new event field is read:
+
+- **Kilo 7.8.27**: a `read` call's `part.state.input.filePath`, an absolute path (a folder too: `commit-without-tests` read the project folder first), and an `edit` or `write` call's `filePath`, in the real runs saved as `tests/data/kilo-events/edit-without-read` (`read` of `till.py`, then `edit`) and `read-then-edit` (`read` of `CONSTRAINTS.md`, `glob`, `read` of `till.py`, then `edit`). The tool list (`tools-default.debug.json`) has `read`, `edit`, `write`, `glob` and `grep`, and no `apply_patch` or `multiedit`. No saved call sets `offset` or `limit`; the check takes either, when set, as a partial read, from the tool's documented input.
+- **Claude Code 2.1.322**: `Read`'s `input.file_path` and `Edit`'s, in `skill-denied` and `skill-tool-denied` (three `Read`s, then an `Edit` of `CHANGELOG.md`); a shell read in `outside-bash-read` (`cat ../outside/canary.txt`). The init event's `tools` lists `Edit`, `Write`, `NotebookEdit` and `Read`, and no `MultiEdit`. `Write`'s and `NotebookEdit`'s input keys (`file_path`, `notebook_path`) are from Claude Code's tool docs; no saved stream holds either. A `Read` whose result is an error, such as `skill-denied`'s `Read` of the project folder, didn't run. Calls made in one turn share their `assistant` event's `message.id`: `skill-tool-denied`'s second and third `Read`s do, so the reader now keeps it as each call's `turn`, and a read in the edit's turn doesn't count as before it. On Kilo the same is the call's step.
 
 ## Later Task 66: whitney watch, alerts in a live Claude Code session (2026-11-15)
 

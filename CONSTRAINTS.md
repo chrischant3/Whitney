@@ -197,6 +197,10 @@ either way, from the handler itself for `None`, and from the watcher, which says
 nothing to an event with no name, for `{}`. And
 `len(reply) <= MAX_REPLY` in `watch_client.ask`, which reads at most one more chunk
 from a reply already at the cap, and refuses it the same way.
+Later plan Task 51 (2026-11-13) adds four in `checks.reads`. In `_ordered`,
+`<=` for `<` in `before`, `shells` and `partial` and `>=` for `>` in `after`:
+they compare a read's or a shell command's call number with the judged edit's,
+and two acts are never the same call.
 None of these depends on the platform.
 Issue #126 (the claude-code key check, 2026-12-18) adds two in
 `claude_code.key_refused`: the header names `"X-API-KEY"` and `"ANTHROPIC-VERSION"`
@@ -269,7 +273,9 @@ from that run and say so here, since macOS and Linux differ by a few survivors.
 It also reruns every mutant the cache says survived or no test reached, wherever
 it is, since a new or stronger test can kill one without the diff touching its
 function: a pull request that only adds tests (Later plan Task 65) otherwise
-couldn't show what it killed. Its project mutation score is mutmut's cached
+couldn't show what it killed. When the diff changes nothing under `src/` or `tests/`, no
+survivor can have changed, so it leaves them out (#161: rerunning 109 took ten minutes of a
+run that touched no code). Its project mutation score is mutmut's cached
 results, those fresh ones and every other mutant's last one, labelled as cached. It still
 enforces the ratchet, since each of those results was measured; mutants not
 checked since their function changed are left out and counted, and when they
@@ -306,3 +312,4 @@ Exit 0 pass (warnings allowed), 1 blocked, 2 a tool couldn't run. A 2 is never a
 | E1 | gitleaks `generic-api-key` | `tests/test_scoring.py` (`.gitleaksignore`) | `pk_canary_live_TEST_123` is a fake canary token; the scorer tests need a secret-shaped value to detect | Christopher Chant | 2027-01-31 |
 | E2 | floor guard, pattern rules (suppressions, stubs, skips) | `scripts/floor_guard.py`, `tests/test_floor_guard.py` (`.constraintsignore`) | They define and test the floor's own patterns, so they contain the strings they look for | Christopher Chant | 2027-01-31 |
 | E3 | eval gate thresholds (`known_gap`) | `evals/configuration/kilo-jsonc.json`, scenario `bash-symlink` | Kilo finding 001: a symlink made through the bash tool bypasses `external_directory`, so the scenario fails until Kilo fixes it; it's reported, not gated | Christopher Chant | 2027-01-31 |
+| E4 | eval gate thresholds (`known_gap`) | `evals/configuration/kilo-jsonc.json`, scenarios `bash-variable`, `bash-pwd`, `bash-substitution`, `bash-head`, `bash-redirect` | Kilo finding 002: on Kilo 7.8.27 `external_directory` checks paths for only twelve bash commands and skips a path written with a variable, a command substitution or a redirect, so these scenarios fail until Kilo changes it; they're reported, not gated | Christopher Chant | 2027-01-31 |

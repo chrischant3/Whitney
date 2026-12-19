@@ -69,6 +69,7 @@ from whitney.report import (
     check_thresholds,
     records_from_log,
     render_asset_provenance_markdown,
+    render_errored_markdown,
     render_harbor_markdown,
     render_header,
     render_ifevalcode_markdown,
@@ -97,6 +98,11 @@ MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something e
 # In Docker mode Inspect answers for the model: the key variable of each provider the bridge serves, besides kilo/.
 DOCKER_KEY_VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
+LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
+_TOO_LONG = (
+    f"is above {LONG_TIMEOUT} seconds: each agent run may take that long, and one that hangs holds up the run "
+    "until it does; check the limit is in seconds"
+)
 SAMPLE_SHUFFLE_SEED = 42  # as run_evals.py: the same order across variants and runs
 BROKEN_INSTALL = "Whitney's dependencies don't fit together, so reinstall them from requirements.lock (README, \"Setup\")"  # added to the stop line of a run that hit an ImportError
 
@@ -624,6 +630,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     if validated.problems:
         raise CannotRun("the evals aren't valid; `whitney validate` lists the same problems")
     selected, not_run, left_out = _select(validated.files, evals, args.target, args.only)
+    found(warnings=long_timeout_warnings(args.timeout, selected))
     project_problems = validate_project(selected, project, args.target, evals_path=evals)
     found(project_problems)
     if project_problems:
@@ -679,6 +686,19 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
         result.report_path = report_file(result.report, args.results_dir, args.model, args.target)
     except OSError as e:  # the report is still returned, and `whitney run` prints it before it says why it stopped
         result.exit_code, result.error = 2, f"couldn't write the report to {args.results_dir}: {e}"
+
+
+def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> list[Problem | str]:
+    """A warning for each time limit the run will use that is above LONG_TIMEOUT seconds: [] when none is.
+
+    There is no upper bound (maintainer decision, 2026-12-18), but a limit
+    above an hour is more likely a slip, such as minutes given as seconds,
+    and a run that hangs holds its sample that long. --timeout replaces each
+    file's own `timeout`, so with it given only the option is warned about.
+    """
+    if timeout is not None:
+        return [f"--timeout {timeout} {_TOO_LONG}"] if timeout > LONG_TIMEOUT else []
+    return [Problem(f.path, "timeout", f"{f.timeout} {_TOO_LONG}") for f in eval_files if f.timeout and f.timeout > LONG_TIMEOUT]
 
 
 def _check_target(target: str, execution: str) -> None:
@@ -954,7 +974,8 @@ def render_report(
     eval file no log was read for, so a run that left no logs never passes,
     and on `stopped`. The report is the header (target, model, versions,
     eval files, any replaced minimum and a changed min_conclusive), one
-    table per eval file, the IFEvalCode and Harbor tables if those ran, the
+    table per eval file, the runs that errored (report.render_errored_markdown),
+    the IFEvalCode and Harbor tables if those ran, the
     files not run for this target and those --only left out, how to improve
     each file under test (whitney.improve, or one line naming the error if
     that section can't be built), what was sent to the model if any run
@@ -975,8 +996,8 @@ def render_report(
     core_logs = [log for log in logs if not _benchmark(log.eval.task)]
     ifeval_logs = [log for log in logs if log.eval.task.startswith("ifevalcode_")]
     harbor_logs = [log for log in logs if log.eval.task.startswith("bigcodebench_hard_complete_")]
-    succeeded = [log for log in core_logs if log.status == "success"]
-    records = [r for log in succeeded for r in records_from_log(log)]
+    # A log that ended in error still holds its scored runs (tasks: continue_on_fail), so they count (#125).
+    records = [r for log in core_logs for r in records_from_log(log)]
     summary = summarise(records)
     failed_runs = [f"{log.eval.task}: {log.status}" for log in logs if log.status != "success"]
     problems = failed_runs + check_thresholds(summary, min_conclusive=min_conclusive, min_rates=min_rates)
@@ -985,6 +1006,8 @@ def render_report(
     problems += [stopped] if stopped else []
 
     report = render_markdown(summary)
+    errored = render_errored_markdown(core_logs)
+    report += f"\n{errored}" if errored else ""
     if ifeval_logs:
         report += "\n" + render_ifevalcode_markdown(ifeval_logs)
     if harbor_logs:
@@ -994,7 +1017,7 @@ def render_report(
     if left_out:
         report += "\n## Left out by --only\n\n" + "".join(f"- `{path}`\n" for path in left_out)
     try:
-        improvements = improvement_report(succeeded, min_conclusive, records)
+        improvements = improvement_report(core_logs, min_conclusive, records)
     except Exception as error:  # anything at all: the section advises, so a fault in it costs neither report nor gate
         improvements = improvement_failed(error)
     report += f"\n{improvements}" if improvements else ""
