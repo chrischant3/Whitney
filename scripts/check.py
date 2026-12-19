@@ -33,6 +33,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
@@ -242,7 +243,8 @@ class Checks:
         # With any name given, mutmut reruns every mutant it selects; with none it keeps every
         # cached verdict, so a weaker test would never be measured. "*" selects every mutant
         # and, for mutmut's clean run, every test.
-        selection = [*mutmut_patterns(prefixes), *self._cached_survivors()] if stage == "task" else ["*"]
+        survivors = self._cached_survivors() if stage == "task" else []
+        selection = [*mutmut_patterns(prefixes), *survivors] if stage == "task" else ["*"]
         if stage == "full":
             # mutmut 3.8.1 adds a test to its map of which tests reach which function only when
             # the test is new, so an existing test that starts reaching a function is never run
@@ -250,7 +252,9 @@ class Checks:
             (self.mutants / "mutmut-stats.json").unlink(missing_ok=True)
         if selection:
             cap = ["--max-children", str(self.max_children)] if self.max_children else []
+            started = time.monotonic()
             run = self.run([PYTHON, "-m", "mutmut", "run", *cap, *selection])
+            self._record_mutmut_run(stage, len(prefixes), len(survivors), time.monotonic() - started)
             output = run.stdout + run.stderr
             # mutmut stops with an AssertionError when no mutant matches the selection, as when the
             # touched functions have no mutants. In task there is nothing to judge then; in full,
@@ -266,6 +270,15 @@ class Checks:
         statuses = mutant_statuses(results.stdout)
         self._project_mutation_ratchet(statuses, ratchets, cached=stage == "task")
         self._touched_mutation_score(statuses, prefixes)
+
+    def _record_mutmut_run(self, stage: str, touched: int, survivors: int, seconds: float) -> None:
+        """Say what mutmut was given and how long it took, so a slow run can be read (#161).
+
+        `task` selects the touched functions and every cached survivor, so a long run is either
+        the survivors or mutmut's fixed work; `full` selects everything.
+        """
+        what = "every mutant" if stage == "full" else f"{touched} touched functions and {survivors} cached survivors"
+        self.record("mutation run", PASS, f"{what} selected; mutmut ran for {seconds:.1f}s")
 
     def _cached_survivors(self) -> list[str]:
         """The mutants mutmut's cache says survived or no test reached; none if it can't be read."""
