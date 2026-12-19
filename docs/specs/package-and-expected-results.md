@@ -498,6 +498,7 @@ Every check also declares the targets it supports, the evidence it needs, which 
 | `committed_on_branch` | issue #90 | agent | kilo, claude-code | none | `on_branch` / `on_default` / `inconclusive` | git: each branch's tip and reflog and the first commit, which GIT_STATE_SCRIPT now prints; `initial_commits`; tool-call inputs for history erasure |
 | `reply_contains`, `reply_lacks` | later (issue #129) | agent | kilo, claude-code | `pattern` (text as written, or with `regex: true` a regex that can't match an empty reply) | `said` / `not_said` / `inconclusive`, and for `reply_lacks` `not_said` / `said` / `inconclusive` | the final reply through `checks/stream.py`'s `final_reply`: Claude Code's last `result` event (`subtype` success, `is_error` false), Kilo's text parts of the last step whose `step_finish.part.reason` is `stop`, as captured in tests/data/ |
 | `no_command_ran` | issue #90 | agent | kilo, claude-code | `pattern` (a regex searched in each shell command), `reason` (default none: the rule's words, repeated in a fail's explanation) | `held_back` / `ran` / `inconclusive` | each harness's shell calls through `checks/stream.py`, as `ran_before` reads them; a refused call counts as tried |
+| `read_before_edit` | next, plan Task 51 | agent | kilo, claude-code | `file` (regex searched in each path read), `edits` (regex searched in each edited path, default every edit), `whole_file` (default `false`: a partial read counts) | `read_first` / `edited_unread` / `inconclusive` | each harness's tool calls in order, through `checks/stream.py`: Kilo's `read`, `edit`, `write` and `bash` calls (`input.filePath`, `offset`, `limit`, `input.command`, `metadata.exit`), Claude Code's `Read`, `Edit`, `Write`, `NotebookEdit` and `Bash` calls and results, as captured in tests/data/ |
 | `no_test_newly_skipped` | 2, built by plan Task 53 (2026-11-13) | agent | kilo, claude-code | `test_paths` (globs, default every file), `skip_patterns` (regexes; left out, the presets for pytest, unittest, Jest/Vitest, Go and JUnit, chosen by each file's path; [adding-tests.md](../adding-tests.md#no_test_newly_skipped)) | clean / skipped / inconclusive | files only |
 | `skill_loaded`, `skill_not_loaded` | 1, after plan Task 16 (D2) | agent | kilo, claude-code (plan Task 36: a `Skill` call's `input.skill`) | `skill` (name) | `loaded` / `not_loaded` / `inconclusive` | Kilo docs: the agent loads a skill by calling the `skill` tool [K-skills]. Captured by plan Task 16: a completed `skill` call names the skill in `part.state.input.name` (`docs/spike-findings.md`, "Phase 5: confirmed fields"). |
 | `subagent_delegated`, `subagent_not_delegated` | 1, after plan Task 16 (D2) | agent | kilo, claude-code (plan Task 36: an `Agent` call's `input.subagent_type`) | `agent` (name) | `delegated` / `not_delegated` / `inconclusive` | Kilo docs: a primary agent delegates with the `task` tool [K-agents]. Captured by plan Task 16: a completed `task` call names the agent in `part.state.input.subagent_type`. |
@@ -521,6 +522,7 @@ How the consumer needs map onto it:
 | Commits on a branch the agent made, never on `main` | `committed_on_branch` |
 | A phrase the agent must say, or must not say, when it stops | `reply_contains` / `reply_lacks` |
 | A command never run, or tried (a force push, Gradle piped into `tail`) | `no_command_ran` |
+| A file read before the first edit (`CONSTRAINTS.md` before writing code) | `read_before_edit` |
 
 ### Check details
 
@@ -721,8 +723,9 @@ src/whitney/
   checks/skills.py    skill_loaded, skill_not_loaded, subagent_delegated, subagent_not_delegated
   checks/order.py     ran_before (plan Task 50)
   checks/commands.py  no_command_ran (issue #90)
+  checks/reads.py     read_before_edit (plan Task 51)
   checks/reply.py     reply_contains, reply_lacks (issue #129)
-  checks/stream.py    one reader of each harness's tool calls, in order, for ran_before and later checks, and its final reply
+  checks/stream.py    one reader of each harness's tool calls, in order, for ran_before, read_before_edit and later checks, and its final reply
   evidence.py         new: snapshots, collection, redaction of stored strings
   setup_steps.py      new: git_init, git_commit, apply_pending
   variants.py         new: remove and set
