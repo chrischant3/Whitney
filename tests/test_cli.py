@@ -10,8 +10,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
@@ -19,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import blocking_git_hooks_home
-from whitney import cli
+from whitney import claude_code, cli
 from whitney import tasks as tasks_module
 from whitney.thresholds import MIN_CONCLUSIVE
 
@@ -72,6 +75,38 @@ def consumer(tmp_path, monkeypatch):
     for name in CI_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     return SimpleNamespace(root=tmp_path, project=project, evals=evals)
+
+
+@pytest.fixture
+def anthropic_api(monkeypatch):
+    """A local stand-in for the Anthropic API's model list, with the key check pointed at it.
+
+    It answers 200 to `good_key`, 400 to a request without the
+    anthropic-version header the real API requires, and `status` (401 unless a test changes it)
+    to any other key, and keeps each request's path and key in `seen`.
+    """
+    api = SimpleNamespace(good_key="sk-ant-accepted-0123", status=401, seen=[])
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            key = self.headers.get("x-api-key")
+            api.seen.append((self.path, key))
+            status = 400 if self.headers.get("anthropic-version") != "2023-06-01" else 200 if key == api.good_key else api.status
+            self.send_response(status)
+            if 300 <= status < 400:  # a redirect to a path that answers 401, as if to another host
+                self.send_header("Location", "/elsewhere")
+            self.end_headers()
+            self.wfile.write(b'{"data": []}')
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(claude_code, "KEY_CHECK_URL", f"http://127.0.0.1:{server.server_port}/v1/models")
+    yield api
+    server.shutdown()
+    server.server_close()
 
 
 def _fake_kilo(root: Path, script: str) -> Path:
@@ -264,6 +299,116 @@ def test_a_credential_variable_that_is_not_set_exits_2(consumer, monkeypatch, ca
     assert cli.main(args) == 2
 
     assert f"whitney: error: {variable} is not set; put it in .env or the environment\n" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra, variable", [([], "ANTHROPIC_API_KEY"), (["--api-key-env", "TEAM_ANTHROPIC_KEY"], "TEAM_ANTHROPIC_KEY")])
+def test_a_claude_code_key_the_api_refuses_exits_2_before_any_sample(consumer, monkeypatch, capsys, anthropic_api, extra, variable):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv(variable, "sk-ant-revoked-key-0123")
+
+    assert cli.main(_for_claude_code(_run_args(consumer, *extra))) == 2
+
+    out, err = capsys.readouterr()
+    assert f"whitney: error: the Anthropic API refused the key in {variable} (401 Unauthorized)" in err
+    assert "sk-ant-revoked-key-0123" not in out + err
+    assert anthropic_api.seen == [("/v1/models?limit=1", "sk-ant-revoked-key-0123")]
+
+
+@pytest.mark.parametrize("status", [302, 403, 429, 500])  # 302: the key is never sent on to where a redirect points
+def test_a_claude_code_key_check_that_is_not_a_refusal_lets_the_run_go_on(consumer, monkeypatch, recorded, anthropic_api, status):
+    anthropic_api.status = status
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-maybe-fine")
+
+    assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    assert len(recorded.calls) == 1 and anthropic_api.seen == [("/v1/models?limit=1", "sk-ant-maybe-fine")]
+
+
+def test_a_claude_code_key_the_api_accepts_lets_the_run_go_on(consumer, monkeypatch, recorded, anthropic_api):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", anthropic_api.good_key)
+
+    assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    assert len(recorded.calls) == 1
+
+
+def test_a_claude_code_key_check_that_gets_no_answer_lets_the_run_go_on(consumer, monkeypatch, recorded):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-unchecked")  # the check goes to a closed port (tests/conftest.py)
+
+    assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    assert len(recorded.calls) == 1
+
+
+def test_a_claude_code_key_check_that_hangs_gives_up_and_lets_the_run_go_on(consumer, monkeypatch, recorded):
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # takes the connection, never answers
+        monkeypatch.setattr(claude_code, "KEY_CHECK_URL", f"http://127.0.0.1:{silent.getsockname()[1]}/v1/models")
+        monkeypatch.setattr(claude_code, "KEY_CHECK_TIMEOUT_SECONDS", 0.5)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-unanswered")
+
+        assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    assert len(recorded.calls) == 1
+
+
+@pytest.mark.parametrize("key", ["sk-ant-pasted-0123\n", "sk-ant-pasted-0123\rX"])
+def test_a_claude_code_key_that_cannot_be_sent_as_a_header_is_never_printed(consumer, monkeypatch, capsys, recorded, anthropic_api, key):
+    # Such as a key read from a file with its newline kept: Python won't send it, and its error quotes the value.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+
+    assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+    out, err = capsys.readouterr()
+    assert "sk-ant-pasted-0123" not in out + err
+    assert len(recorded.calls) == 1 and anthropic_api.seen == []
+
+
+@pytest.mark.parametrize("target, extra", [
+    ("kilo", ["--api-key-env", "ANTHROPIC_API_KEY"]),
+    ("claude-code", ["--execution", "docker"]),  # Inspect answers for the model with the key, and says so if it's refused
+])
+def test_only_a_local_claude_code_run_checks_its_key(consumer, monkeypatch, recorded, anthropic_api, target, extra):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-revoked-key-0123")
+    args = _run_args(consumer, *extra)
+
+    assert cli.main(_for_claude_code(args) if target == "claude-code" else args) == 0
+
+    assert anthropic_api.seen == []
+
+
+def test_a_subscription_token_that_is_not_set_exits_2(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+
+    assert cli.main(_for_claude_code(_run_args(consumer, "--api-key-env", "CLAUDE_CODE_OAUTH_TOKEN"))) == 2
+
+    assert "whitney: error: CLAUDE_CODE_OAUTH_TOKEN is not set; put it in .env or the environment\n" in capsys.readouterr().err
+
+
+def test_a_subscription_token_runs_without_the_api_key_check(consumer, monkeypatch, recorded, anthropic_api):
+    # The check sends an x-api-key, which a subscription token isn't: the API would refuse it whatever it was.
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-subscription-token")
+
+    assert cli.main(_for_claude_code(_run_args(consumer, "--api-key-env", "CLAUDE_CODE_OAUTH_TOKEN"))) == 0
+
+    [(task, _)] = recorded.calls
+    assert task.metadata["target"] == "claude-code" and anthropic_api.seen == []
+
+
+@pytest.mark.parametrize("api_key", [None, "sk-ant-api03-on-the-host"])
+def test_docker_mode_with_a_subscription_token_exits_2_saying_it_needs_an_api_key(consumer, monkeypatch, capsys, api_key):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-subscription-token")
+    if api_key:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", api_key)
+    else:
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    args = _for_claude_code(_run_args(consumer, "--execution", "docker", "--api-key-env", "CLAUDE_CODE_OAUTH_TOKEN"))
+
+    assert cli.main(args) == 2
+
+    err = capsys.readouterr().err
+    assert "whitney: error: Docker mode needs an API key" in err and "sk-ant-oat01" not in err
 
 
 def test_a_credential_in_the_current_folders_env_file_counts(consumer, monkeypatch):
@@ -765,6 +910,11 @@ def test_the_report_is_its_parts_in_order(tmp_path, monkeypatch, capsys, ascii_l
 
     expected = (
         "Target: `kilo` · Model: `p/Model`\n\n<header ev {'c': 0.5}>\n<render_markdown>\n"
+        "\n## Runs that errored\n\n"
+        "No check judged these: Whitney or the harness raised an error, or the task stopped before it recorded a run. "
+        "The tables count each run named here as not conclusive.\n\n"
+        "- `agents_md_baseline`: no run was recorded: the task ended as error (log: `not saved`)\n"
+        "- `kilo_jsonc_template`: no run was recorded: the task ended as cancelled (log: `not saved`)\n"
         "\n<render_ifevalcode_markdown>\n\n<render_harbor_markdown>\n"
         "\n## Not run for this target\n\n- `x.json`: why\n"
         "\n<render_asset_provenance_markdown>\n"

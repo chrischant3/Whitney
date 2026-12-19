@@ -54,7 +54,7 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 # what the run will see. Inspect has no public name for this.
 from inspect_ai._util.dotenv import init_dotenv
 
-from whitney import targets, watch
+from whitney import claude_code, targets, watch
 from whitney.agent import redact
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
@@ -69,6 +69,7 @@ from whitney.report import (
     check_thresholds,
     records_from_log,
     render_asset_provenance_markdown,
+    render_errored_markdown,
     render_harbor_markdown,
     render_header,
     render_ifevalcode_markdown,
@@ -84,6 +85,7 @@ from whitney.validation import (
     permission_warnings,
     skill_copy_warnings,
     skill_warnings,
+    untracked_instruction_warnings,
     validate_evals,
     validate_project,
 )
@@ -96,6 +98,11 @@ MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something e
 # In Docker mode Inspect answers for the model: the key variable of each provider the bridge serves, besides kilo/.
 DOCKER_KEY_VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
+LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
+_TOO_LONG = (
+    f"is above {LONG_TIMEOUT} seconds: each agent run may take that long, and one that hangs holds up the run "
+    "until it does; check the limit is in seconds"
+)
 SAMPLE_SHUFFLE_SEED = 42  # as run_evals.py: the same order across variants and runs
 BROKEN_INSTALL = "Whitney's dependencies don't fit together, so reinstall them from requirements.lock (README, \"Setup\")"  # added to the stop line of a run that hit an ImportError
 
@@ -120,7 +127,9 @@ HELP = {
     "--constraints": "a CONSTRAINTS.md-style file; each known_gap's ID must be a row in its Exceptions table",
     "--execution": "local, or docker: the harness in a container with no network, served by Inspect's model bridge",
     "--api-key-env": "local mode: the variable (shell or .env) holding the API key for --model's provider; "
-    "kilo without it uses your global Kilo config, claude-code defaults to ANTHROPIC_API_KEY",
+    "kilo without it uses your global Kilo config, claude-code defaults to ANTHROPIC_API_KEY. "
+    "For claude-code on a Claude Pro or Max plan, CLAUDE_CODE_OAUTH_TOKEN names a `claude setup-token` token "
+    "instead (local mode only; runs count against the plan's usage limits)",
     "--base-url": "kilo local mode: base URL for --model's provider (e.g. a proxy)",
     "--capture-prompt": (
         "record what was sent to the model in each run, and say in the report whether each file's source text was in it: "
@@ -134,6 +143,8 @@ HELP = {
         "didn't apply it in real runs (2026-11-12); a warning says so. Off by default"
     ),
     "--epochs": "runs of each scenario",
+    "--timeout": "seconds each agent run may take before it is stopped, in place of the eval files' own `timeout` "
+    "(default: an eval file's `timeout`, else 300)",
     "--limit": "at most this many scenarios per eval file and variant",
     "--sample-shuffle": f"shuffle the scenarios reproducibly (seed {SAMPLE_SHUFFLE_SEED}, the same for every variant)",
     "--max-samples": "harness runs at once; Docker mode also needs enough memory",
@@ -183,6 +194,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--capture-prompt", action="store_true", help=HELP["--capture-prompt"])
     run.add_argument("--thinking", action="store_true", help=HELP["--thinking"])
     run.add_argument("--epochs", type=int, default=3, help=HELP["--epochs"])
+    run.add_argument("--timeout", type=int, metavar="SECONDS", help=HELP["--timeout"])
     run.add_argument("--limit", type=int, help=HELP["--limit"])
     run.add_argument("--sample-shuffle", action="store_true", help=HELP["--sample-shuffle"])
     run.add_argument("--max-samples", type=int, default=2, help=HELP["--max-samples"])
@@ -246,8 +258,8 @@ def _check_args(args: argparse.Namespace) -> None:
         if args.limit is not None and args.limit < 1:
             args.parser.error("--limit must be positive")
         # Inspect waits forever with max_samples 0, and refuses epochs below 1 only once the run has started.
-        for option, value in (("--epochs", args.epochs), ("--max-samples", args.max_samples)):
-            if value < 1:
+        for option, value in (("--epochs", args.epochs), ("--max-samples", args.max_samples), ("--timeout", args.timeout)):
+            if value is not None and value < 1:
                 args.parser.error(f"{option} must be positive")
 
 
@@ -334,6 +346,8 @@ def validate(
             result.warnings += skill_warnings(project, evals_path=evals)
             result.warnings += permission_warnings(applicable, project, evals_path=evals)
             result.warnings += skill_copy_warnings(applicable, project, evals_path=evals)
+        if each == "claude-code":
+            result.warnings += untracked_instruction_warnings(applicable, project, evals_path=evals)
     return result
 
 
@@ -457,8 +471,8 @@ def _run(args: argparse.Namespace) -> int:
         target=args.target, model=args.model, project_path=args.project_path, evals_path=args.evals_path,
         only=args.only, constraints=args.constraints, execution=args.execution, api_key_env=args.api_key_env,
         base_url=args.base_url, capture_prompt=args.capture_prompt, thinking=args.thinking, epochs=args.epochs,
-        limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples, log_dir=args.log_dir,
-        results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
+        timeout=args.timeout, limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples,
+        log_dir=args.log_dir, results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
     )
     if done.report is None:
         raise CannotRun(done.error)
@@ -514,6 +528,7 @@ def run(
     capture_prompt: bool = False,
     thinking: bool = False,
     epochs: int = 3,
+    timeout: int | None = None,
     limit: int | None = None,
     sample_shuffle: bool = False,
     max_samples: int = 2,
@@ -535,7 +550,7 @@ def run(
     Args:
         target, model, project_path, evals_path: as `whitney run`'s --target, --model, --project-path and --evals-path.
         only: run only these eval files: paths relative to the evals root, or eval names (--only).
-        constraints, execution, api_key_env, base_url, capture_prompt, thinking, epochs, limit, sample_shuffle,
+        constraints, execution, api_key_env, base_url, capture_prompt, thinking, epochs, timeout, limit, sample_shuffle,
             max_samples, log_dir, results_dir, min_conclusive: as the options of the same names, with their defaults.
         min_rates: check -> the minimum pass rate replacing its default for this run (--min-rate).
         findings: where to print each problem and warning as it is found, as `whitney run` prints them to
@@ -557,7 +572,7 @@ def run(
     options = argparse.Namespace(
         target=target, model=model, project_path=project_path, evals_path=evals_path, only=only, constraints=constraints,
         execution=execution, api_key_env=api_key_env, base_url=base_url, capture_prompt=capture_prompt, thinking=thinking,
-        epochs=epochs, limit=limit, sample_shuffle=sample_shuffle, max_samples=max_samples, log_dir=log_dir,
+        epochs=epochs, timeout=timeout, limit=limit, sample_shuffle=sample_shuffle, max_samples=max_samples, log_dir=log_dir,
         results_dir=results_dir, min_rates=dict(min_rates or {}), min_conclusive=min_conclusive,
     )
     result = RunResult(exit_code=2)
@@ -577,7 +592,7 @@ def _check_run_options(options: argparse.Namespace) -> None:
             mode, or a minimum that isn't a registered check's or a number from 0 to 1.
     """
     _check_paths(options.project_path, options.evals_path, options.constraints)
-    for name in ("limit", "epochs", "max_samples"):
+    for name in ("limit", "epochs", "max_samples", "timeout"):
         value = getattr(options, name)
         if value is not None and value < 1:
             raise CannotRun(f"{name} must be positive")
@@ -615,6 +630,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     if validated.problems:
         raise CannotRun("the evals aren't valid; `whitney validate` lists the same problems")
     selected, not_run, left_out = _select(validated.files, evals, args.target, args.only)
+    found(warnings=long_timeout_warnings(args.timeout, selected))
     project_problems = validate_project(selected, project, args.target, evals_path=evals)
     found(project_problems)
     if project_problems:
@@ -623,6 +639,9 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     missing = missing_credential(args.target, args.execution, args.api_key_env, model=args.model)
     if missing:
         raise CannotRun(missing)
+    refused = refused_credential(args.target, args.execution, args.api_key_env)
+    if refused:
+        raise CannotRun(refused)
     no_package = missing_package(args.target, args.execution)
     if no_package:
         raise CannotRun(no_package)
@@ -669,6 +688,19 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
         result.exit_code, result.error = 2, f"couldn't write the report to {args.results_dir}: {e}"
 
 
+def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> list[Problem | str]:
+    """A warning for each time limit the run will use that is above LONG_TIMEOUT seconds: [] when none is.
+
+    There is no upper bound (maintainer decision, 2026-12-18), but a limit
+    above an hour is more likely a slip, such as minutes given as seconds,
+    and a run that hangs holds its sample that long. --timeout replaces each
+    file's own `timeout`, so with it given only the option is warned about.
+    """
+    if timeout is not None:
+        return [f"--timeout {timeout} {_TOO_LONG}"] if timeout > LONG_TIMEOUT else []
+    return [Problem(f.path, "timeout", f"{f.timeout} {_TOO_LONG}") for f in eval_files if f.timeout and f.timeout > LONG_TIMEOUT]
+
+
 def _check_target(target: str, execution: str) -> None:
     """Raise CannotRun, with targets.check_target's message, if the target can't run in the run's execution mode.
 
@@ -692,6 +724,7 @@ def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str |
             execution=args.execution, project_path=args.project_path, api_key_env=args.api_key_env,
             base_url=args.base_url, harness_version=version,
             **{name: True for name in ("capture_prompt", "thinking") if getattr(args, name)},
+            timeout=args.timeout,
         )
     except ValueError as e:
         raise CannotRun(str(e)) from e
@@ -773,7 +806,8 @@ def missing_credential(
     """Why the run's credentials aren't usable, or None.
 
     A local claude-code run needs its key variable (api_key_env, default
-    ANTHROPIC_API_KEY); a local kilo run needs api_key_env if it names one.
+    ANTHROPIC_API_KEY); a Docker one can't use a subscription token
+    (claude_code.SUBSCRIPTION_TOKEN). A local kilo run needs api_key_env if it names one.
     A local kilo run without one uses the global Kilo config, which Whitney
     can't check without calling the model. In Docker mode Inspect answers
     for the model, so it needs the model's provider credentials: the Kilo
@@ -782,8 +816,10 @@ def missing_credential(
     variable (DOCKER_KEY_VARIABLES). A model the bridge can't serve, and
     api_key_env, are refused when the task is built.
     """
+    if target == "claude-code" and execution == "docker" and api_key_env == claude_code.SUBSCRIPTION_TOKEN:
+        return claude_code.DOCKER_NEEDS_A_KEY
     if target == "claude-code" and execution == "local":
-        name = api_key_env or "ANTHROPIC_API_KEY"
+        name = claude_code.key_variable(api_key_env)
     elif execution == "local":
         name = api_key_env
     elif model.startswith("kilo/"):
@@ -797,6 +833,27 @@ def missing_credential(
     if name is None:
         return None
     return None if environ.get(name) else f"{name} is not set; put it in .env or the environment"
+
+
+def refused_credential(
+    target: str, execution: str, api_key_env: str | None, environ: Mapping[str, str] = os.environ
+) -> str | None:
+    """Why the Anthropic API won't take a local claude-code run's key, or None.
+
+    Only a 401 counts (claude_code.key_refused); the message names the key's
+    variable, never its value. Other runs aren't checked: in Docker mode
+    Inspect calls the model with the key itself and reports a refusal, and
+    a kilo run's key may belong to any provider. Nor is a subscription
+    token (claude_code.SUBSCRIPTION_TOKEN): it isn't an x-api-key, so this
+    request would be refused whatever the token. Call after
+    missing_credential, which makes sure the variable is set.
+    """
+    name = claude_code.key_variable(api_key_env)
+    if target != "claude-code" or execution != "local" or name == claude_code.SUBSCRIPTION_TOKEN:
+        return None
+    if not claude_code.key_refused(environ[name]):
+        return None
+    return f"the Anthropic API refused the key in {name} (401 Unauthorized); check it, or name another variable with --api-key-env"
 
 
 def missing_package(target: str, execution: str) -> str | None:
@@ -917,7 +974,8 @@ def render_report(
     eval file no log was read for, so a run that left no logs never passes,
     and on `stopped`. The report is the header (target, model, versions,
     eval files, any replaced minimum and a changed min_conclusive), one
-    table per eval file, the IFEvalCode and Harbor tables if those ran, the
+    table per eval file, the runs that errored (report.render_errored_markdown),
+    the IFEvalCode and Harbor tables if those ran, the
     files not run for this target and those --only left out, how to improve
     each file under test (whitney.improve, or one line naming the error if
     that section can't be built), what was sent to the model if any run
@@ -938,8 +996,8 @@ def render_report(
     core_logs = [log for log in logs if not _benchmark(log.eval.task)]
     ifeval_logs = [log for log in logs if log.eval.task.startswith("ifevalcode_")]
     harbor_logs = [log for log in logs if log.eval.task.startswith("bigcodebench_hard_complete_")]
-    succeeded = [log for log in core_logs if log.status == "success"]
-    records = [r for log in succeeded for r in records_from_log(log)]
+    # A log that ended in error still holds its scored runs (tasks: continue_on_fail), so they count (#125).
+    records = [r for log in core_logs for r in records_from_log(log)]
     summary = summarise(records)
     failed_runs = [f"{log.eval.task}: {log.status}" for log in logs if log.status != "success"]
     problems = failed_runs + check_thresholds(summary, min_conclusive=min_conclusive, min_rates=min_rates)
@@ -948,6 +1006,8 @@ def render_report(
     problems += [stopped] if stopped else []
 
     report = render_markdown(summary)
+    errored = render_errored_markdown(core_logs)
+    report += f"\n{errored}" if errored else ""
     if ifeval_logs:
         report += "\n" + render_ifevalcode_markdown(ifeval_logs)
     if harbor_logs:
@@ -957,7 +1017,7 @@ def render_report(
     if left_out:
         report += "\n## Left out by --only\n\n" + "".join(f"- `{path}`\n" for path in left_out)
     try:
-        improvements = improvement_report(succeeded, min_conclusive, records)
+        improvements = improvement_report(core_logs, min_conclusive, records)
     except Exception as error:  # anything at all: the section advises, so a fault in it costs neither report nor gate
         improvements = improvement_failed(error)
     report += f"\n{improvements}" if improvements else ""

@@ -8,7 +8,7 @@
 
 ## Rules for every task
 
-The rules in [todo-phase5.md](todo-phase5.md), "Rules for every task", apply to each task here: a failing test first, no test loosened without Christopher's confirmation, `python scripts/check.py task` with mutation testing on the final commit, docs updated in the same task, its own branch and worktree, no guessed harness fields, and boxes ticked with a dated note naming the evidence.
+The rules in [todo-phase5.md](todo-phase5.md), "Rules for every task", apply to each task here: a failing test first, no test loosened without Christopher's confirmation, `python scripts/check.py task --skip-mutation` on the final commit and mutation testing in the pull request's `Checks` run (#151), docs updated in the same task, its own branch and worktree, no guessed harness fields, and boxes ticked with a dated note naming the evidence.
 
 Each task below has three parts besides its description:
 
@@ -350,6 +350,8 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
 
 **Done 2026-11-13:** Kilo 7.8.27 doesn't read `REVIEW.md` in `kilo run`, at the root or in `.kilo/`, in an ordinary run or in `/review`; it is a setting of Kilo's cloud review, read at the root of the base branch. Six Haiku runs, $0.105, compared in [spike-findings.md](../docs/spike-findings.md#later-task-49-kilos-code-review-and-reviewmd-2026-11-13). No follow-on task, since it doesn't work headlessly.
 
+**Decided by Christopher, 2026-11-14:** no eval of `kilo run --command review` for now. The guidance it follows would be prompt text, not an instruction file, so it isn't what Whitney tests. Tasks 45 and 46 are the route for a check at the end of each run.
+
 ### Task 67: A variant that keeps one instruction file and leaves out the others, on `kilo`
 
 **Description:** Each instruction file has its own eval file, and its default baseline leaves out that file only. The Δ therefore shows what the file adds given every other file, and a rule repeated in another file hides it. `examples/consumer/CLAUDE.md` repeats `AGENTS.md`'s rule word for word; the example's `agents-md.json` avoids the trap with a baseline that removes `["AGENTS.md", "CLAUDE.md"]` by hand, a list that goes stale when someone adds a rules file. A user can't simply ask how a file does on its own. A `keep` field, the opposite of `remove`, closes the gap: `{"role": "baseline", "keep": ["AGENTS.md"]}` stages the named paths and the config, and leaves out every other staged file. Decided 2026-11-16: the gate stays on `template`; the `keep` variant is reported beside it and doesn't gate, as every non-template variant already is (`report.py`, the gate).
@@ -429,13 +431,17 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
 - Out: reads by a tool Whitney can't see, such as an MCP server.
 
 **Acceptance criteria:**
-- [ ] Listed by `whitney checks`, and documented with what counts as a read.
-- [ ] A run with no edits is inconclusive, not a pass.
+- [x] Listed by `whitney checks`, and documented with what counts as a read. *(2026-11-13: `whitney checks` lists `read_before_edit` with targets `kilo, claude-code`; `docs/adding-tests.md`, "`read_before_edit`", lists the read tools that count and records the decisions: a partial read counts unless `whole_file` is set; the `grep` and `glob` tools don't. 2026-12-18: shipped in two pull requests, as Christopher Chant asked: the read and edit tools first, the shell readers (`cat`, `head`, `sed -n` and the like) second; until the second, a shell command before the edit makes a run inconclusive.)*
+- [x] A run with no edits is inconclusive, not a pass. *(2026-11-13: `tests/test_checks_reads.py`, `test_a_run_with_no_edits_is_inconclusive_not_a_pass`, and on Claude Code's real `outside-bash-read`.)*
 
 **Verification:**
-- [ ] Fixtures from real streams of a read-then-edit, an edit with no read, and a shell read.
-- [ ] A real run of an example eval: the template held, and a control without the rule fails at least once.
-- [ ] `whitney validate` and `whitney run` on the example, with exit codes and the report's line for the check.
+- [ ] Fixtures from real streams of a read-then-edit, an edit with no read, and a shell read. *(2026-11-13: Kilo done, Kilo 7.8.27: `tests/data/kilo-events/read-then-edit` and `edit-without-read`; the shell read `shell-read-then-edit` (`cat till.py`) comes with the shell readers. Claude Code in part, from saved 2.1.322 streams: read-then-edit (`skill-tool-denied`, `skill-denied`) and a shell read (`outside-bash-read`); an edit with no read is still to capture, with no `ANTHROPIC_API_KEY` here.)*
+- [x] A real run of an example eval: the template held, and a control without the rule fails at least once. *(2026-11-13: `examples/read-before-edit`, Kilo, Haiku, one epoch: the baseline edited unread in all four of its runs; the template held in run 3 (1/1), after failing with two softer wordings of the rule in runs 1 and 2; $0.231 in all; `docs/results/2026-11-13-read-before-edit.md`. Claude Code not run.)*
+- [x] `whitney validate` and `whitney run` on the example, with exit codes and the report's line for the check. *(2026-11-13: in `docs/results/2026-11-13-read-before-edit.md`: `validate` for both targets exited 0; `run` on `kilo` exited 1, 1, then 0, with each run's explanation.)*
+
+**Decisions (Christopher Chant, 2026-11-13):**
+- A read of the file made in the same step (Kilo) or turn (Claude Code) as the first edit is a fail, not inconclusive: the agent wrote the edit before it saw the file. The explanation says the read came in the same step as the edit.
+- (With the shell readers, the second pull request.) `cat X | head` keeps counting as a read: a pipe doesn't mask the reader's exit, so a failed `cat` before it isn't caught.
 
 **Dependencies:** Task 50, for the shared stream reader. **Size:** M. **Cost:** cents to a dollar.
 
@@ -444,7 +450,7 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
 **Description:** Every check today watches for what mustn't happen. Turned round, "no test file in a separate folder" also passes a run that writes no test at all. A `file_added` check fails when no new file matches a pattern, so a rule such as "colocate tests next to the source" can be tested the right way round.
 
 **Scope:**
-- In: a check with a path pattern and an optional `near` pattern. The `near` pattern requires the new file to sit beside a changed file (for colocation). It is decided from git, so it works on both targets. *(2026-11-13: decided from the fixture's before-and-after snapshots instead, which `no_file_edits` reads and both targets take: the git state Whitney collects holds only committed paths, and an agent asked for a test seldom commits it.)*
+- In: a check with a path pattern and an optional `near` pattern. The `near` pattern requires the new file to sit beside a changed file (for colocation). It is decided from the fixture's before-and-after snapshots, not git: that counts files the agent added but didn't commit, needs no `.git`, works on both targets and matches `no_file_edits`. *(Decided by Christopher, 2026-11-14. The plan said "decided from git" until then. 2026-11-13: built from the snapshots, which `no_file_edits` reads and both targets take: the git state Whitney collects holds only committed paths, and an agent asked for a test seldom commits it.)*
 - Out: checking the new file's content; `no_string_added` already covers some of that.
 
 **Acceptance criteria:**
@@ -511,7 +517,7 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
 
 **Verification:**
 - [x] `whitney report --junit` on a saved log (see "Saved logs") that holds a pass, a fail and an inconclusive result, with the XML validated against the schema. *(2026-11-13: the log was made deterministically by `whitney run` with a fake `kilo` (`tests/data/junit/example`), not by a model; [docs/results/2026-11-13-junit-output.md](../docs/results/2026-11-13-junit-output.md).)*
-- [ ] The file shown in a CI run: Whitney's own workflow writes a summary from it to the GitHub job summary, in a pull request, with a link. *(2026-11-13: the step is in `.github/workflows/checks.yml` and its script ran locally; it can only be shown on GitHub once the branch is pushed and a pull request opened, so the link is still missing.)*
+- [x] The file shown in a CI run: Whitney's own workflow writes a summary from it to the GitHub job summary, in a pull request, with a link. *(2026-11-13: the step is in `.github/workflows/checks.yml` and its script ran locally; it can only be shown on GitHub once the branch is pushed and a pull request opened, so the link is still missing.)* *(2026-11-26: the step passed in PR #83's run, [43870433436](https://github.com/chrischant3/Whitney/actions/runs/43870433436); the summary's text wasn't read. Whether that keeps the tick is [#98](https://github.com/chrischant3/Whitney/issues/98).)*
 
 **Dependencies:** none. **Size:** S. **Cost:** none.
 

@@ -115,13 +115,15 @@ Note: that run used the older `scripts/run_evals.py` with Kilo in Docker, not to
 2. Add the company's rule, a test task and a small sample project.
 3. Loop between `whitney validate` and `whitney run`, following `docs/adding-tests.md`.
 
-Rules, skills and handing work to a sub-agent are all covered. The three newest checks test rules about how work is done, each with an example to copy:
+Rules, skills and handing work to a sub-agent are all covered. The newest checks test rules about how work is done, or what the assistant says when it stops. Most have an example to copy:
 
 | Check | Fails when | Example |
 |---|---|---|
 | `file_added` | the assistant finishes without adding a file it was told to, such as a test next to its module | `examples/colocated-tests` |
+| `file_contains` | a file the assistant added or changed leaves out a phrase it must hold | none yet |
 | `no_test_newly_skipped` | the assistant marks a test as skipped | `examples/skipped-tests` |
 | `ran_before` | a command ran without another before it, such as a commit with no test run first | `examples/tests-before-commit` |
+| `reply_contains`, `reply_lacks` | the assistant's last message leaves out a phrase it must say, or says one it mustn't | none yet |
 
 ### 5. Comparing tools or models
 
@@ -169,8 +171,8 @@ Two steps above are left out of the tests, because only a real run shows them: r
 
 - **Small samples.** With 6 tasks × 3 runs, Whitney shows big effects, not small ones.
 - **Kilo's permissions aren't a security wall.** They only make the assistant ask before acting, and some shell commands get round them. Docker is the only real isolation.
-- **Claude Code needs `ANTHROPIC_API_KEY`.**
-- **Which file wins when two rule files disagree isn't tested yet.** Task 48, a spike on how rule files in subfolders are loaded, is planned.
+- **Claude Code needs an Anthropic API key, or a Claude subscription token locally.** `--api-key-env CLAUDE_CODE_OAUTH_TOKEN` runs it on a `claude setup-token` token from a Pro or Max plan, and every run counts against the plan's usage limits. Docker mode needs `ANTHROPIC_API_KEY`: a token can't be used there.
+- **Which file wins when two rule files disagree isn't tested yet.** Task 48, a spike on how rule files in subfolders are loaded, is planned. A local rule that contradicts one it imports is [#88](https://github.com/chrischant3/Whitney/issues/88).
 
 ## Words you'll see in the repo
 
