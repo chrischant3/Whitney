@@ -46,6 +46,7 @@ CONSTRAINTS = ROOT / "CONSTRAINTS.md"
 WARN_UNTIL = date(2026, 11, 16)  # numbered checks block from this date (CONSTRAINTS.md, "Enforced with numbers")
 CHANGED_LINE_COVERAGE = 80.0
 TOUCHED_MUTATION_SCORE = 95.0
+CODE_DIRECTORIES = ("src/", "tests/")  # what a mutant, or a test that kills one, can change
 RATCHET_TOLERANCE = 0.5  # percentage points
 CACHED_SHARE_NOT_CHECKED = 0.05  # above this share of mutants left out, a cached score only warns
 NO_MATCHING_MUTANTS = "Filtered for specific mutants, but nothing matches"  # mutmut 3.8's message
@@ -230,7 +231,7 @@ class Checks:
         else:
             self.numbered(f"changed-line coverage ≥ {CHANGED_LINE_COVERAGE:.0f}%", result.returncode == 0, summary)
 
-    def mutation(self, ratchets: dict[str, float], prefixes: set[str], stage: str) -> None:
+    def mutation(self, ratchets: dict[str, float], prefixes: set[str], stage: str, rerun_survivors: bool = True) -> None:
         """Run mutmut for `stage`, then judge the touched functions and the project ratchet.
 
         `full` reruns every mutant against the current tests. `task` reruns the mutants of the
@@ -238,12 +239,15 @@ class Checks:
         score comes from mutmut's cache: those fresh results plus every other mutant's last one.
         A cached survivor is rerun wherever it is because a new or stronger test can kill it
         without the diff touching its function, as a pull request that only adds tests does.
-        A cached kill isn't rerun: only `full` measures a test that got weaker.
+        A cached kill isn't rerun: only `full` measures a test that got weaker. When
+        `rerun_survivors` is False, because the diff changes nothing under src/ or tests/, no
+        survivor can have changed either, so `task` leaves them out; rerunning 109 of them took
+        ten minutes of a run that touched no code (#161).
         """
         # With any name given, mutmut reruns every mutant it selects; with none it keeps every
         # cached verdict, so a weaker test would never be measured. "*" selects every mutant
         # and, for mutmut's clean run, every test.
-        survivors = self._cached_survivors() if stage == "task" else []
+        survivors = self._cached_survivors() if stage == "task" and rerun_survivors else []
         selection = [*mutmut_patterns(prefixes), *survivors] if stage == "task" else ["*"]
         if stage == "full":
             # mutmut 3.8.1 adds a test to its map of which tests reach which function only when
@@ -263,6 +267,8 @@ class Checks:
             if run.returncode != 0 and not no_mutants_touched:
                 self.record("mutation testing", ERROR, output.strip()[-300:])
                 return
+        elif stage == "task" and not rerun_survivors:
+            self.record("mutation run", PASS, "skipped: nothing under src/ or tests/ changed; the scores come from the cache")
         results = self.run([PYTHON, "-m", "mutmut", "results", "--all", "true"])
         if results.returncode != 0:
             self.record("mutation results", ERROR, (results.stdout + results.stderr).strip()[-300:])
@@ -378,6 +384,17 @@ class Checks:
                 prefixes |= touched_function_prefixes(ROOT / file, lines)
         return prefixes
 
+    def code_changed(self) -> bool:
+        """Whether the diff since the merge base changes anything under src/ or tests/; True if git can't say."""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from floor_guard import collect
+
+        diff = collect(self.base)
+        if diff is None:
+            return True
+        added, removed, deleted = diff
+        return any(f.startswith(CODE_DIRECTORIES) for f in {line.file for line in added + removed} | set(deleted))
+
     def coverage_ratchet(self, total: float | None, ratchets: dict[str, float]) -> None:
         recorded = ratchets.get("Project coverage")
         if total is not None and recorded is not None:
@@ -454,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.skip_mutation:
             checks.record("mutation testing", WARN, "skipped (--skip-mutation); the mutation scores weren't judged")
         else:
-            checks.mutation(ratchets, checks.touched_prefixes(), args.stage)
+            checks.mutation(ratchets, checks.touched_prefixes(), args.stage, rerun_survivors=checks.code_changed())
     if args.stage == "full":
         checks.installed_package()
         checks.dependencies()
