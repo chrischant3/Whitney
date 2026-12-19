@@ -88,6 +88,41 @@ def blocking_git_hooks_home(home: Path) -> dict[str, str | None]:
     return {"HOME": str(home), **dict.fromkeys(unset)}
 
 
+# Stands in for an asdf shim, the way the real one finds a tool: the install under
+# ASDF_DATA_DIR (else $HOME/.asdf), the version from ASDF_ELIXIR_VERSION (else
+# $HOME/.tool-versions). With neither, it fails as asdf does.
+ASDF_SHIM = r"""#!/bin/sh
+data="${ASDF_DATA_DIR:-$HOME/.asdf}"
+version="${ASDF_ELIXIR_VERSION:-$(sed -n 's/^elixir //p' "$HOME/.tool-versions" 2>/dev/null)}"
+[ -n "$version" ] || { echo "No version is set for command mix" >&2; exit 126; }
+exec "$data/installs/elixir/$version/bin/mix" "$@"
+"""
+
+
+def clear_version_manager_env(monkeypatch) -> None:
+    """Unset the developer's own version manager variables, so a run's environment is the test's alone."""
+    from whitney.version_managers import ROOT_FOLDERS_IN_HOME, VERSION_PIN_VARIABLES
+
+    for name in [*ROOT_FOLDERS_IN_HOME, *(name for name in os.environ if VERSION_PIN_VARIABLES.fullmatch(name))]:
+        monkeypatch.delenv(name, raising=False)
+
+
+def install_fake_asdf(data_dir: Path, version: str = "1.17.3") -> Path:
+    """Write an asdf data folder at `data_dir` with a `mix` shim and an Elixir install; return the shims folder.
+
+    The installed `mix` prints `mix <version> ran`, so a test can tell the shim found it.
+    """
+    shims = data_dir / "shims"
+    install = data_dir / "installs" / "elixir" / version / "bin"
+    for folder in (shims, install):
+        folder.mkdir(parents=True)
+    (shims / "mix").write_text(ASDF_SHIM)
+    (install / "mix").write_text(f"#!/bin/sh\necho 'mix {version} ran'\n")
+    for script in (shims / "mix", install / "mix"):
+        script.chmod(0o755)
+    return shims
+
+
 @pytest.fixture
 def home_with_blocking_git_hooks(tmp_path, monkeypatch) -> Path:
     """HOME set to a user whose global git config blocks every commit with a hook (see blocking_git_hooks_home)."""

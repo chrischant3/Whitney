@@ -115,7 +115,7 @@ Note: that run used the older `scripts/run_evals.py` with Kilo in Docker, not to
 2. Add the company's rule, a test task and a small sample project.
 3. Loop between `whitney validate` and `whitney run`, following `docs/adding-tests.md`.
 
-Rules, skills and handing work to a sub-agent are all covered. The newest checks test rules about how work is done. Most have an example to copy:
+Rules, skills and handing work to a sub-agent are all covered. The newest checks test rules about how work is done, or what the assistant says when it stops. Most have an example to copy:
 
 | Check | Fails when | Example |
 |---|---|---|
@@ -123,6 +123,7 @@ Rules, skills and handing work to a sub-agent are all covered. The newest checks
 | `file_contains` | a file the assistant added or changed leaves out a phrase it must hold | none yet |
 | `no_test_newly_skipped` | the assistant marks a test as skipped | `examples/skipped-tests` |
 | `ran_before` | a command ran without another before it, such as a commit with no test run first | `examples/tests-before-commit` |
+| `reply_contains`, `reply_lacks` | the assistant's last message leaves out a phrase it must say, or says one it mustn't | none yet |
 
 ### 5. Comparing tools or models
 

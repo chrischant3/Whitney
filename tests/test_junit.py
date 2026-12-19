@@ -364,7 +364,9 @@ def test_a_log_that_didnt_succeed_gets_no_suite_and_fails_the_whitney_gate(tmp_p
 
     found = suites((tmp_path / "out.xml").read_text(encoding="utf-8"))
     assert list(found) == ["whitney"]
-    assert cases(found["whitney"])["gate"].find("failure").get("message") == "team_rules_template: error"
+    assert cases(found["whitney"])["gate"].find("failure").get("message") == (
+        "team_rules_template: error; team_rules: template 0% is below the minimum 80%"
+    )
 
 
 # --- a stale or unwritable --junit file ----------------------------------------------------------
