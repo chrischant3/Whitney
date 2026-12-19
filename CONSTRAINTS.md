@@ -273,7 +273,9 @@ from that run and say so here, since macOS and Linux differ by a few survivors.
 It also reruns every mutant the cache says survived or no test reached, wherever
 it is, since a new or stronger test can kill one without the diff touching its
 function: a pull request that only adds tests (Later plan Task 65) otherwise
-couldn't show what it killed. Its project mutation score is mutmut's cached
+couldn't show what it killed. When the diff changes nothing under `src/` or `tests/`, no
+survivor can have changed, so it leaves them out (#161: rerunning 109 took ten minutes of a
+run that touched no code). Its project mutation score is mutmut's cached
 results, those fresh ones and every other mutant's last one, labelled as cached. It still
 enforces the ratchet, since each of those results was measured; mutants not
 checked since their function changed are left out and counted, and when they
