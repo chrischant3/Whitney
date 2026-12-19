@@ -5,6 +5,8 @@
     python scripts/check.py task    # in CI on every pull request: the same + mutation of touched functions
     python scripts/check.py full    # on GitHub, weekly and on demand: + every mutant, the wheel installed in a venv, dependency vulnerabilities
     python scripts/check.py full --max-children 6   # the same with at most 6 mutmut workers, to spare memory
+    python scripts/check.py mutation-shard --shard 2/4   # in CI: the 2nd of 4 shares of task's mutants, judged by...
+    python scripts/check.py mutation-merge --shards-dir shards   # ...this, which merges the shards' results as task would judge its own
 
 `--skip-mutation` (task or full) runs everything except mutmut and prints a warning
 in place of the mutation scores. It is the local default: mutation testing runs in CI
@@ -101,6 +103,23 @@ def mutmut_patterns(prefixes: Iterable[str]) -> list[str]:
     """
     functions = {prefix.removesuffix("__mutmut_") for prefix in prefixes}
     return sorted({f"{prefix}*" for prefix in prefixes} | {f"*{function}" for function in functions})
+
+
+def shard_units(prefixes: Iterable[str], survivors: Iterable[str]) -> list[str]:
+    """What `task` mutates, as units to deal out to shards (#161): each touched function's prefix,
+    then each cached survivor outside those functions, whose own function's unit already covers it."""
+    prefixes = sorted(prefixes)
+    return prefixes + sorted(s for s in survivors if not any(s.startswith(p) for p in prefixes))
+
+
+def shard_share(units: list[str], shard: int, shards: int) -> list[str]:
+    """Shard `shard` of `shards`' units (shards count from 1): every shards-th, so survivors spread out."""
+    return units[shard - 1::shards]
+
+
+def owns(units: Iterable[str], name: str) -> bool:
+    """Whether mutant `name` is in these units: a touched function's (prefix ending `__mutmut_`) or a survivor's own."""
+    return any(name.startswith(u) if u.endswith("__mutmut_") else name == u for u in units)
 
 
 def installed_requirements(distributions: Iterable) -> list[str]:
@@ -255,36 +274,84 @@ class Checks:
             # against that function's mutants. Deleting the map makes mutmut rebuild all of it.
             (self.mutants / "mutmut-stats.json").unlink(missing_ok=True)
         if selection:
-            cap = ["--max-children", str(self.max_children)] if self.max_children else []
-            started = time.monotonic()
-            run = self.run([PYTHON, "-m", "mutmut", "run", *cap, *selection])
-            self._record_mutmut_run(stage, len(prefixes), len(survivors), time.monotonic() - started)
-            output = run.stdout + run.stderr
-            # mutmut stops with an AssertionError when no mutant matches the selection, as when the
-            # touched functions have no mutants. In task there is nothing to judge then; in full,
-            # no mutants at all means mutmut found nothing to mutate, which is a broken setup.
-            no_mutants_touched = run.returncode != 0 and stage == "task" and NO_MATCHING_MUTANTS in output
-            if run.returncode != 0 and not no_mutants_touched:
-                self.record("mutation testing", ERROR, output.strip()[-300:])
+            if not self._run_mutmut(selection, stage, len(prefixes), len(survivors)):
                 return
         elif stage == "task" and not rerun_survivors:
             self.record("mutation run", PASS, "skipped: no function touched and nothing under tests/ changed; the scores come from the cache")
+        self.judge_mutation(ratchets, prefixes, cached=stage == "task")
+
+    def _run_mutmut(self, selection: list[str], stage: str, touched: int, survivors: int, label: str = "") -> bool:
+        """`mutmut run` on `selection`, recording what it ran and for how long; False if it failed."""
+        cap = ["--max-children", str(self.max_children)] if self.max_children else []
+        started = time.monotonic()
+        run = self.run([PYTHON, "-m", "mutmut", "run", *cap, *selection])
+        self._record_mutmut_run(stage, touched, survivors, time.monotonic() - started, label)
+        output = run.stdout + run.stderr
+        # mutmut stops with an AssertionError when no mutant matches the selection, as when the
+        # touched functions have no mutants. In task there is nothing to judge then; in full,
+        # no mutants at all means mutmut found nothing to mutate, which is a broken setup.
+        no_mutants_touched = run.returncode != 0 and stage == "task" and NO_MATCHING_MUTANTS in output
+        if run.returncode != 0 and not no_mutants_touched:
+            self.record("mutation testing", ERROR, output.strip()[-300:])
+            return False
+        return True
+
+    def judge_mutation(self, ratchets: dict[str, float], prefixes: set[str], cached: bool) -> None:
+        """Judge the project ratchet and the touched functions from mutmut's results in mutants/."""
         results = self.run([PYTHON, "-m", "mutmut", "results", "--all", "true"])
         if results.returncode != 0:
             self.record("mutation results", ERROR, (results.stdout + results.stderr).strip()[-300:])
             return
         statuses = mutant_statuses(results.stdout)
-        self._project_mutation_ratchet(statuses, ratchets, cached=stage == "task")
+        self._project_mutation_ratchet(statuses, ratchets, cached=cached)
         self._touched_mutation_score(statuses, prefixes)
 
-    def _record_mutmut_run(self, stage: str, touched: int, survivors: int, seconds: float) -> None:
+    def mutation_shard(self, prefixes: set[str], shard: int, shards: int, rerun_survivors: bool = True) -> None:
+        """Run mutmut on shard `shard` of `shards`' share of what `task` would mutate, and say which
+        units it ran in mutants/shard.json, for `merge_mutation_shards`. Judges nothing (#161)."""
+        survivors = self._cached_survivors() if rerun_survivors else []
+        units = shard_share(shard_units(prefixes, survivors), shard, shards)
+        self.mutants.mkdir(parents=True, exist_ok=True)
+        (self.mutants / "shard.json").write_text(json.dumps({"shard": shard, "of": shards, "units": units}))
+        touched = [u for u in units if u.endswith("__mutmut_")]
+        mine = [u for u in units if not u.endswith("__mutmut_")]
+        if not units:
+            self.record("mutation run", PASS, f"shard {shard}/{shards}: nothing to run")
+            return
+        self._run_mutmut([*mutmut_patterns(touched), *mine], "task", len(touched), len(mine), f"shard {shard}/{shards}: ")
+
+    def merge_mutation_shards(self, shard_dirs: list[Path]) -> bool:
+        """Write mutants/src's .meta files from the shards' own, each mutant's verdict from the shard
+        that ran it; the rest are the cache's, which every shard started from. False if a shard is missing its record."""
+        if not shard_dirs:
+            self.record("mutation shards", ERROR, "no shard results to merge")
+            return False
+        merged: dict[Path, dict] = {}
+        for folder in sorted(shard_dirs):
+            record = folder / "shard.json"
+            if not record.is_file():
+                self.record("mutation shards", ERROR, f"{folder.name} has no shard.json, so which mutants it ran is unknown")
+                return False
+            units = json.loads(record.read_text())["units"]
+            for meta in sorted((folder / "src").rglob("*.meta")):
+                data = json.loads(meta.read_text(encoding="utf-8"))
+                kept = merged.setdefault(meta.relative_to(folder), data)
+                for key, code in data["exit_code_by_key"].items():
+                    if owns(units, key):
+                        kept["exit_code_by_key"][key] = code
+        for relative, data in merged.items():
+            (self.mutants / relative).parent.mkdir(parents=True, exist_ok=True)
+            (self.mutants / relative).write_text(json.dumps(data), encoding="utf-8")
+        return True
+
+    def _record_mutmut_run(self, stage: str, touched: int, survivors: int, seconds: float, label: str = "") -> None:
         """Say what mutmut was given and how long it took, so a slow run can be read (#161).
 
         `task` selects the touched functions and every cached survivor, so a long run is either
         the survivors or mutmut's fixed work; `full` selects everything.
         """
         what = "every mutant" if stage == "full" else f"{touched} touched functions and {survivors} cached survivors"
-        self.record("mutation run", PASS, f"{what} selected; mutmut ran for {seconds:.1f}s")
+        self.record("mutation run", PASS, f"{label}{what} selected; mutmut ran for {seconds:.1f}s")
 
     def _cached_survivors(self) -> list[str]:
         """The mutants mutmut's cache says survived or no test reached; none if it can't be read."""
@@ -443,9 +510,16 @@ def _at_least_one(text: str) -> int:
     return number
 
 
+def _shard(text: str) -> tuple[int, int]:
+    shard, _, shards = text.partition("/")
+    if not (shard.isdigit() and shards.isdigit() and 1 <= int(shard) <= int(shards)):
+        raise argparse.ArgumentTypeError(f"must be K/N with K from 1 to N, not {text}")
+    return int(shard), int(shards)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=("fast", "task", "full"))
+    p.add_argument("stage", choices=("fast", "task", "full", "mutation-shard", "mutation-merge"))
     p.add_argument("--base", default="origin/main", help="branch the change will merge into")
     p.add_argument("--skip-mutation", action="store_true",
                    help="task or full: run everything except mutation testing, and warn that it was skipped")
@@ -453,7 +527,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-children", type=_at_least_one, default=None,
         help="at most this many mutmut workers (default: one per core); fewer keep a laptop responsive",
     )
-    return p.parse_args(argv)
+    p.add_argument("--shard", type=_shard, metavar="K/N", help="mutation-shard: run the Kth of N shares of task's mutants")
+    p.add_argument("--shards-dir", type=Path, help="mutation-merge: the folder holding each shard's results, mutation-shard-*/")
+    args = p.parse_args(argv)
+    if args.stage == "mutation-shard" and args.shard is None:
+        p.error("mutation-shard needs --shard K/N")
+    if args.stage == "mutation-merge" and args.shards_dir is None:
+        p.error("mutation-merge needs --shards-dir")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -462,6 +543,23 @@ def main(argv: list[str] | None = None) -> int:
     checks = Checks(args.base, date.today(), max_children=args.max_children)
     ratchets = read_ratchets(CONSTRAINTS.read_text(encoding="utf-8"))
 
+    # The sharded stages (#161) are the mutation part of `task`, split across CI jobs; the
+    # floor, secrets, tests and coverage run in a job of their own.
+    if args.stage == "mutation-shard":
+        checks.mutation_shard(checks.touched_prefixes(), *args.shard, rerun_survivors=checks.tests_changed())
+    elif args.stage == "mutation-merge":
+        shards = sorted(p for p in args.shards_dir.iterdir() if p.is_dir() and p.name.startswith("mutation-shard-"))
+        if checks.merge_mutation_shards(shards):
+            checks.judge_mutation(ratchets, checks.touched_prefixes(), cached=True)
+    else:
+        _run_stage(checks, args, ratchets)
+    code = checks.exit_code()
+    print({0: "\nchecks: pass", 1: "\nchecks: blocked", 2: "\nchecks: a tool couldn't run"}[code])
+    return code
+
+
+def _run_stage(checks: "Checks", args: argparse.Namespace, ratchets: dict[str, float]) -> None:
+    """fast, task or full."""
     checks.floor()
     checks.secrets()
     if args.stage in ("task", "full"):
@@ -475,10 +573,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.stage == "full":
         checks.installed_package()
         checks.dependencies()
-
-    code = checks.exit_code()
-    print({0: "\nchecks: pass", 1: "\nchecks: blocked", 2: "\nchecks: a tool couldn't run"}[code])
-    return code
 
 
 if __name__ == "__main__":
