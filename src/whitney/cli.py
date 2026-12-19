@@ -663,7 +663,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
                 limit=args.limit,
                 sample_shuffle=SAMPLE_SHUFFLE_SEED if args.sample_shuffle else None,
                 max_samples=args.max_samples,
-                log_dir=args.log_dir,
+                log_dir=str(args.log_dir),  # Inspect's eval() fails on a Path here (#156)
                 display="plain",
                 # Inspect keeps the API calls of a sample's first 5 model calls only, unless told otherwise.
                 **({"log_model_api": True} if args.capture_prompt and args.execution == "docker" else {}),
