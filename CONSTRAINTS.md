@@ -210,6 +210,8 @@ One more survives here but is not equivalent: `re` flag `1` in place of `0`
 in `_glob_parts` is a bit Python 3.13 and later give no meaning, but on 3.11
 and 3.12 it is `re.TEMPLATE`, matching raises `re.error`, and
 `test_names_match_whatever_their_case_only_where_kilos_glob_does` kills it.
+CI runs 3.13, where no test can, so it is listed with the equivalent ones in
+`scripts/equivalent-mutants.txt`.
 `harbor_tasks._host_variables` opening `DOCKER-COMPOSE.YAML`, which finds the
 same file on a case-insensitive disk such as macOS's, survived here too until
 2026-11-07; `test_the_compose_file_is_read_by_its_exact_name_on_a_case_sensitive_disk`
@@ -279,7 +281,12 @@ couldn't show what it killed. When the diff changes nothing under `tests/`, it l
 out: a survivor in a touched function is rerun as one of its mutants anyway, and one elsewhere
 can only die to a changed test (#161: rerunning 109 took ten minutes). A change that lets an old
 test kill one, such as to a function the survivor calls or a fixture outside `tests/`, shows
-in the weekly `full`. Its project mutation score is mutmut's cached
+in the weekly `full`. It also leaves out each survivor listed in
+`scripts/equivalent-mutants.txt`, every one explained above as equivalent, while its function's
+hash is the one recorded there: no test can kill it, so the rerun only repeats its verdict (#161).
+A listed mutant whose function changed is rerun, and its entry is named as out of date. Write the
+list with `check.py equivalent-mutants` after a full run, once each survivor is explained here.
+Its project mutation score is mutmut's cached
 results, those fresh ones and every other mutant's last one, labelled as cached. It still
 enforces the ratchet, since each of those results was measured; mutants not
 checked since their function changed are left out and counted, and when they
