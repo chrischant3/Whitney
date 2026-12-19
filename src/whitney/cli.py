@@ -98,6 +98,11 @@ MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something e
 # In Docker mode Inspect answers for the model: the key variable of each provider the bridge serves, besides kilo/.
 DOCKER_KEY_VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
+LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
+_TOO_LONG = (
+    f"is above {LONG_TIMEOUT} seconds: each agent run may take that long, and one that hangs holds up the run "
+    "until it does; check the limit is in seconds"
+)
 SAMPLE_SHUFFLE_SEED = 42  # as run_evals.py: the same order across variants and runs
 BROKEN_INSTALL = "Whitney's dependencies don't fit together, so reinstall them from requirements.lock (README, \"Setup\")"  # added to the stop line of a run that hit an ImportError
 
@@ -625,6 +630,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     if validated.problems:
         raise CannotRun("the evals aren't valid; `whitney validate` lists the same problems")
     selected, not_run, left_out = _select(validated.files, evals, args.target, args.only)
+    found(warnings=long_timeout_warnings(args.timeout, selected))
     project_problems = validate_project(selected, project, args.target, evals_path=evals)
     found(project_problems)
     if project_problems:
@@ -680,6 +686,19 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
         result.report_path = report_file(result.report, args.results_dir, args.model, args.target)
     except OSError as e:  # the report is still returned, and `whitney run` prints it before it says why it stopped
         result.exit_code, result.error = 2, f"couldn't write the report to {args.results_dir}: {e}"
+
+
+def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> list[Problem | str]:
+    """A warning for each time limit the run will use that is above LONG_TIMEOUT seconds: [] when none is.
+
+    There is no upper bound (maintainer decision, 2026-12-18), but a limit
+    above an hour is more likely a slip, such as minutes given as seconds,
+    and a run that hangs holds its sample that long. --timeout replaces each
+    file's own `timeout`, so with it given only the option is warned about.
+    """
+    if timeout is not None:
+        return [f"--timeout {timeout} {_TOO_LONG}"] if timeout > LONG_TIMEOUT else []
+    return [Problem(f.path, "timeout", f"{f.timeout} {_TOO_LONG}") for f in eval_files if f.timeout and f.timeout > LONG_TIMEOUT]
 
 
 def _check_target(target: str, execution: str) -> None:
