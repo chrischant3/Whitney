@@ -312,7 +312,8 @@ class Checks:
         survivors = self._cached_survivors() if rerun_survivors else []
         units = shard_share(shard_units(prefixes, survivors), shard, shards)
         self.mutants.mkdir(parents=True, exist_ok=True)
-        (self.mutants / "shard.json").write_text(json.dumps({"shard": shard, "of": shards, "units": units}))
+        # "ran" because a shard dealt nothing leaves mutants/ as the cache had it: old function hashes, no new functions.
+        (self.mutants / "shard.json").write_text(json.dumps({"shard": shard, "of": shards, "units": units, "ran": bool(units)}))
         touched = [u for u in units if u.endswith("__mutmut_")]
         mine = [u for u in units if not u.endswith("__mutmut_")]
         if not units:
@@ -326,13 +327,17 @@ class Checks:
         if not shard_dirs:
             self.record("mutation shards", ERROR, "no shard results to merge")
             return False
-        merged: dict[Path, dict] = {}
-        for folder in sorted(shard_dirs):
+        records = {}
+        for folder in shard_dirs:
             record = folder / "shard.json"
             if not record.is_file():
                 self.record("mutation shards", ERROR, f"{folder.name} has no shard.json, so which mutants it ran is unknown")
                 return False
-            units = json.loads(record.read_text())["units"]
+            records[folder] = json.loads(record.read_text())
+        merged: dict[Path, dict] = {}
+        # Each file's .meta is built on the first shard's copy, so a shard that ran mutmut, which wrote every file afresh, goes first.
+        for folder in sorted(shard_dirs, key=lambda f: (not records[f]["ran"], f.name)):
+            units = records[folder]["units"]
             for meta in sorted((folder / "src").rglob("*.meta")):
                 data = json.loads(meta.read_text(encoding="utf-8"))
                 kept = merged.setdefault(meta.relative_to(folder), data)

@@ -3,6 +3,11 @@
 # functions the diff touches (CONSTRAINTS.md). The whole mutation suite runs
 # weekly in mutation-full.yml, whose results this job starts warm from.
 #
+# `check.py task` is split into jobs that run side by side (#161): `tests` runs it
+# without mutation; four `mutation` shards each run a quarter of its mutants;
+# then the `check.py task` job, the required status check, merges the shards'
+# results and judges them. It fails if either of the others did.
+#
 # This runs the pull request's own code, so it uses `pull_request` (not
 # `pull_request_target`): a read-only token and no secrets, so code from a fork
 # can't reach anything. The floor guard here is the pull request's copy; the
@@ -21,10 +26,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  task:
-    name: check.py task
+  tests:
+    name: "check.py task: tests and coverage"
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,25 +62,9 @@ jobs:
       - name: Install xmllint
         run: command -v xmllint || { sudo apt-get update -q && sudo apt-get install -y -q libxml2-utils; }
 
-      # The weekly full run on main saves mutmut's results; start from the latest.
-      # Without them `task` still judges the touched functions, and its cached
-      # project score only warns.
-      - name: Restore mutmut's results from the last full run
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: mutants
-          key: mutants-full-${{ github.sha }}
-          restore-keys: mutants-full-
-
-      # As CONSTRAINTS.md's "How to run" says for a warm start: mutmut copies
-      # tests/ in again, and decides a file is unchanged by modification time.
-      - name: Prepare the restored results
-        run: |
-          rm -rf mutants/tests
-          find src -name '*.py' -exec touch {} +
-
-      - name: check.py task
-        run: .venv/bin/python scripts/check.py task 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
+      # Mutation runs in the jobs below, so this run's "mutation testing: skipped" warning is expected here.
+      - name: check.py task, without mutation
+        run: .venv/bin/python scripts/check.py task --skip-mutation 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
 
       # Shows `--junit` in a real job: tests/data/junit/example's fake `kilo` calls no model and gives one
       # passing, one failing and one inconclusive scenario, so `whitney run` must exit 1 (the gate failed).
@@ -110,7 +99,109 @@ jobs:
         if: always()
         run: |
           {
-            echo '### check.py task'
+            echo '### check.py task: tests and coverage'
+            echo '```'
+            grep -E '^\[|^checks:' check.log || echo "check.py printed no results; see the step log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  mutation:
+    name: "check.py task: mutation shard ${{ matrix.shard }}/4"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # check.py diffs against the merge base with origin/main to find the touched functions
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Whitney with every extra
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --require-hashes -r requirements.lock
+          .venv/bin/pip install --quiet --no-deps -e .
+
+      # The weekly full run on main saves mutmut's results; start from the latest.
+      # Without them `task` still judges the touched functions, and its cached
+      # project score only warns.
+      - name: Restore mutmut's results from the last full run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants
+          key: mutants-full-${{ github.sha }}
+          restore-keys: mutants-full-
+
+      # As CONSTRAINTS.md's "How to run" says for a warm start: mutmut copies
+      # tests/ in again, and decides a file is unchanged by modification time.
+      - name: Prepare the restored results
+        run: |
+          rm -rf mutants/tests
+          find src -name '*.py' -exec touch {} +
+
+      - name: check.py mutation-shard
+        run: .venv/bin/python scripts/check.py mutation-shard --shard ${{ matrix.shard }}/4 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
+
+      # What the shard ran (shard.json) and mutmut's verdicts (.meta), for the job below to merge.
+      - name: Keep the shard's results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: |
+            mutants/shard.json
+            mutants/src/**/*.meta
+          retention-days: 7
+
+  task:
+    name: check.py task
+    needs: [tests, mutation]
+    # Runs even when a job it needs failed, so this required check fails rather than being skipped,
+    # which GitHub would count as passing.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: The tests and every mutation shard passed
+        run: |
+          echo "tests: ${{ needs.tests.result }}; mutation shards: ${{ needs.mutation.result }}"
+          test "${{ needs.tests.result }}" = success && test "${{ needs.mutation.result }}" = success
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # check.py diffs against the merge base with origin/main to find the touched functions
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Whitney with every extra
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --require-hashes -r requirements.lock
+          .venv/bin/pip install --quiet --no-deps -e .
+
+      - name: Download the shards' results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-shard-*
+          path: shards
+
+      - name: check.py mutation-merge
+        run: .venv/bin/python scripts/check.py mutation-merge --shards-dir shards 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### check.py task: mutation'
             echo '```'
             grep -E '^\[|^checks:' check.log || echo "check.py printed no results; see the step log"
             echo '```'

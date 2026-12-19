@@ -50,7 +50,7 @@ def test_a_shard_runs_mutmut_on_its_share_only_and_records_it():
 
     second_touched = sorted(TOUCHED)[1]
     assert runs == [_check["mutmut_patterns"]([second_touched])]
-    assert json.loads((mutants / "shard.json").read_text()) == {"shard": 2, "of": 2, "units": [second_touched]}
+    assert json.loads((mutants / "shard.json").read_text()) == {"shard": 2, "of": 2, "units": [second_touched], "ran": True}
     assert _result(checks, "mutation run")[2].startswith("shard 2/2: 1 touched functions and 0 cached survivors selected;")
 
 
@@ -60,7 +60,7 @@ def test_a_shard_with_nothing_dealt_to_it_runs_no_mutmut():
     checks, mutants = _shard(run, 3, 3, prefixes=set())
 
     assert runs == []
-    assert json.loads((mutants / "shard.json").read_text())["units"] == []
+    assert json.loads((mutants / "shard.json").read_text()) == {"shard": 3, "of": 3, "units": [], "ran": False}
     assert _result(checks, "mutation run") == ("mutation run", "pass", "shard 3/3: nothing to run")
 
 
@@ -80,13 +80,15 @@ def test_a_shard_whose_mutmut_fails_is_an_error():
     assert _result(checks, "mutation testing") == ("mutation testing", "ERROR", "boom")
 
 
-def _shard_dir(root: Path, shard: int, units: list[str], codes: dict[str, int | None]) -> Path:
+def _shard_dir(root: Path, shard: int, units: list[str], codes: dict[str, int | None], ran: bool = True,
+               hashes: dict[str, str] | None = None) -> Path:
     """A downloaded shard: its shard.json and one .meta whose verdicts are `codes`."""
     folder = root / f"mutation-shard-{shard}"
     meta = folder / "src" / "whitney" / "mod.py.meta"
     meta.parent.mkdir(parents=True)
-    meta.write_text(json.dumps({"exit_code_by_key": codes, "hash_by_function_name": {"x_touched": "1", "xǁThingǁmethod": "2"}}))
-    (folder / "shard.json").write_text(json.dumps({"shard": shard, "of": 2, "units": units}))
+    hashes = {"x_touched": "1", "xǁThingǁmethod": "2"} if hashes is None else hashes
+    meta.write_text(json.dumps({"exit_code_by_key": codes, "hash_by_function_name": hashes}))
+    (folder / "shard.json").write_text(json.dumps({"shard": shard, "of": 2, "units": units, "ran": ran}))
     return folder
 
 
@@ -103,6 +105,21 @@ def test_the_merge_takes_each_verdict_from_the_shard_that_ran_it(tmp_path):
     merged = json.loads((mutants / "src" / "whitney" / "mod.py.meta").read_text())
     assert merged["exit_code_by_key"] == {a: 1, b: 0}
     assert merged["hash_by_function_name"] == {"x_touched": "1", "xǁThingǁmethod": "2"}
+
+
+def test_the_merge_builds_on_a_shard_that_ran_not_on_one_holding_only_the_old_cache(tmp_path):
+    """A shard dealt nothing never ran mutmut, so its .meta files are the cache's: old hashes, no new functions."""
+    new = "whitney.mod.x_new__mutmut_1"
+    idle = _shard_dir(tmp_path, 1, [], {"whitney.mod.x_touched__mutmut_1": 1}, ran=False, hashes={"x_touched": "old"})
+    busy = _shard_dir(tmp_path, 2, ["whitney.mod.x_new__mutmut_"], {"whitney.mod.x_touched__mutmut_1": None, new: 0},
+                      hashes={"x_touched": "1", "x_new": "3"})
+    mutants = tmp_path / "mutants"
+
+    assert _checks(None, mutants=mutants).merge_mutation_shards([idle, busy]) is True
+
+    merged = json.loads((mutants / "src" / "whitney" / "mod.py.meta").read_text())
+    assert merged["hash_by_function_name"] == {"x_touched": "1", "x_new": "3"}
+    assert merged["exit_code_by_key"] == {"whitney.mod.x_touched__mutmut_1": None, new: 0}
 
 
 @pytest.mark.parametrize("problem", ["no shards", "no shard.json"])
