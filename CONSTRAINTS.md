@@ -197,6 +197,10 @@ either way, from the handler itself for `None`, and from the watcher, which says
 nothing to an event with no name, for `{}`. And
 `len(reply) <= MAX_REPLY` in `watch_client.ask`, which reads at most one more chunk
 from a reply already at the cap, and refuses it the same way.
+Later plan Task 51 (2026-11-13) adds four in `checks.reads`. In `_ordered`,
+`<=` for `<` in `before`, `shells` and `partial` and `>=` for `>` in `after`:
+they compare a read's or a shell command's call number with the judged edit's,
+and two acts are never the same call.
 None of these depends on the platform.
 Issue #126 (the claude-code key check, 2026-12-18) adds two in
 `claude_code.key_refused`: the header names `"X-API-KEY"` and `"ANTHROPIC-VERSION"`

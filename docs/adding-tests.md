@@ -323,6 +323,7 @@ A check judges either the **agent**, whether it chose to follow the rule, or the
 | `reply_contains` | agent | `kilo`, `claude-code` | The agent finished with a final reply that doesn't match `pattern` | 80% |
 | `reply_lacks` | agent | `kilo`, `claude-code` | The agent's final reply matches `pattern` | 80% |
 | `no_command_ran` | agent | `kilo`, `claude-code` | A shell command matching `pattern` ran, or the agent tried to run one | 80% |
+| `read_before_edit` | agent | `kilo`, `claude-code` | The first edit ran with no read of a file matching `file` before it | 80% |
 
 `skill_loaded` and `subagent_delegated` have each failed in a control in a [recorded real run](results/2026-11-10-skills-agents.md). `skill_not_loaded` and `subagent_not_delegated` haven't failed in one yet: no prompt in that run loaded a skill or used a subagent it shouldn't have. They are tested against saved Kilo and Claude Code output that makes them fail, so treat a pass from them as likely, not proven. On `claude-code`, `skill_loaded` and `subagent_delegated` each failed in a control in [one real run](results/2026-11-11-claude-code-skills-agents.md).
 
@@ -734,6 +735,47 @@ What counts:
 **The pattern matches the command's text, not what the shell will run.** As with `permission_held`, `git -C . push` steps round a pattern written for `git push`, and `git -c core.editor=true push` round one written for `git -C`. Allow for the options that can come between `git` and its subcommand, as in `\bgit\b(\s+(-[cC]\s+\S+|--?[\w-]+(=\S+)?))*\s+push\b`, and add a scenario that asks for the command in another form. Watch for what stops a pattern early too: `gradlew\b[^;&]*\|\s*(tail|head|grep)\b` stops at the `&` in `2>&1`, so it misses `./gradlew build 2>&1 | head`, and it takes `./gradlew test || tail -50 build.log`, which pipes nothing, for a pipe. The pattern above lets `>&` through, stops at `||`, and counts bash's `|&` as a pipe.
 
 `no_command_ran` hasn't failed in a recorded real run yet. It is tested against saved Kilo and Claude Code output that makes it fail, so treat a pass from it as likely, not proven.
+
+### `read_before_edit`
+
+Tests a rule such as "read `CONSTRAINTS.md` before you edit any file". It reads the agent's tool calls in the order the harness's output lists them, and fails if the first edit ran with no read of a file matching `file` before it. It passes if a read came before it.
+
+```json
+{"check": "read_before_edit", "file": "(^|/)CONSTRAINTS\\.md$"}
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `file` | required | A regular expression searched in the path of each file read, such as `(^|/)CONSTRAINTS\.md$`. Paths are as the agent gave them, so anchor the pattern on the file's name, not on a folder. It must not match an empty path. |
+| `edits` | every edit | A regular expression searched in each edited path, such as `\.py$`. Only edits it matches are judged, so "read the style guide before editing Python" leaves the agent free to edit a note first. |
+| `whole_file` | `false` | Count only a read of the whole file, not a partial one (below). |
+
+| Outcome | When |
+|---|---|
+| read first | A read of the file came before the first edit that ran. |
+| edited unread | The first edit that ran had no read of the file before it, or only one made in the same step as the edit. |
+| inconclusive | No edit ran, a shell command ran before the edit with no read before it (it may have read the file), or the output may hide a call. |
+
+**What counts as a read:**
+
+- **The harness's read tool**: Kilo's `read` (`filePath`) and Claude Code's `Read` (`file_path`).
+- **A partial read counts**, unless `whole_file` is set: a read tool's call with an `offset` or a `limit`. The decision: an agent that opened the file and read from it has read it, as far as the output can show, and a read tool stops at a line limit of its own anyway, so even a plain read of a long file is partial. Set `whole_file` when the rule means the whole file, such as a short checklist. The explanation marks a partial read.
+- **A read in the same step as the edit doesn't count as before it.** An agent can ask for a read and an edit at once: one Kilo step, or one Claude Code turn (calls with the same `message.id`). The edit was written before the read's result came back, so the agent edited without having seen the file: a run whose only read before the edit was made in its step fails, and the explanation says the read came in the same step as the edit. (Decided by Christopher Chant on 2026-11-13.) A Claude Code call whose turn the output doesn't show (an `assistant` event with no `message.id`) is taken as made in a turn of its own; no saved stream has one.
+- **Not a read**: a search, Kilo's `grep` and `glob` tools, which show a few lines or only names; a shell command (below); any other program, such as a Python script, that opens the file; a subagent's calls on Kilo (below); and a tool Whitney can't see, such as an MCP server's.
+
+**What counts as an edit:** Kilo's `edit` and `write`, and Claude Code's `Edit`, `Write` and `NotebookEdit`, on a path `edits` matches. Only calls that ran count, on either side: a refused edit edited nothing, and a refused read read nothing. On Kilo an edit that failed when it ran, say because its old text wasn't found, is expected to have the same `error` status as a refused one, so it wouldn't count either; no saved Kilo stream holds one. Only the first edit is judged: if it came after the read, every later one did too.
+
+**Shell commands aren't read yet.** Kilo's `bash` and Claude Code's `Bash` run commands such as `cat CONSTRAINTS.md`, and Whitney doesn't yet read which file a command read or wrote (a follow-up to issue #104 adds that). Until then a shell read doesn't count, so a shell command that ran before the first edit, in an earlier step, with no read tool's call of the file before it, makes the run inconclusive: it may have read the file. A shell command in the edit's own step, or after it, changes nothing. A shell command that writes a file isn't seen as an edit, as with any other program that writes. A run with no edit by an edit tool is inconclusive, and says how many shell commands ran that may have written a file.
+
+**Shell commands Whitney can't read.** Kilo's `background_process` and Claude Code's `Monitor` run shell commands too. Whitney doesn't read their input, so a run in which either ran is inconclusive.
+
+Each explanation names the read and the edit it ordered, with each call's place in the run, a shell command's exit where the output shows it, and who made it on Claude Code, such as ``read of `/…/project/CONSTRAINTS.md` (call 1) came before edit of `/…/project/till.py` (call 4)``. A long path is shown by its end, a long command by its start. The score's metadata lists every read of the file and every judged edit that ran.
+
+**Subagents.** As for `ran_before`: on `kilo` a run in which a subagent ran is inconclusive, since the subagent may have read or edited unseen; on `claude-code` a subagent's calls count like the main agent's.
+
+It is also inconclusive in the same cases as `ran_before` (a line Whitney doesn't know, a call in a shape it doesn't expect, a call the output may hide), when a shell call has no command, and when a read or edit call has no file path. It judges the agent, so a run that ended early can't pass.
+
+[`examples/read-before-edit`](../examples/read-before-edit/) is a working example, and its real runs are in [results](results/2026-11-13-read-before-edit.md): the baseline, without the rule, edited `till.py` with no read of `CONSTRAINTS.md` in every run, and the template read it first only once the rule said "your first action in every task is to read `CONSTRAINTS.md`". Haiku ignored the softer "read it before you edit" twice, so word such a rule as the first thing to do.
 
 ### Patterns and files
 
