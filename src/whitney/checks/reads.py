@@ -75,6 +75,9 @@ ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 # Words that start a simple command without being its program, and words that end a compound command and run nothing.
 KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"})
 CLOSERS = frozenset({"fi", "done", "}", "esac"})
+# The words that open what a closer ends, so a redirect after the closer covers the commands between them.
+OPENERS = frozenset({"{", "if", "while", "until", "for", "case", "select"})
+PIPES = ("|", "|&")
 # Programs that run the program named after them, and their options that take a value.
 WRAPPERS = {"sudo": {"-u", "-g"}, "env": {"-u"}, "command": set(), "nohup": set(), "exec": set(), "xargs": {"-I", "-n", "-L", "-P", "-d"}}
 # The shell's separators, as shlex runs them together (`);`, say) and as they are taken apart again.
@@ -414,6 +417,8 @@ def _simple_commands(tokens: list[str]) -> list[Simple]:
     """A logical line's tokens cut into simple commands, each with its redirects read and its separator kept."""
     commands = [Simple()]
     depth = 0  # how deep in `$(...)` the tokens are
+    open_groups: list[tuple[int, str]] = []  # where each group, subshell or compound command still open starts, and its opener
+    groups: list[tuple[int, int]] = []  # (first, last) command of each one closed, the last holding its redirects
     at = 0
     while at < len(tokens):
         token = tokens[at]
@@ -425,13 +430,41 @@ def _simple_commands(tokens: list[str]) -> list[Simple]:
                     depth += 1
                 elif operator == ")" and depth:
                     depth -= 1
+                elif operator == "(":
+                    open_groups.append((len(commands), "("))
+                elif operator == ")" and open_groups and open_groups[-1][1] == "(":  # not a case pattern's `)`
+                    groups.append((open_groups.pop()[0], len(commands)))
                 opens = False
                 commands[-1].after = operator
                 commands.append(Simple(hidden=depth > 0))
         else:
+            first = not commands[-1].words
             at = _word(commands[-1], tokens, at)
+            if first and token in OPENERS:
+                open_groups.append((len(commands) - 1, token))
+            elif first and token in CLOSERS and open_groups:
+                groups.append((open_groups.pop()[0], len(commands) - 1))
         at += 1
+    _hide_what_a_redirect_covers(commands, groups)
     return [simple for simple in commands if simple.words]
+
+
+def _hide_what_a_redirect_covers(commands: list[Simple], groups: list[tuple[int, int]]) -> None:
+    """Mark hidden each command whose output a redirect on its group, or on a later command of its pipe, took.
+
+    Groups close inner first, so an outer group's redirect is spread after an inner one's.
+    """
+    def through_pipes() -> None:
+        for place in range(len(commands) - 2, -1, -1):
+            if commands[place].after in PIPES and commands[place + 1].hidden:
+                commands[place].hidden = True
+
+    through_pipes()
+    for first, last in groups:
+        if commands[last].hidden:
+            for simple in commands[first:last]:
+                simple.hidden = True
+    through_pipes()
 
 
 def _word(simple: Simple, tokens: list[str], at: int) -> int:

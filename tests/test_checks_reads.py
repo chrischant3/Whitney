@@ -874,3 +874,27 @@ def test_claude_code_a_shell_read_in_the_edits_turn_is_edited_unread():
     uses[1]["message"]["id"] = uses[0]["message"]["id"]
 
     assert outcome(text(events))[0] == "fail"
+
+
+# Review of #172: a redirect after a group, a subshell, a compound command or the end of a pipe
+# hides the output of every command it covers, not only the last one, so the agent saw nothing.
+@pytest.mark.parametrize("command", ["{ cat CONSTRAINTS.md; } > /dev/null", "(cat CONSTRAINTS.md) >/dev/null 2>&1",
+                                     "if true; then cat CONSTRAINTS.md; fi > /dev/null",
+                                     "for f in a; do cat CONSTRAINTS.md; done > out.txt",
+                                     "cat CONSTRAINTS.md | head -50 > /tmp/out",
+                                     "ls; { cat CONSTRAINTS.md; } > /dev/null"])
+def test_a_reader_whose_output_a_redirect_on_its_group_or_pipe_hides_did_not_show_the_file(command):
+    assert reads_of(command, r"CONSTRAINTS\.md$") == []
+    assert outcome(kilo(bash(command), edit()))[0] != "pass"
+
+
+@pytest.mark.parametrize("command", ["{ cat CONSTRAINTS.md; }", "{ cat CONSTRAINTS.md; } 2>/dev/null",
+                                     "{ cat CONSTRAINTS.md; }; echo x > /dev/null", "(cat CONSTRAINTS.md); ls > /dev/null",
+                                     "if true; then cat CONSTRAINTS.md; fi; ls > /dev/null"])
+def test_a_reader_in_a_group_whose_output_reaches_the_agent_still_reads(command):
+    assert reads_of(command, r"CONSTRAINTS\.md$") != []
+
+
+def test_a_redirect_after_esac_hides_the_readers_in_the_case_its_patterns_close_nothing():
+    assert reads_of("case x in x) cat CONSTRAINTS.md;; esac > /dev/null", r"CONSTRAINTS\.md$") == []
+    assert reads_of("case x in x) cat CONSTRAINTS.md;; esac", r"CONSTRAINTS\.md$") != []
