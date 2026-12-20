@@ -197,10 +197,16 @@ either way, from the handler itself for `None`, and from the watcher, which says
 nothing to an event with no name, for `{}`. And
 `len(reply) <= MAX_REPLY` in `watch_client.ask`, which reads at most one more chunk
 from a reply already at the cap, and refuses it the same way.
-Later plan Task 51 (2026-11-13) adds four in `checks.reads`. In `_ordered`,
-`<=` for `<` in `before`, `shells` and `partial` and `>=` for `>` in `after`:
-they compare a read's or a shell command's call number with the judged edit's,
-and two acts are never the same call.
+Later plan Task 51 (2026-11-13) adds eight in `checks.reads`. In `_ordered`,
+`<=` for `<` in `before` and `partial` and `>=` for `>` in `after`: they compare
+a read's call number with the judged edit's, and a read and an edit are never
+the same call. `Simple.program` returning `"XXXX"` for `""` when every word
+was an assignment, keyword or wrapper: no reader or writer has that name.
+`set(token) < SEPARATOR_CHARACTERS` for `<=` in `_simple_commands`: equal only
+for a token holding all of `;&|()`, which no shell command is. `opens = None`
+for `False` there, and `scripted = None` for `False` in `_sed_files`, read only
+as truth values. `"XXefXX"` for `"ef"` in `_sed_files`: it adds only `X`, and
+sed has no short option ending in `X`.
 None of these depends on the platform.
 Issue #126 (the claude-code key check, 2026-12-18) adds two in
 `claude_code.key_refused`: the header names `"X-API-KEY"` and `"ANTHROPIC-VERSION"`
@@ -283,9 +289,17 @@ can only die to a changed test (#161: rerunning 109 took ten minutes). A change 
 test kill one, such as to a function the survivor calls or a fixture outside `tests/`, shows
 in the weekly `full`. It also leaves out each survivor listed in
 `scripts/equivalent-mutants.txt`, every one explained above as equivalent, while its function's
-hash is the one recorded there: no test can kill it, so the rerun only repeats its verdict (#161).
-A listed mutant whose function changed is rerun, and its entry is named as out of date. Write the
-list with `check.py equivalent-mutants` after a full run, once each survivor is explained here.
+hash in the cache is the one recorded there and its source file is unchanged since the commit the
+cache was built from: no test can kill it, so the rerun only repeats its verdict (#161). The file
+matters because the cache's hashes are from before mutmut regenerates, so they can't show a
+function changed since the last full run, on main or in the pull request. A listed mutant in a
+changed file is rerun, as every one is when git can't say what changed; an entry whose hash no
+longer matches is named as out of date. Write the list with `check.py equivalent-mutants` after a
+full run, once each survivor is explained here. A function a diff only deletes lines from isn't
+"touched" (the touched functions come from the added lines), so its mutants aren't rerun for the
+deletion either; the weekly `full` measures them. When the pull request's mutation shards run
+nothing at all, a project score that holds is a warning, not a pass: `mutants/` is then the last
+full run's, measured nothing here.
 Its project mutation score is mutmut's cached
 results, those fresh ones and every other mutant's last one, labelled as cached. It still
 enforces the ratchet, since each of those results was measured; mutants not
