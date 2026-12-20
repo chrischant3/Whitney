@@ -603,6 +603,8 @@ def _scenario_task(
         ),
         cleanup=_forget_before,
         sandbox=_sandbox_config(execution, target),
+        # One run that errors doesn't stop the variant's others; the task still ends as an error (#125).
+        continue_on_fail=True,
         # In Docker the bridge drops the harness's own thinking setting, and applies the eval's.
         **({"config": GenerateConfig(reasoning_tokens=capture.DOCKER_THINKING_TOKENS)} if thinking and execution == "docker" else {}),
         metadata={

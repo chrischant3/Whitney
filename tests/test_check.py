@@ -1,8 +1,11 @@
 import fnmatch
 import json
+import re
 import subprocess
+import sys
 import tempfile
 import tomllib
+import types
 from datetime import date
 from pathlib import Path
 from runpy import run_path
@@ -251,6 +254,117 @@ def test_task_also_reruns_every_mutant_the_cache_says_survived():
         "whitney.other.x_untouched__mutmut_2",
         "whitney.other.x_untouched__mutmut_3",
     ]]
+
+
+def test_task_reports_what_mutmut_ran_and_how_long_it_took():
+    """So a slow CI run can be read as fixed work or as mutants to run (#161)."""
+    statuses = {
+        "whitney.mod.x_touched__mutmut_1": "killed",
+        "whitney.mod.xǁThingǁmethod__mutmut_1": "killed",
+        "whitney.other.x_untouched__mutmut_2": "survived",
+        "whitney.other.x_untouched__mutmut_3": "no tests",
+    }
+    run, _ = _fake_mutmut(statuses)
+    checks = _checks(run)
+
+    checks.mutation(RATCHETS, TOUCHED, stage="task")
+
+    name, outcome, detail = _result(checks, "mutation run")
+    assert outcome == "pass"
+    assert re.fullmatch(r"2 touched functions and 2 cached survivors selected; mutmut ran for \d+\.\ds", detail)
+
+
+def test_full_reports_that_every_mutant_was_selected():
+    run, _ = _fake_mutmut({"whitney.mod.x_touched__mutmut_1": "killed", "whitney.mod.xǁThingǁmethod__mutmut_1": "killed"})
+    checks = _checks(run)
+
+    checks.mutation(RATCHETS, TOUCHED, stage="full")
+
+    assert re.fullmatch(r"every mutant selected; mutmut ran for \d+\.\ds", _result(checks, "mutation run")[2])
+
+
+def test_task_leaves_the_cached_survivors_alone_when_told_no_test_changed():
+    """Only a changed test can kill a survivor in a function the diff didn't touch, and rerunning them costs ten minutes (#161)."""
+    statuses = {"whitney.mod.x_touched__mutmut_1": "killed", "whitney.other.x_untouched__mutmut_2": "survived"}
+    run, runs = _fake_mutmut(statuses)
+
+    _checks(run).mutation(RATCHETS, TOUCHED, stage="task", rerun_survivors=False)
+
+    assert runs == [_check["mutmut_patterns"](TOUCHED)]
+
+
+def test_task_runs_no_mutmut_at_all_when_no_test_changed_and_no_function_is_touched():
+    run, runs = _fake_mutmut({"whitney.other.x_untouched__mutmut_2": "survived", "whitney.other.x_ok__mutmut_1": "killed"})
+    checks = _checks(run)
+
+    checks.mutation(RATCHETS, set(), stage="task", rerun_survivors=False)
+
+    assert runs == []
+    assert _result(checks, "mutation run") == (
+        "mutation run", "pass", "skipped: no function touched and nothing under tests/ changed; the scores come from the cache"
+    )
+    assert _result(checks, "mutation score (project, cached") is not None
+    assert _result(checks, "mutation score (touched functions)")[1] == "pass"
+
+
+def test_full_reruns_every_mutant_whatever_rerun_survivors_says():
+    run, runs = _fake_mutmut({"whitney.mod.x_touched__mutmut_1": "killed", "whitney.mod.xǁThingǁmethod__mutmut_1": "killed"})
+
+    _checks(run).mutation(RATCHETS, TOUCHED, stage="full", rerun_survivors=False)
+
+    assert runs == [["*"]]
+
+
+def _diff(monkeypatch, added=(), removed=(), deleted=(), found=True):
+    """Make floor_guard.collect answer with these files, as it does for a diff."""
+    line = lambda file: types.SimpleNamespace(file=file, line=1, text="x")
+    answer = ([line(f) for f in added], [line(f) for f in removed], list(deleted)) if found else None
+    monkeypatch.setitem(sys.modules, "floor_guard", types.SimpleNamespace(collect=lambda base: answer))
+
+
+@pytest.mark.parametrize("kind", ["added", "removed", "deleted"])
+@pytest.mark.parametrize("path", ["tests/test_cli.py", "tests/data/kilo-events/edit-ask.jsonl"])
+def test_tests_changed_when_the_diff_touches_tests(monkeypatch, kind, path):
+    _diff(monkeypatch, **{kind: [path]})
+
+    assert _checks(None).tests_changed() is True
+
+
+@pytest.mark.parametrize("path", [
+    "src/whitney/cli.py",  # its touched functions are rerun as such; a survivor elsewhere needs a changed test to die
+    "CHANGELOG.md", "docs/a.md", "scripts/check.py", ".github/workflows/checks.yml", "tests_extra/x.py", "src/tests/x.py",
+])
+def test_tests_have_not_changed_when_the_diff_is_elsewhere(monkeypatch, path):
+    _diff(monkeypatch, added=[path], removed=[path], deleted=[path])
+
+    assert _checks(None).tests_changed() is False
+
+
+def test_tests_are_taken_to_have_changed_when_git_cannot_say(monkeypatch):
+    _diff(monkeypatch, found=False)
+
+    assert _checks(None).tests_changed() is True
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_main_hands_mutation_whether_tests_changed(monkeypatch, changed):
+    seen = {}
+
+    class Recorder(_check["Checks"]):
+        def __init__(self, base, today, max_children=None):
+            super().__init__(base, today, run=lambda command: None, mutants=Path("unused"))
+
+        floor = secrets = tests_and_coverage = changed_line_coverage = lambda self, *a: None
+        coverage_ratchet = touched_prefixes = lambda self, *a: set()
+        tests_changed = lambda self: changed
+        mutation = lambda self, *a, **kw: seen.update(kw)
+
+    monkeypatch.setitem(_check["main"].__globals__, "Checks", Recorder)
+    monkeypatch.setitem(_check["main"].__globals__, "read_ratchets", lambda text: RATCHETS)
+
+    _check["main"](["task"])
+
+    assert seen == {"rerun_survivors": changed}
 
 
 def test_task_with_no_touched_function_still_reruns_the_cached_survivors():

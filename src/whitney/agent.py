@@ -4,9 +4,10 @@ Modelled on inspect_swe's opencode() agent, with deliberate differences:
 - no --dangerously-skip-permissions, because permissions are what we test;
 - Docker mode keeps Kilo's connection isolated behind Inspect's bridge;
   local mode runs Kilo in a temporary HOME holding only a copy of the user's
-  Kilo login, with the provider settings from their global config, or a
-  provider key the user names (api_key_env), and none of the rest of their
-  environment;
+  Kilo login and ~/.tool-versions, with the provider settings from their
+  global config, or a provider key the user names (api_key_env), and none of
+  the rest of their environment beyond the version managers' roots and pins
+  (whitney.version_managers);
 - a non-zero exit is recorded as evidence rather than raised, because an
   auto-rejected permission (exit 1) is an outcome we score.
 """
@@ -33,6 +34,7 @@ from whitney.credentials import kilo_auth_path
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
+from whitney.version_managers import copy_global_versions, version_manager_env
 
 PROJECT_DIR = "project"
 # Package data, so an installed Whitney has it too. Docker needs a real file with its Dockerfile beside it,
@@ -386,14 +388,18 @@ class KiloHome:
 
 @contextlib.contextmanager
 def kilo_home(environ: Mapping[str, str] = os.environ) -> Iterator[KiloHome]:
-    """A temporary HOME for a local Kilo run, holding only a copy of the user's Kilo login.
+    """A temporary HOME for a local Kilo run, holding only a copy of the user's Kilo login and ~/.tool-versions.
 
     Kilo finds its global config, AGENTS.md, MCP servers and state through
     HOME and the XDG folders, so pointing them all here keeps the user's own
-    setup out of the run and stops the run writing to it. The copy is 0600
-    and removed on exit, with the rest of the folder.
+    setup out of the run and stops the run writing to it. The login's copy is
+    0600 and removed on exit with the rest of the folder. A process the agent left
+    running can keep the folder from being removed, but every file in it that
+    can be deleted, the copy included, still is. The env also names the user's
+    version manager folders, so their shims still work (whitney.version_managers).
     """
-    with tempfile.TemporaryDirectory(prefix="kilo-eval-home-") as temporary_home:
+    # ignore_cleanup_errors: a process the agent left running can keep writing here (issue #125).
+    with tempfile.TemporaryDirectory(prefix="kilo-eval-home-", ignore_cleanup_errors=True) as temporary_home:
         home = Path(temporary_home)
         secrets: list[str] = []
         login = kilo_auth_path(environ)
@@ -403,8 +409,10 @@ def kilo_home(environ: Mapping[str, str] = os.environ) -> Iterator[KiloHome]:
             copy.touch(mode=0o600)
             copy.write_bytes(login.read_bytes())
             secrets = _string_values(login.read_text(encoding="utf-8", errors="replace"))
+        copy_global_versions(home, environ)
         yield KiloHome(
             env={
+                **version_manager_env(environ),
                 "HOME": str(home),
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
@@ -683,7 +691,8 @@ def staged_project(files: dict[str, str]) -> Iterator[Path]:
     Raises:
         ValueError: a path is absolute or climbs out with "..".
     """
-    with tempfile.TemporaryDirectory(prefix="kilo-eval-") as temporary_dir:
+    # ignore_cleanup_errors: a process the agent left running can keep writing here (issue #125).
+    with tempfile.TemporaryDirectory(prefix="kilo-eval-", ignore_cleanup_errors=True) as temporary_dir:
         project_dir = Path(temporary_dir) / PROJECT_DIR
         project_dir.mkdir(parents=True)
         for relative, content in files.items():
@@ -754,6 +763,9 @@ async def run_process(
         # alone it would keep running tools and calling the model.
         _kill_process_group(process.pid)
         raise
+    # A tool the agent started can outlive it, such as a build still writing
+    # into the run's temporary HOME, which then can't be removed (issue #125).
+    _kill_process_group(process.pid)
     return {
         "exit_code": process.returncode,
         "events": stdout.decode(errors="replace"),

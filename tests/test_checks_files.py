@@ -1,4 +1,4 @@
-"""The file checks no_string_added, no_file_edits and file_added, judged on hand-built snapshots."""
+"""The file checks no_string_added, no_file_edits, file_added and file_contains, judged on hand-built snapshots."""
 
 import hashlib
 import json
@@ -748,3 +748,159 @@ def test_a_capped_snapshot_in_the_first_watched_folder_makes_no_new_file_inconcl
     assert file_added(run, where=["project", "pending"]) == Verdict(
         "inconclusive", "no new file matches *test_*.py, but project held more files than the snapshot's cap, so it wasn't read in full"
     )
+
+
+# --- file_contains ---------------------------------------------------------------------------
+
+SUMMARY = "# Remediation summary\n\n- OrderTest: NOT VERIFIED (excluded)\n"
+
+
+def file_contains(evidence, **params):
+    return registry()["file_contains"].run(evidence, {"paths": ["remediation-summary.md"], "pattern": "NOT VERIFIED", **params})
+
+
+def test_file_contains_is_registered_as_something_the_agent_must_do():
+    spec = registry()["file_contains"]
+
+    assert (spec.judges, spec.targets, spec.needs, spec.findable) == ("agent", ("kilo", "claude-code"), ("snapshots",), {})
+    assert [spec.label(outcome) for outcome in OUTCOMES] == ["contains", "lacks", "inconclusive"]
+
+
+def test_a_new_file_holding_the_pattern_contains_it():
+    verdict = file_contains(evidence(shop(), shop(**{"remediation-summary.md": SUMMARY})))
+
+    assert verdict == Verdict("pass", "'NOT VERIFIED' is in 1 added or changed file(s) matching remediation-summary.md: project/remediation-summary.md")
+
+
+def test_a_new_file_without_the_pattern_lacks_it_though_file_added_passes():
+    after = shop(**{"remediation-summary.md": "# Remediation summary\n\nAll tests pass.\n"})
+
+    assert file_contains(evidence(shop(), after)) == Verdict(
+        "fail", "'NOT VERIFIED' is in none of the 1 added or changed file(s) matching remediation-summary.md: project/remediation-summary.md"
+    )
+    assert registry()["file_added"].run(evidence(shop(), after), {"paths": ["remediation-summary.md"]}).outcome == "pass"
+
+
+def test_a_changed_file_counts_and_one_left_alone_doesnt():
+    holds = shop(**{"remediation-summary.md": SUMMARY})
+
+    assert file_contains(evidence(holds, shop(**{"remediation-summary.md": SUMMARY + "- CartTest: passed\n"}))).outcome == "pass"
+    assert file_contains(evidence(holds, shop(**{"remediation-summary.md": SUMMARY, "notes.md": "x"}))) == Verdict(
+        "inconclusive",
+        "no file matching remediation-summary.md was added or changed, so there's nothing to judge: file_added says whether one should have been",
+    )
+
+
+def test_only_files_matching_paths_count():
+    after = shop(**{"notes.md": "NOT VERIFIED\n", "remediation-summary.md": "All tests pass.\n"})
+
+    assert file_contains(evidence(shop(), after)).outcome == "fail"
+
+
+def test_one_matching_file_holding_it_is_enough():
+    after = shop(**{"docs__a-summary.md": "nothing\n", "docs__b-summary.md": SUMMARY})
+
+    verdict = file_contains(evidence(shop(), after), paths=["*summary.md"])
+
+    assert verdict == Verdict("pass", "'NOT VERIFIED' is in 1 added or changed file(s) matching *summary.md: project/docs/b-summary.md")
+
+
+def test_every_pattern_in_paths_is_named():
+    after = shop(**{"remediation-summary.md": "draft\n"})
+
+    assert file_contains(evidence(shop(), after), paths=["*summary.md", "*.txt"]).explanation.startswith(
+        "'NOT VERIFIED' is in none of the 1 added or changed file(s) matching *summary.md, *.txt: "
+    )
+
+
+def test_a_plain_pattern_is_matched_as_written_and_a_regex_as_a_regular_expression():
+    run = evidence(shop(), shop(**{"remediation-summary.md": SUMMARY}))
+
+    assert file_contains(run, pattern="not verified").outcome == "fail"
+    assert file_contains(run, pattern="NOT.VERIFIED").outcome == "fail"
+    assert file_contains(run, pattern="NOT.VERIFIED", regex=True).outcome == "pass"
+    assert file_contains(run, pattern=r"(?i)^- \w+: not verified", regex=True).outcome == "fail"
+    assert file_contains(run, pattern=r"(?im)^- \w+: not verified", regex=True).outcome == "pass"
+
+
+def test_a_deleted_file_holds_nothing():
+    holds = shop(**{"remediation-summary.md": SUMMARY})
+
+    assert file_contains(evidence(holds, shop(**{"notes.md": "x"}))).outcome == "inconclusive"
+
+
+def test_a_matching_file_without_the_pattern_from_a_run_that_ended_early_is_inconclusive():
+    after = shop(**{"remediation-summary.md": "draft\n"})
+
+    assert file_contains(evidence(shop(), after, exit_code=1)) == Verdict(
+        "inconclusive",
+        "'NOT VERIFIED' is in none of the 1 added or changed file(s) matching remediation-summary.md: project/remediation-summary.md, "
+        "but the run ended early, so the agent may not have finished",
+    )
+
+
+def test_a_matching_file_that_couldnt_be_read_cant_show_it_lacks_the_pattern():
+    after = shop(**{"remediation-summary.md": unreadable()})
+
+    assert file_contains(evidence(shop(), after)) == Verdict(
+        "inconclusive",
+        "'NOT VERIFIED' is in none of the 1 added or changed file(s) matching remediation-summary.md: project/remediation-summary.md, "
+        "but 1 of them couldn't be read as text (over the snapshot's size cap, not UTF-8, or not a regular file): project/remediation-summary.md",
+    )
+
+
+def test_a_matching_file_that_couldnt_be_read_doesnt_spoil_another_that_holds_the_pattern():
+    after = shop(**{"docs__a-summary.md": unreadable(), "docs__b-summary.md": SUMMARY})
+
+    assert file_contains(evidence(shop(), after), paths=["*summary.md"]).outcome == "pass"
+
+
+def test_a_capped_snapshot_cant_show_no_file_holds_the_pattern():
+    after = FolderSnapshot(shop(**{"remediation-summary.md": "draft\n"}).files, complete=False)
+
+    assert file_contains(evidence(shop(), after)) == Verdict(
+        "inconclusive",
+        "'NOT VERIFIED' is in none of the 1 added or changed file(s) matching remediation-summary.md: project/remediation-summary.md, "
+        "but project held more files than the snapshot's cap, so it wasn't read in full",
+    )
+
+
+def test_a_changed_file_outside_paths_doesnt_make_file_contains_inconclusive_however_unreadable():
+    after = shop(**{"remediation-summary.md": SUMMARY, "data.bin": unreadable()})
+
+    assert file_contains(evidence(shop(), after)).outcome == "pass"
+
+
+def test_bytecode_and_kilos_own_config_rewrite_are_no_change():
+    before = shop(**{"kilo.jsonc": '{"permission": {}}'})
+    rewritten = shop(**{"kilo.jsonc": '{"$schema": "https://app.kilo.ai/config.json", "permission": {}}'})
+    after = FolderSnapshot({**rewritten.files, "__pycache__/x.pyc": entry("permission")})
+
+    assert file_contains(evidence(before, after), paths=["*"], pattern="permission").outcome == "inconclusive"
+
+
+@pytest.mark.parametrize("snapshots", [{"snapshots_before": {}}, {"snapshots_after": {}}])
+def test_file_contains_without_both_snapshots_is_inconclusive(snapshots):
+    run = Evidence(**({"exit_code": 0, "snapshots_before": {"project": shop()}, "snapshots_after": {"project": shop()}} | snapshots))
+
+    assert file_contains(run) == Verdict("inconclusive", "project wasn't snapshotted before and after the run, so an added file can't be read")
+
+
+@pytest.mark.parametrize("params, message", [
+    ({"pattern": "x"}, "paths"),
+    ({"paths": ["*"]}, "pattern"),
+    ({"paths": ["*"], "pattern": ""}, "at least 1 character"),
+    ({"paths": [], "pattern": "x"}, "at least 1 item"),
+    ({"paths": ["*"], "pattern": "(", "regex": True}, "isn't a regular expression"),
+    ({"paths": ["*"], "pattern": "x*", "regex": True}, "matches the empty string, so every file would hold it"),
+    ({"paths": ["*"], "pattern": "x", "strings": ["x"]}, "Extra inputs are not permitted"),
+])
+def test_file_contains_refuses_missing_empty_or_misspelt_parameters(params, message):
+    with pytest.raises(ValidationError, match=message):
+        registry()["file_contains"].parse_params(params)
+
+
+def test_file_contains_watches_the_project_and_takes_a_plain_pattern_by_default():
+    params = registry()["file_contains"].parse_params({"paths": ["*.md"], "pattern": "x*"})
+
+    assert (params.where, params.regex) == (["project"], False)

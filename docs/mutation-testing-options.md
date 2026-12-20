@@ -67,6 +67,10 @@ Regenerating the lock also added the hashed entries for `pyyaml-ft` and `zipfile
 
 Decided 2026-11-09 (Christopher): use GitHub's hosted runners, which are free for this public repository. Every pull request runs `check.py task`, mutating only the touched functions (`.github/workflows/checks.yml`), and `check.py full` runs from scratch weekly and on demand (`.github/workflows/mutation-full.yml`). `check.py` gained `--max-children` for running `full` on a laptop.
 
+Decided 2026-12-18 (Christopher, #151): mutation testing runs only in CI. Local runs use `check.py task --skip-mutation`; the pull request's `Checks` run, a required status check, judges the touched functions and the project score, and a shortfall is fixed before the pull request leaves draft. Why: with several agents working at once, local mutmut runs pushed the Mac's load past 60 and the journey tests timed out. Considered and rejected: running the checks on the self-hosted Hetzner runner box. It has 2 vCPU already shared by three runners, fewer than GitHub's 4 for a public repository, and a self-hosted runner would run code from forks' pull requests.
+
+Decided 2026-12-19 (Christopher, #161): the pull request's mutation run is sharded. `Checks` runs the tests in one job and the mutants of `check.py task` in four, side by side; a final `check.py task` job merges the shards' `.meta` results and judges them. Measured first (#162): a pull request that touched no function spent 620 s of its 14 minutes rerunning the 109 cached survivors. Those survivors, all equivalent mutants, are also to be left out of the rerun by a committed list (the next pull request under #161).
+
 1. Merge the workflows, run "Mutation (full)" once by hand on main, and re-baseline the ratchet from that run in its own commit.
 2. Make `Checks / check.py task` a required status check in the branch ruleset.
 3. Then step 1 (result reuse) as already planned, and decide on a shorter per-test timeout.

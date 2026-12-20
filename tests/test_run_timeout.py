@@ -262,3 +262,62 @@ def test_the_score_records_a_run_stopped_at_its_limit_and_no_other(run, stopped)
     )
 
     assert score.metadata["timed_out"] is stopped
+
+
+# A limit above an hour is allowed, but warned about (maintainer decision, 2026-12-18).
+
+
+def test_a_timeout_option_above_an_hour_is_warned_about_and_the_run_goes_ahead(consumer, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+
+    assert cli.main(_run_args(consumer, "--timeout", "3601")) == 0
+
+    assert "warning: --timeout 3601 is above 3600 seconds:" in capsys.readouterr().err
+    assert "\nTime limit per run: 3601s.\n" in _report(consumer)
+
+
+def test_a_timeout_option_of_exactly_an_hour_is_not_warned_about(consumer, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+
+    assert cli.main(_run_args(consumer, "--timeout", "3600")) == 0
+
+    assert "warning:" not in capsys.readouterr().err
+
+
+def test_an_eval_files_timeout_above_an_hour_is_warned_about_with_its_file(consumer, monkeypatch, capsys):
+    (consumer.evals / "team-rules-md.json").write_text(_eval_file(timeout=7200))
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+
+    assert cli.main(_run_args(consumer)) == 0
+
+    assert f"warning: {consumer.evals / 'team-rules-md.json'}: timeout: 7200 is above 3600 seconds:" in capsys.readouterr().err
+
+
+def test_an_eval_files_timeout_of_exactly_an_hour_is_not_warned_about(consumer, monkeypatch, capsys):
+    (consumer.evals / "team-rules-md.json").write_text(_eval_file(timeout=3600))
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+
+    assert cli.main(_run_args(consumer)) == 0
+
+    assert "warning:" not in capsys.readouterr().err
+
+
+def test_an_eval_files_long_timeout_is_not_warned_about_when_the_option_replaces_it(consumer, monkeypatch, capsys):
+    (consumer.evals / "team-rules-md.json").write_text(_eval_file(timeout=7200))
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+
+    assert cli.main(_run_args(consumer, "--timeout", "20")) == 0
+
+    assert "warning:" not in capsys.readouterr().err
+
+
+def test_run_from_python_returns_the_long_timeout_warning(consumer, monkeypatch):
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+
+    result = cli.run(
+        target="kilo", model="test-provider/test-model", project_path=str(consumer.project),
+        evals_path=str(consumer.evals), epochs=1, timeout=7200,
+    )
+
+    assert result.exit_code == 0
+    assert any(str(w).startswith("--timeout 7200 is above 3600 seconds:") for w in result.warnings)

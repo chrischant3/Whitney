@@ -12,14 +12,17 @@ import asyncio
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import strays
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
+from conftest import clear_version_manager_env, install_fake_asdf
 from whitney import agent as agent_module
 from whitney.agent import RUN_STORE_KEY, kilo, local_config_overlay
 
@@ -37,6 +40,8 @@ ls -l "$HOME/.local/share/kilo/auth.json" 2>/dev/null | cut -c1-10 > "$PWD/auth_
 [ -f sub/dir/x.txt ] && cp sub/dir/x.txt seen.txt
 [ -n "$FAKE_COMMIT" ] && { git init -q && git add -A && git commit -qm "agent commit"; echo "$?" > commit_exit.txt; }
 [ -n "$FAKE_WRITE" ] && printf 'def answer():\n    return 42\n' > "$FAKE_WRITE"
+[ -n "$FAKE_TOOL" ] && "$FAKE_TOOL" > "$PWD/tool.txt" 2>&1
+""" + strays.SHELL + r"""
 echo '{"type":"step_start"}'
 echo 'not json'
 echo '{"type":"text","part":{"text":"first draft"}}'
@@ -77,6 +82,7 @@ def fake_kilo(tmp_path, monkeypatch):
     bin_dir.mkdir()
     (bin_dir / "kilo").write_text(FAKE_KILO)
     (bin_dir / "kilo").chmod(0o755)
+    strays.install(bin_dir)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     controls: dict[str, str] = {}
 
@@ -92,7 +98,11 @@ def fake_kilo(tmp_path, monkeypatch):
     stored: dict = {}
     monkeypatch.setattr(agent_module, "sandbox", lambda: sbox)
     monkeypatch.setattr(agent_module, "store", lambda: SimpleNamespace(set=stored.__setitem__))
-    return SimpleNamespace(sandbox=sbox, stored=stored, control=control)
+    yield SimpleNamespace(sandbox=sbox, stored=stored, control=control, bin=bin_dir)
+    strays.stop(bin_dir)  # a failed test mustn't leave a writer in the temporary folder
+    env = sandbox_project / "env.txt"
+    if env.exists():  # nor the HOME it kept from being removed
+        shutil.rmtree(_env(sandbox_project)["HOME"], ignore_errors=True)
 
 
 @pytest.fixture
@@ -108,6 +118,7 @@ def user_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
         monkeypatch.delenv(name, raising=False)
+    clear_version_manager_env(monkeypatch)
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_caller_token_not_for_kilo")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-caller-secret-not-for-kilo")
     return home
@@ -365,6 +376,32 @@ def test_kilo_runs_in_a_temporary_home_holding_only_a_copy_of_the_login(fake_kil
     assert (env["XDG_CONFIG_HOME"], env["XDG_DATA_HOME"]) == (str(home / ".config"), str(home / ".local" / "share"))
     assert (project / "home.txt").read_text().splitlines() == ["./.local/share/kilo/auth.json"]
     assert (project / "auth_mode.txt").read_text().strip() == "-rw-------"
+
+
+def test_a_process_left_writing_into_kilos_home_doesnt_error_the_sample_or_leave_the_login(fake_kilo, user_home):
+    fake_kilo.control(FAKE_ESCAPE="home")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert fake_kilo.stored[RUN_STORE_KEY]["exit_code"] == 0
+    # The stray keeps HOME from being removed, but the copy of the user's login is gone from it.
+    assert not (Path(_env(fake_kilo.sandbox.project)["HOME"]) / ".local" / "share" / "kilo" / "auth.json").exists()
+
+
+def test_a_process_left_writing_into_the_staged_project_doesnt_error_the_sample(fake_kilo, user_home):
+    fake_kilo.control(FAKE_ESCAPE="project")
+
+    _run(kilo(model=MODEL, timeout=30, local_project_files={"README.md": "# demo\n"}))
+
+    assert fake_kilo.stored[RUN_STORE_KEY]["exit_code"] == 0
+
+
+def test_a_process_the_agent_left_running_is_stopped_when_kilo_exits(fake_kilo, user_home):
+    fake_kilo.control(FAKE_STRAY="home")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert strays.gone(fake_kilo.bin)
 
 
 def test_without_a_kilo_login_kilo_still_runs_in_an_empty_home(fake_kilo, user_home):
@@ -840,3 +877,16 @@ def test_a_claude_code_run_checks_for_agents_above_the_project(tmp_path, monkeyp
 
     with pytest.raises(RuntimeError, match=r"\.claude/agents is above the project"):
         asyncio.run(claude_code._run(["claude"], tmp_path / "project", "key-for-the-test", 5))
+
+
+def test_an_asdf_tool_runs_in_kilos_home_with_the_users_install_and_global_version(fake_kilo, user_home, monkeypatch, tmp_path):
+    shims = install_fake_asdf(user_home / ".asdf")
+    (user_home / ".tool-versions").write_text("elixir 1.17.3\n")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{shims}:/usr/bin:/bin")
+    fake_kilo.control(FAKE_TOOL="mix")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    project = fake_kilo.sandbox.project
+    assert (project / "tool.txt").read_text() == "mix 1.17.3 ran\n"
+    assert (project / "home.txt").read_text().splitlines() == ["./.local/share/kilo/auth.json", "./.tool-versions"]
