@@ -18,7 +18,10 @@ from inspect_ai.log import read_eval_log
 
 def main(env_file: str, runs: list[str]) -> None:
     lines = Path(env_file).read_text().splitlines()
-    token = next(l.split("=", 1)[1].strip().strip("\"'") for l in lines if l.startswith("CLAUDE_CODE_OAUTH_TOKEN="))
+    values = [line.split("=", 1)[1].strip().strip("\"'") for line in lines if line.startswith("CLAUDE_CODE_OAUTH_TOKEN=")]
+    if not values or not values[0]:
+        sys.exit(f"{env_file} sets no CLAUDE_CODE_OAUTH_TOKEN")
+    token = values[0]
     for run in runs:
         name, _, folder = run.partition("=")
         hits = 0
@@ -26,11 +29,12 @@ def main(env_file: str, runs: list[str]) -> None:
         for path in sorted(Path(folder).rglob("*")):
             if not path.is_file():
                 continue
-            text = read_eval_log(str(path)).model_dump_json() if path.suffix == ".eval" else path.read_text(errors="replace")
-            hits += text.count(token)
             if path.suffix != ".eval":
+                hits += path.read_text(errors="replace").count(token)
                 continue
             log = read_eval_log(str(path))
+            text = log.model_dump_json()
+            hits += text.count(token)
             sources = sorted(set(re.findall(r'apiKeySource\\*"\s*:\s*\\*"([^"\\]+)', text)))
             final = re.findall(r'final_text\\*"\s*:\s*\\*"([^"\\]{0,60})', text)
             for sample in log.samples or []:

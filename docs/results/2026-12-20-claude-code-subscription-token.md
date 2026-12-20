@@ -40,7 +40,7 @@ Each run's stream starts with Claude Code's `init` event, which names where its 
 - Whitney's score: "authentication failed: the model provider refused the harness's key (401), so the agent couldn't do its work; check the key".
 - `whitney run` exited 1, both runs inconclusive.
 
-With a bad token Claude Code found no other login to fall back on. So the first run's model calls succeeded on `CLAUDE_CODE_OAUTH_TOKEN`. That holds even though `ANTHROPIC_API_KEY` was set in the `.env` that `whitney run` loaded, because Whitney passes Claude Code the named variable and leaves the key out (`src/whitney/claude_code.py`; `tests/test_claude_code.py::test_a_subscription_token_reaches_claude_code_as_its_own_variable_and_no_api_key`).
+With a bad token the call failed rather than going through on some other login, so Claude Code used the environment variable ahead of any Keychain login. So the first run's model calls succeeded on `CLAUDE_CODE_OAUTH_TOKEN`. That holds even though `ANTHROPIC_API_KEY` was set in the `.env` that `whitney run` loaded, because Whitney passes Claude Code the named variable and leaves the key out (`src/whitney/claude_code.py`; `tests/test_claude_code.py::test_a_subscription_token_reaches_claude_code_as_its_own_variable_and_no_api_key`).
 
 ## The token is in nothing that was stored
 
