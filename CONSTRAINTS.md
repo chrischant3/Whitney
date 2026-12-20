@@ -283,9 +283,17 @@ can only die to a changed test (#161: rerunning 109 took ten minutes). A change 
 test kill one, such as to a function the survivor calls or a fixture outside `tests/`, shows
 in the weekly `full`. It also leaves out each survivor listed in
 `scripts/equivalent-mutants.txt`, every one explained above as equivalent, while its function's
-hash is the one recorded there: no test can kill it, so the rerun only repeats its verdict (#161).
-A listed mutant whose function changed is rerun, and its entry is named as out of date. Write the
-list with `check.py equivalent-mutants` after a full run, once each survivor is explained here.
+hash in the cache is the one recorded there and its source file is unchanged since the commit the
+cache was built from: no test can kill it, so the rerun only repeats its verdict (#161). The file
+matters because the cache's hashes are from before mutmut regenerates, so they can't show a
+function changed since the last full run, on main or in the pull request. A listed mutant in a
+changed file is rerun, as every one is when git can't say what changed; an entry whose hash no
+longer matches is named as out of date. Write the list with `check.py equivalent-mutants` after a
+full run, once each survivor is explained here. A function a diff only deletes lines from isn't
+"touched" (the touched functions come from the added lines), so its mutants aren't rerun for the
+deletion either; the weekly `full` measures them. When the pull request's mutation shards run
+nothing at all, a project score that holds is a warning, not a pass: `mutants/` is then the last
+full run's, measured nothing here.
 Its project mutation score is mutmut's cached
 results, those fresh ones and every other mutant's last one, labelled as cached. It still
 enforces the ratchet, since each of those results was measured; mutants not

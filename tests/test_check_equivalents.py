@@ -32,6 +32,14 @@ STATUSES = {
 }
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _nothing_changed_since_the_cache(monkeypatch):
+    monkeypatch.setitem(_check["Checks"]._cached_survivors.__globals__, "src_files_changed_since", lambda commit, root: set())
+
+
 def _checks(run, equivalents=LISTED, hashes=HASHES):
     return _check["Checks"]("origin/main", _check["WARN_UNTIL"], run=run, mutants=_mutants(hashes), equivalents=equivalents)
 
@@ -127,3 +135,99 @@ def test_main_exits_2_when_mutmut_has_no_results(monkeypatch, capsys):
     assert _check["main"](["equivalent-mutants"]) == 2
 
     assert capsys.readouterr().out == ""
+
+
+# Review of #170: the hashes compared are the restored cache's, from before mutmut regenerates, so a
+# function changed since the last full run still matched. A listed survivor is now left out only
+# when its source file hasn't changed since the commit that cache was built from.
+
+
+def _changed_since_cache(monkeypatch, files):
+    """Make the source files changed since the cache's commit `files` (None: git can't say)."""
+    monkeypatch.setitem(_check["Checks"]._cached_survivors.__globals__, "src_files_changed_since", lambda commit, root: files)
+
+
+def test_a_listed_survivor_in_a_file_changed_since_the_cache_is_rerun(monkeypatch):
+    _changed_since_cache(monkeypatch, {"src/whitney/other.py"})
+    run, runs = _fake_mutmut(STATUSES)
+    checks = _checks(run)
+
+    checks.mutation(RATCHETS, TOUCHED, stage="task")
+
+    assert EQUIVALENT in runs[0]
+    assert _result(checks, "known equivalent mutants")[2] == (
+        "0 left out of the rerun (scripts/equivalent-mutants.txt); 1 rerun because their file changed since the cached full run"
+    )
+
+
+def test_a_listed_survivor_is_rerun_when_git_cannot_say_what_changed(monkeypatch):
+    _changed_since_cache(monkeypatch, None)
+    run, runs = _fake_mutmut(STATUSES)
+
+    _checks(run).mutation(RATCHETS, TOUCHED, stage="task")
+
+    assert EQUIVALENT in runs[0]
+
+
+def test_a_listed_survivor_in_an_unchanged_file_is_still_left_out(monkeypatch):
+    _changed_since_cache(monkeypatch, {"src/whitney/cli.py"})
+    run, runs = _fake_mutmut(STATUSES)
+
+    _checks(run).mutation(RATCHETS, TOUCHED, stage="task")
+
+    assert EQUIVALENT not in runs[0]
+
+
+def test_a_package_modules_file_is_its_init(monkeypatch):
+    _changed_since_cache(monkeypatch, {"src/whitney/other/__init__.py"})
+    run, runs = _fake_mutmut(STATUSES)
+
+    _checks(run).mutation(RATCHETS, TOUCHED, stage="task")
+
+    assert EQUIVALENT in runs[0]
+
+
+def _git_repo(tmp_path):
+    import subprocess
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / "src" / "whitney").mkdir(parents=True)
+    (tmp_path / "src" / "whitney" / "a.py").write_text("x = 1\n")
+    (tmp_path / "src" / "whitney" / "b.py").write_text("y = 1\n")
+    (tmp_path / "README.md").write_text("r\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "one")
+    return git, git("rev-parse", "HEAD")
+
+
+def test_files_changed_since_a_commit_are_the_src_files_committed_or_edited_since(tmp_path):
+    git, first = _git_repo(tmp_path)
+    (tmp_path / "src" / "whitney" / "a.py").write_text("x = 2\n")
+    git("commit", "-qam", "two")
+    (tmp_path / "src" / "whitney" / "b.py").write_text("y = 2\n")  # edited, not committed
+    (tmp_path / "README.md").write_text("changed\n")
+
+    assert _check["src_files_changed_since"](first, tmp_path) == {"src/whitney/a.py", "src/whitney/b.py"}
+
+
+def test_files_changed_since_an_unknown_commit_cannot_be_said(tmp_path):
+    _git_repo(tmp_path)
+
+    assert _check["src_files_changed_since"]("0" * 40, tmp_path) is None
+    assert _check["src_files_changed_since"](None, tmp_path) is None
+
+
+def test_a_malformed_line_in_the_list_is_an_error_that_names_it():
+    run, runs = _fake_mutmut(STATUSES)
+    checks = _check["Checks"]("origin/main", _check["WARN_UNTIL"], run=run, mutants=_mutants(HASHES),
+                              equivalents_text="whitney.a.x_f__mutmut_1 abc\nwhitney.b.x_g__mutmut_2\n")
+
+    checks.mutation(RATCHETS, TOUCHED, stage="task")
+
+    assert _result(checks, "equivalent mutants list") == (
+        "equivalent mutants list", "ERROR",
+        "scripts/equivalent-mutants.txt line 2: expected a mutant name and a hash, got 'whitney.b.x_g__mutmut_2'",
+    )
+    assert EQUIVALENT in runs[0]  # nothing is left out of a list that can't be read

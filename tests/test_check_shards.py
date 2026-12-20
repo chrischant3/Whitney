@@ -50,7 +50,7 @@ def test_a_shard_runs_mutmut_on_its_share_only_and_records_it():
 
     second_touched = sorted(TOUCHED)[1]
     assert runs == [_check["mutmut_patterns"]([second_touched])]
-    assert json.loads((mutants / "shard.json").read_text()) == {"shard": 2, "of": 2, "units": [second_touched], "ran": True}
+    assert json.loads((mutants / "shard.json").read_text()) == {"shard": 2, "of": 2, "units": [second_touched], "ran": True, "cache": None}
     assert _result(checks, "mutation run")[2].startswith("shard 2/2: 1 touched functions and 0 cached survivors selected;")
 
 
@@ -60,7 +60,7 @@ def test_a_shard_with_nothing_dealt_to_it_runs_no_mutmut():
     checks, mutants = _shard(run, 3, 3, prefixes=set())
 
     assert runs == []
-    assert json.loads((mutants / "shard.json").read_text()) == {"shard": 3, "of": 3, "units": [], "ran": False}
+    assert json.loads((mutants / "shard.json").read_text()) == {"shard": 3, "of": 3, "units": [], "ran": False, "cache": None}
     assert _result(checks, "mutation run") == ("mutation run", "pass", "shard 3/3: nothing to run")
 
 
@@ -183,7 +183,7 @@ def test_main_merges_the_shards_then_judges_them(monkeypatch, tmp_path):
 
     assert code == 0
     assert seen["merge_mutation_shards"] == (([tmp_path / "mutation-shard-1", tmp_path / "mutation-shard-2"],), {})
-    assert seen["judge_mutation"] == ((RATCHETS, TOUCHED), {"cached": True})
+    assert seen["judge_mutation"] == ((RATCHETS, TOUCHED), {"cached": True, "measured": False})  # no record says it ran
     assert {"floor", "tests_and_coverage", "mutation"}.isdisjoint(seen)
 
 
@@ -203,3 +203,66 @@ def test_a_shard_must_be_k_of_n_with_k_from_1_to_n(value, capsys):
 def test_each_sharded_stage_needs_its_option(argv):
     with pytest.raises(SystemExit):
         _check["parse_args"](argv)
+
+
+# Review of #169 and #170.
+
+
+def test_a_project_score_judged_when_nothing_ran_is_a_warning_not_a_pass():
+    """With every survivor left out and nothing touched, no shard runs mutmut, so the cache is the last full run's as it was."""
+    run, _ = _fake_mutmut({"whitney.mod.x_touched__mutmut_1": "killed"})
+    checks = _checks(run)
+
+    checks.judge_mutation(RATCHETS, set(), cached=True, measured=False)
+
+    name, outcome, detail = _result(checks, "mutation score (project, cached")
+    assert outcome == "warn"
+    assert detail.endswith("; nothing was mutated in this run, so this is the last full run's figure")
+
+
+def test_a_project_score_that_falls_when_nothing_ran_still_fails():
+    run, _ = _fake_mutmut({"whitney.mod.x_touched__mutmut_1": "survived"})
+    checks = _checks(run)
+
+    checks.judge_mutation(RATCHETS, set(), cached=True, measured=False)
+
+    assert _result(checks, "mutation score (project, cached")[1] == "FAIL"
+
+
+def test_main_judges_the_merge_as_unmeasured_when_no_shard_ran(monkeypatch, tmp_path):
+    for shard in (1, 2):
+        _shard_dir(tmp_path, shard, [], {}, ran=False)
+
+    _, seen = _main_with(monkeypatch, ["mutation-merge", "--shards-dir", str(tmp_path)],
+                         touched_prefixes=set(), merge_mutation_shards=True)
+
+    assert seen["judge_mutation"] == ((RATCHETS, set()), {"cached": True, "measured": False})
+
+
+@pytest.mark.parametrize("shards, problem", [
+    ([(1, 2, "c")], "expected shards 1 to 2, found 1"),
+    ([(1, 2, "c"), (1, 2, "c")], "expected shards 1 to 2, found 1, 1"),
+    ([(1, 2, "c"), (2, 3, "c")], "the shards disagree on how many there are"),
+    ([(1, 2, "c"), (2, 2, "d")], "the shards started from different caches: c, d"),
+])
+def test_a_merge_needs_every_shard_once_each_from_the_same_cache(tmp_path, shards, problem):
+    folders = []
+    for i, (shard, of, cache) in enumerate(shards):
+        folder = tmp_path / f"mutation-shard-{i}"
+        folder.mkdir()
+        (folder / "shard.json").write_text(json.dumps({"shard": shard, "of": of, "units": [], "ran": True, "cache": cache}))
+        folders.append(folder)
+    checks = _checks(None, mutants=tmp_path / "mutants")
+
+    assert checks.merge_mutation_shards(folders) is False
+    assert _result(checks, "mutation shards") == ("mutation shards", "ERROR", problem)
+
+
+def test_a_shard_records_the_commit_its_cache_was_built_from(tmp_path):
+    run, _ = _fake_mutmut({SURVIVOR: "survived"})
+    mutants = _mutants_dir()
+    (mutants / "mutmut-stats.json").write_text(json.dumps({"git_commit": "abc123"}))
+
+    _checks(run, mutants=mutants).mutation_shard(set(), 1, 1)
+
+    assert json.loads((mutants / "shard.json").read_text())["cache"] == "abc123"
