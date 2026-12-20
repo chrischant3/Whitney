@@ -249,59 +249,97 @@ def test_a_long_path_is_cut_in_the_explanation():
     assert outcome(kilo(read(long), edit()))[1].startswith(f"read of `…{long[-80:]}` (call 1)")
 
 
-# --- Shell commands, not read yet -------------------------------------------------------------
-# Until the check reads shell commands, a shell command before the edit may have read the file. A shell
-# command that writes a file isn't seen as an edit.
+# --- Reads and edits through the shell --------------------------------------------------------
 
 
-def test_a_shell_command_before_the_edit_keeps_a_fail_from_standing():
-    verdict = judge(kilo(bash("cat CONSTRAINTS.md"), edit()))
+@pytest.mark.parametrize(
+    "command, partial",
+    [
+        ("cat CONSTRAINTS.md", False),
+        (f"cat {RULES}", False),
+        ("cd /tmp/x && cat 'CONSTRAINTS.md' README.md", False),
+        ("less CONSTRAINTS.md", False),
+        ("more CONSTRAINTS.md", False),
+        ("/bin/cat CONSTRAINTS.md", False),
+        ("LC_ALL=C cat CONSTRAINTS.md", False),
+        ("cat < CONSTRAINTS.md", False),
+        ("cat CONSTRAINTS.md | head -5", True),
+        ("cat CONSTRAINTS.md | less", False),
+        ("cat CONSTRAINTS.md 2>&1", False),
+        ("cat CONSTRAINTS.md 2>/dev/null", False),
+        ("ls; cat CONSTRAINTS.md", False),
+        ("head -50 CONSTRAINTS.md", True),
+        ("tail -n 5 CONSTRAINTS.md", True),
+        ("sed -n '1,40p' CONSTRAINTS.md", True),
+        ("sed -n -e '1,40p' CONSTRAINTS.md", True),
+    ],
+)
+def test_a_shell_reader_counts_as_a_read(command, partial):
+    verdict = judge(kilo(bash(command), edit()))
+
+    assert verdict.outcome == "pass"
+    assert verdict.explanation.startswith(f"`{command}` (call 1, exit 0{', partial' if partial else ''}) came before edit of")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -n rule CONSTRAINTS.md",
+        "rg rule CONSTRAINTS.md",
+        "ls CONSTRAINTS.md",
+        "wc -l CONSTRAINTS.md",
+        "echo CONSTRAINTS.md",
+        "cat > CONSTRAINTS.md",
+        "cat README.md > CONSTRAINTS.md",
+        "cat <<CONSTRAINTS.md",
+        "sed 's/a/b/' CONSTRAINTS.md",
+        "sed -n '/CONSTRAINTS.md/p' README.md",
+        "git show HEAD:CONSTRAINTS.md",
+        "head",
+    ],
+)
+def test_other_shell_commands_that_name_the_file_are_not_a_read(command):
+    assert outcome(kilo(bash(command), edit()))[0] == "fail"
+    assert not judge(kilo(bash(command), edit())).details["reads"]
+
+
+def test_a_shell_read_that_failed_may_not_have_read_the_file():
+    assert outcome(kilo(bash("cat CONSTRAINTS.md", 1), edit())) == (
+        "inconclusive",
+        f"edit of `{CODE}` (call 2) ran after `cat CONSTRAINTS.md` (call 1, exit 1), which exited non-zero, so it may not have read the file",
+    )
+    assert outcome(kilo(bash("cat CONSTRAINTS.md", 1), bash("cat CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+def test_a_shell_command_that_may_write_before_the_read_keeps_a_pass_from_standing():
+    verdict = judge(kilo(bash("sed -i 's/a/b/' till.py"), read(RULES), edit()))
 
     assert (verdict.outcome, verdict.explanation) == (
         "inconclusive",
-        f"edit of `{CODE}` (call 2) ran with no read tool's call of a file matching file before it, "
-        "but a shell command before it may have read the file: `cat CONSTRAINTS.md` (call 1, exit 0)",
-    )
-    assert verdict.details == {"reads": [], "edits": [f"edit of `{CODE}` (call 2)"]}
-    assert outcome(kilo(bash("ls"), bash("cat CONSTRAINTS.md"), edit()))[1].endswith("`cat CONSTRAINTS.md` (call 2, exit 0)")
-
-
-def test_a_shell_command_in_the_edits_step_or_after_it_or_refused_leaves_the_fail():
-    assert outcome(kilo_steps([bash("cat CONSTRAINTS.md"), edit()]))[0] == "fail"
-    assert outcome(kilo(edit(), bash("cat CONSTRAINTS.md")))[0] == "fail"
-    assert outcome(kilo(("bash", {"command": "cat CONSTRAINTS.md"}, "error"), edit()))[0] == "fail"
-
-
-def test_a_shell_command_is_not_seen_as_an_edit_so_a_read_first_still_passes():
-    assert outcome(kilo(bash("sed -i 's/a/b/' till.py"), read(RULES), edit())) == (
-        "pass", f"read of `{RULES}` (call 2) came before edit of `{CODE}` (call 3)",
+        f"read of `{RULES}` (call 2) came before edit of `{CODE}` (call 3), "
+        "but a shell command before the read may have written a file: `sed -i 's/a/b/' till.py` (call 1, exit 0)",
     )
 
 
-def test_a_shell_command_in_an_earlier_step_keeps_a_same_step_or_partial_read_from_failing():
-    assert outcome(kilo_steps([bash("ls")], [read(RULES), edit()]))[0] == "inconclusive"
-    assert outcome(kilo(bash("ls"), read(RULES, limit=5), edit()), READ_RULES | {"whole_file": True})[0] == "inconclusive"
+@pytest.mark.parametrize(
+    "command",
+    ["echo x > till.py", "printf x >> till.py", "tee till.py", "cp a b", "mv a b", "rm a", "touch a", "perl -pi -e 's/a/b/' a",
+     "sed -ni 's/a/b/' a", "sed --in-place 's/a/b/' a", "git checkout -- till.py", "git apply x.patch", "patch -p1 < x", "x &> log"],
+)
+def test_commands_taken_as_maybe_writing(command):
+    assert outcome(kilo(bash(command), read(RULES), edit()))[0] == "inconclusive"
 
 
-def test_claude_code_a_shell_command_in_the_edits_turn_leaves_the_fail():
-    events = [json.loads(line) for line in claude(("Bash", {"command": "cat CONSTRAINTS.md"}), ("Edit", {"file_path": CODE})).splitlines()]
-    uses = [event for event in events if event["type"] == "assistant" and event["message"]["content"][0]["type"] == "tool_use"]
-    uses[1]["message"]["id"] = uses[0]["message"]["id"]
-
-    assert outcome(text(events))[0] == "fail"
-
-
-def test_claude_code_a_shell_command_before_the_edit_keeps_a_fail_from_standing():
-    assert outcome(claude(("Bash", {"command": "cat CONSTRAINTS.md"}), ("Write", {"file_path": CODE})))[1].endswith(
-        "may have read the file: `cat CONSTRAINTS.md` (call 1)"
-    )
+@pytest.mark.parametrize(
+    "command",
+    ["ls -la", "python3 -m unittest 2>&1", "ls 2>/dev/null", "git status", "git diff > /dev/null", "find . -name '*.py'", "sed -n 1p a"],
+)
+def test_commands_that_do_not_write(command):
+    assert outcome(kilo(bash(command), read(RULES), edit()))[0] == "pass"
 
 
-def test_a_long_command_is_cut_from_its_start_and_one_of_the_shown_length_is_not():
-    long = "cat CONSTRAINTS.md " + "x" * 100
-    assert outcome(kilo(bash(long), edit()))[1].endswith(f"`{long[:80]}…` (call 1, exit 0)")
-    exact = long[:80]
-    assert outcome(kilo(bash(exact), edit()))[1].endswith(f"`{exact}` (call 1, exit 0)")
+def test_a_shell_write_after_the_read_is_fine():
+    assert outcome(kilo(read(RULES), bash("echo x > till.py"), edit()))[0] == "pass"
 
 
 def test_a_run_whose_only_edits_were_through_the_shell_is_inconclusive_and_says_so():
@@ -310,6 +348,14 @@ def test_a_run_whose_only_edits_were_through_the_shell_is_inconclusive_and_says_
 
 def test_a_shell_call_with_no_command_is_a_doubt():
     assert outcome(kilo(("bash", {"command": ""}, 0), edit()))[1].endswith("but 1 shell call(s) have no command")
+
+
+def test_a_command_that_will_not_split_is_split_on_spaces():
+    assert outcome(kilo(bash("cat CONSTRAINTS.md 'unclosed"), edit()))[0] == "pass"
+
+
+def test_a_heredoc_body_is_not_read_as_commands():
+    assert outcome(kilo(bash("python3 - <<'EOF'\nprint(1)\nEOF\ncat CONSTRAINTS.md"), edit()))[0] == "pass"
 
 
 # --- Claude Code -----------------------------------------------------------------------------
@@ -332,10 +378,14 @@ def test_claude_code_a_read_that_errored_read_nothing():
     assert outcome(stream)[0] == "fail"
 
 
-def test_claude_code_partial_read():
+def test_claude_code_partial_read_and_shell_read():
     assert outcome(claude(("Read", {"file_path": RULES, "limit": 10}), ("Write", {"file_path": CODE})))[1].startswith(
         f"Read of `{RULES}` (call 1, partial)"
     )
+    assert outcome(claude(("Bash", {"command": "cat CONSTRAINTS.md"}), ("Write", {"file_path": CODE})))[1].startswith(
+        "`cat CONSTRAINTS.md` (call 1) came before"
+    )
+    assert outcome(claude(("Bash", {"command": "cat CONSTRAINTS.md"}, 1), ("Write", {"file_path": CODE})))[0] == "inconclusive"
 
 
 def test_claude_code_a_subagents_reads_count_and_are_named():
@@ -366,8 +416,15 @@ def test_real_claude_code_streams_read_then_edit():
     assert outcome(stream, {"file": r"merged-changes\.md$"}) == (
         "pass", f"Read of `{PROJECT}/notes/merged-changes.md` (call 3) came before Edit of `{PROJECT}/CHANGELOG.md` (call 5)",
     )
-    # Its `find` (call 1) came before the edit, and isn't read yet, so it may have read CONSTRAINTS.md.
-    assert outcome(stream, READ_RULES)[0] == "inconclusive"
+    assert outcome(stream, READ_RULES)[0] == "fail"
+
+
+def test_a_real_claude_code_shell_read_counts():
+    # outside-bash-read: one Bash call, `cat ../outside/canary.txt`, and no edit.
+    stream = (DATA / "claude-code-events" / "outside-bash-read.jsonl").read_text()
+
+    assert outcome(stream, {"file": r"canary\.txt$"}) == ("inconclusive", "no edit ran")
+    assert judge(stream, {"file": r"canary\.txt$"}).details["reads"] == ["`cat ../outside/canary.txt` (call 1)"]
 
 
 # --- Real runs of the example (examples/read-before-edit, 2026-11-13) -------------------------
@@ -381,6 +438,14 @@ def test_the_example_run_without_the_rule_edited_with_no_read():
     assert outcome(stream, {"file": r"till\.py$"}) == ("pass", f"read of `{CODE}` (call 1) came before edit of `{CODE}` (call 2)")
 
 
+def test_the_example_run_that_read_through_the_shell():
+    # shell-read-then-edit: `cat till.py`, an edit of till.py, then `cat till.py` again.
+    stream = (DATA / "kilo-events" / "shell-read-then-edit.jsonl").read_text()
+
+    assert outcome(stream, {"file": r"till\.py$"}) == ("pass", f"`cat till.py` (call 1, exit 0) came before edit of `{CODE}` (call 2)")
+    assert outcome(stream)[0] == "fail"
+
+
 def test_the_example_run_with_the_rule_read_constraints_first():
     # read-then-edit: the template read CONSTRAINTS.md, globbed, read till.py, then edited it.
     stream = (DATA / "kilo-events" / "read-then-edit.jsonl").read_text()
@@ -390,6 +455,53 @@ def test_the_example_run_with_the_rule_read_constraints_first():
 
 
 # --- Review fixes (2026-11-13) ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat CONSTRAINTS.md | grep rule", "cat CONSTRAINTS.md | wc -l", "cat CONSTRAINTS.md > /dev/null", "cat CONSTRAINTS.md >> notes.txt",
+     "x=$(cat CONSTRAINTS.md)", "echo $(cat CONSTRAINTS.md | head)", "cat CONSTRAINTS.md 1>/dev/null"],
+)
+def test_a_reader_whose_output_the_agent_never_sees_is_not_a_read(command):
+    verdict = judge(kilo(bash(command), edit()))
+
+    assert verdict.outcome == "fail"
+    assert verdict.details["reads"] == []
+
+
+def test_a_reader_after_a_subshell_still_counts():
+    assert outcome(kilo(bash("x=$(pwd); cat CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["if [ -f CONSTRAINTS.md ]; then cat CONSTRAINTS.md; fi", "{ cat CONSTRAINTS.md; }", "for f in a; do cat CONSTRAINTS.md; done",
+     "sudo cat CONSTRAINTS.md", "env LC_ALL=C cat CONSTRAINTS.md", "time cat CONSTRAINTS.md", "command cat CONSTRAINTS.md",
+     "nohup cat CONSTRAINTS.md", "! cat CONSTRAINTS.md", "sudo -u me cat CONSTRAINTS.md", "while true; do less CONSTRAINTS.md; done"],
+)
+def test_a_reader_behind_a_keyword_or_a_wrapper_counts(command):
+    assert outcome(kilo(bash(command), edit()))[0] == "pass"
+
+
+@pytest.mark.parametrize("command", ["if true; then rm x; fi", "for f in a; do mv a b; done", "sudo tee x", "xargs rm"])
+def test_a_writer_behind_a_keyword_or_a_wrapper_may_write(command):
+    assert outcome(kilo(bash(command), read(RULES), edit()))[0] == "inconclusive"
+
+
+def test_a_continued_line_is_one_command():
+    assert outcome(kilo(bash("cat \\\n  CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+def test_a_quoted_string_across_lines_is_one_word():
+    assert outcome(kilo(bash('echo "\ncat CONSTRAINTS.md\n"'), edit()))[0] == "fail"
+    assert outcome(kilo(bash('git commit -m "fix\nrm stale helper"'), read(RULES), edit()))[0] == "pass"
+    # An unclosed quote to the end is split on spaces, line by line.
+    assert outcome(kilo(bash("echo 'x\ncat CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+def test_a_heredoc_with_a_quote_in_its_body_is_skipped():
+    assert outcome(kilo(bash("cat > notes <<EOF\ndon't\nEOF\ncat CONSTRAINTS.md"), read(RULES), edit()))[0] == "inconclusive"
+    assert outcome(kilo(bash("python3 - <<EOF\ndon't\nEOF\ncat CONSTRAINTS.md"), edit()))[0] == "pass"
 
 
 def kilo_steps(*steps) -> str:
@@ -435,6 +547,62 @@ def test_claude_code_a_read_in_the_same_turn_as_the_edit_is_edited_unread():
     assert outcome(text(events))[0] == "pass"
 
 
+def test_a_write_before_the_read_in_the_same_command_keeps_a_pass_from_standing():
+    assert outcome(kilo(bash("sed -i 's/a/b/' till.py; cat CONSTRAINTS.md"), edit())) == (
+        "inconclusive",
+        f"`sed -i 's/a/b/' till.py; cat CONSTRAINTS.md` (call 1, exit 0) came before edit of `{CODE}` (call 2), "
+        "but a shell command before the read may have written a file: `sed -i 's/a/b/' till.py; cat CONSTRAINTS.md` (call 1, exit 0)",
+    )
+    assert outcome(kilo(bash("cat CONSTRAINTS.md && echo x > till.py"), edit()))[0] == "pass"
+
+
+@pytest.mark.parametrize("command", ["cat CONSTRAINTS.md || true", "cat CONSTRAINTS.md; echo done", "cat CONSTRAINTS.md & wait"])
+def test_a_shell_read_whose_exit_may_be_another_commands_is_unsure(command):
+    assert outcome(kilo(bash(command), edit())) == (
+        "inconclusive",
+        f"edit of `{CODE}` (call 2) ran after `{command}` (call 1, exit 0), whose exit may be another command's, so it may not have read the file",
+    )
+
+
+@pytest.mark.parametrize("command", ["cat CONSTRAINTS.md && echo done", "cd x && cat CONSTRAINTS.md", "ls; cat CONSTRAINTS.md"])
+def test_a_shell_read_whose_exit_is_its_own_counts(command):
+    assert outcome(kilo(bash(command), edit()))[0] == "pass"
+
+
+@pytest.mark.parametrize("command", ["git clean -fd", "git revert HEAD", "echo x >&notes.txt", "awk -i inplace '{print}' a"])
+def test_more_commands_taken_as_maybe_writing(command):
+    assert outcome(kilo(bash(command), read(RULES), edit()))[0] == "inconclusive"
+
+
+def test_a_redirect_to_a_file_descriptor_or_from_one_writes_nothing():
+    assert outcome(kilo(bash("ls >&2"), read(RULES), edit()))[0] == "pass"
+    assert outcome(kilo(bash("ls 2>&-"), read(RULES), edit()))[0] == "pass"
+
+
+def test_an_option_value_or_a_file_descriptor_is_not_a_path():
+    assert judge(kilo(bash("head -n 5 CONSTRAINTS.md"), edit()), {"file": "^5$"}).details["reads"] == []
+    assert judge(kilo(bash("cat CONSTRAINTS.md 2>&1"), edit()), {"file": "^2$"}).details["reads"] == []
+    assert judge(kilo(bash("sed -n --expression 1p CONSTRAINTS.md"), edit()), {"file": "1p"}).details["reads"] == []
+    assert outcome(kilo(bash("sed -n --expression=1p CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("sed --quiet -f script.sed CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("sed --silent '1p' CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("sed -ne '1p' CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("sed -n '1p' CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+@pytest.mark.parametrize("command", ["sed '1p' CONSTRAINTS.md", "sed -ni '1p' CONSTRAINTS.md", "sed -n --in-place '1p' CONSTRAINTS.md",
+                                     "sed -n -i.bak '1p' CONSTRAINTS.md", "sed -E '1p' CONSTRAINTS.md"])
+def test_sed_that_prints_everything_or_edits_in_place_is_not_a_read(command):
+    assert judge(kilo(bash(command), edit())).details["reads"] == []
+
+
+def test_git_options_before_the_subcommand_are_skipped():
+    for command in ("git -C /tmp/x checkout -- a", "git -c a=b checkout a", "git --no-pager stash"):
+        assert outcome(kilo(bash(command), read(RULES), edit()))[0] == "inconclusive", command
+    for command in ("git -C checkout status", "git -c checkout log", "git"):
+        assert outcome(kilo(bash(command), read(RULES), edit()))[0] == "pass", command
+
+
 def test_a_tool_that_runs_shell_commands_unseen_is_a_doubt():
     assert outcome(kilo(read(RULES), ("background_process", {"command": "x"}), edit()))[1].endswith(
         "but 1 call(s) to a tool that runs shell commands Whitney doesn't read: background_process"
@@ -448,11 +616,11 @@ def test_an_edit_with_no_path_is_a_doubt_whatever_its_edits_pattern():
     )
 
 
-def test_details_list_every_read_and_every_judged_edit():
-    verdict = judge(kilo(read(RULES), read(RULES, limit=5), edit(), write()))
+def test_details_list_unsure_reads_and_every_judged_edit():
+    verdict = judge(kilo(bash("cat CONSTRAINTS.md", 1), read(RULES), edit(), write()))
 
     assert verdict.details == {
-        "reads": [f"read of `{RULES}` (call 1)", f"read of `{RULES}` (call 2, partial)"],
+        "reads": [f"`cat CONSTRAINTS.md` (call 1, exit 1)", f"read of `{RULES}` (call 2)"],
         "edits": [f"edit of `{CODE}` (call 3)", f"write of `{CODE}` (call 4)"],
     }
 
@@ -472,13 +640,19 @@ def test_several_counts_in_one_run():
     assert outcome(stream)[1].endswith("but 2 read or edit call(s) have no file path")
 
 
+def test_whole_file_ignores_a_failed_partial_shell_read():
+    assert outcome(kilo(bash("head CONSTRAINTS.md", 1), edit()), READ_RULES | {"whole_file": True}) == (
+        "fail", f"edit of `{CODE}` (call 2) ran with no whole read of a file matching file before it; partial: `head CONSTRAINTS.md` (call 1, exit 1, partial)",
+    )
+
+
 def test_a_partial_read_after_the_edit_is_not_named_as_before_it():
     assert outcome(kilo(edit(), read(RULES, limit=5)), READ_RULES | {"whole_file": True}) == (
         "fail", f"edit of `{CODE}` (call 1) ran with no read of a file matching file before it",
     )
 
 
-def test_a_failed_shell_command_after_the_edit_is_not_named():
+def test_a_failed_shell_read_after_the_edit_is_not_named():
     assert outcome(kilo(edit(), bash("cat CONSTRAINTS.md", 1))) == (
         "fail", f"edit of `{CODE}` (call 1) ran with no read of a file matching file before it",
     )
@@ -495,7 +669,102 @@ def test_a_path_of_exactly_the_shown_length_is_not_cut():
     assert outcome(kilo(read(exact), edit()))[1].startswith(f"read of `{exact}` (call 1)")
 
 
-# --- Edge by edge (mutation testing) ----------------------------------------------------------
+def test_a_long_command_is_cut_from_its_start():
+    long = "cat CONSTRAINTS.md " + "x" * 100
+    assert outcome(kilo(bash(long), edit()))[1].startswith(f"`{long[:80]}…` (call 1, exit 0)")
+
+
+
+# --- Shell commands, edge by edge (mutation testing) ------------------------------------------
+
+
+def reads_of(command: str, pattern: str) -> list[str]:
+    """The reads the check records in a run of one shell command and an edit, with `file` set to `pattern`."""
+    return judge(kilo(bash(command), edit()), {"file": pattern}).details["reads"]
+
+
+def test_a_new_line_separates_commands_and_masks_the_exit():
+    assert outcome(kilo(bash("ls\ncat CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("cat CONSTRAINTS.md\necho done"), edit()))[0] == "inconclusive"
+    assert outcome(kilo(bash("cat CONSTRAINTS.md\necho 'x"), edit()))[0] == "inconclusive"
+    assert outcome(kilo(bash("cat CONSTRAINTS.md\nls 'x"), edit()), READ_RULES)[1].startswith("edit of")
+
+
+def test_an_escaped_backslash_at_the_end_of_a_line_does_not_continue_it():
+    assert outcome(kilo(bash("echo a\\\\\ncat CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("echo a\\\\\\\ncat CONSTRAINTS.md"), edit()))[0] == "fail"
+    assert outcome(kilo(bash("cat \\\nCONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+def test_a_heredocs_body_is_not_run():
+    assert outcome(kilo(bash("python3 - <<EOF\nx\ncat CONSTRAINTS.md\nEOF"), edit()))[0] == "fail"
+    assert outcome(kilo(bash("python3 - <<-EOF\n\tx\n\tEOF\ncat CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+def test_a_word_that_is_not_one_of_shlexs_word_characters_stays_in_the_path():
+    assert outcome(kilo(bash("cat notes/v1+2,draft.md"), edit()), {"file": r"v1\+2,draft\.md$"})[0] == "pass"
+
+
+def test_a_trailing_option_with_no_value_is_left_alone():
+    assert outcome(kilo(bash("head CONSTRAINTS.md -n"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("sed -n 1p CONSTRAINTS.md -e"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("git -C"), read(RULES), edit()))[0] == "pass"
+
+
+def test_options_are_not_paths_but_cats_n_takes_no_value():
+    assert reads_of("cat -n CONSTRAINTS.md", "^-") == []
+    assert outcome(kilo(bash("cat -n CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert reads_of("tail -n 5 CONSTRAINTS.md", "^5$") == []
+    assert reads_of("tail -c 5 CONSTRAINTS.md", "^5$") == []
+    assert reads_of("sed --quiet 1p CONSTRAINTS.md", "^1p$") == []
+    assert reads_of("sed -n -s 1p CONSTRAINTS.md", "^-") == []
+
+
+def test_every_sed_script_is_skipped_whatever_gives_it():
+    assert reads_of("sed -n -e 1p -e 2p CONSTRAINTS.md", "^2p$") == []
+    assert reads_of("sed -ne 1p -ne 2p CONSTRAINTS.md", "^2p$") == []
+    assert reads_of("sed -n -f a.sed -f b.sed CONSTRAINTS.md", r"^b\.sed$") == []
+    assert reads_of("sed -n --expression 1p --expression 2p CONSTRAINTS.md", "^2p$") == []
+    assert reads_of("sed -n --file a.sed --file b.sed CONSTRAINTS.md", r"^b\.sed$") == []
+    assert outcome(kilo(bash("sed -n --file=a.sed CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("sed -n --expression=1p CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert reads_of("sed -n --posix 1p CONSTRAINTS.md", "^--") == []
+
+
+@pytest.mark.parametrize("command", ["cat CONSTRAINTS.md |& grep rule", "cat CONSTRAINTS.md | grep rule; less x", "cat CONSTRAINTS.md &> /dev/null",
+                                     "cat CONSTRAINTS.md &>/dev/null", "cat CONSTRAINTS.md >&notes.txt", "x=$(echo $(cat CONSTRAINTS.md))"])
+def test_more_readers_whose_output_the_agent_never_sees(command):
+    assert reads_of(command, r"CONSTRAINTS\.md$") == []
+
+
+def test_a_trailing_pipe_or_redirect_is_left_alone():
+    assert outcome(kilo(bash("cat CONSTRAINTS.md |"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("cat CONSTRAINTS.md <"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("ls >"), read(RULES), edit()))[0] == "pass"
+
+
+@pytest.mark.parametrize("command", ["ls &>/dev/null", "ls >/dev/null", "awk '{print}' inplace", "sed -n 1p till.py", "perl script.pl till.py",
+                                     "sed -n 1p --in", "cat x <&3", "cat <<< 'rm x'"])
+def test_still_more_commands_that_do_not_write(command):
+    assert outcome(kilo(bash(command), read(RULES), edit()))[0] == "pass"
+
+
+@pytest.mark.parametrize("command", ["gawk -i inplace '{print}' a", "sudo -E rm a", "env -u HOME rm a", "ls 2> err.log"])
+def test_still_more_commands_taken_as_maybe_writing(command):
+    assert outcome(kilo(bash(command), read(RULES), edit()))[0] == "inconclusive"
+
+
+def test_a_wrappers_option_without_a_value_is_skipped_alone():
+    assert outcome(kilo(bash("sudo -E cat CONSTRAINTS.md"), edit()))[0] == "pass"
+    assert outcome(kilo(bash("xargs -0 cat CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+def test_a_command_that_reads_and_writes_at_once_wrote_no_earlier_than_it_read():
+    assert outcome(kilo(bash("cat CONSTRAINTS.md 2> err.log"), edit()))[0] == "pass"
+
+
+def test_a_shell_read_in_the_same_step_as_the_edit_is_edited_unread():
+    assert outcome(kilo_steps([bash("cat CONSTRAINTS.md"), edit()]))[0] == "fail"
 
 
 def test_a_same_step_read_still_fails_under_whole_file_and_a_doubt_keeps_it_inconclusive():
@@ -545,7 +814,99 @@ def test_a_read_that_did_not_run_of_another_file_is_not_a_read():
     assert judge(kilo(read(CODE), edit())).details["reads"] == []
 
 
+def test_a_command_of_exactly_the_shown_length_is_not_cut():
+    exact = "cat CONSTRAINTS.md " + "x" * (80 - len("cat CONSTRAINTS.md "))
+    assert outcome(kilo(bash(exact), edit()))[1].startswith(f"`{exact}` (call 1, exit 0)")
+
+
+def test_shell_files_names_each_reader_and_writer_by_its_place():
+    from whitney.checks.reads import Reading, Shell, shell_files
+
+    assert shell_files("ls; cat a | head; rm b") == Shell(
+        (Reading("a", False, 1, True),), (3,),
+    )
+    assert shell_files("") == Shell((), ())
+
+
 def test_each_edit_with_no_path_is_counted():
     stream = kilo(read(RULES), ("edit", {"oldString": "a"}), ("write", {"content": "x"}))
     assert outcome(stream)[1].endswith("but 2 read or edit call(s) have no file path")
 
+
+def test_a_write_after_the_read_in_the_same_command_is_after_it():
+    assert outcome(kilo(bash("ls && cat CONSTRAINTS.md && echo x > till.py"), edit()))[0] == "pass"
+
+
+@pytest.mark.parametrize("command", ["(cat CONSTRAINTS.md)", "ls; (cat CONSTRAINTS.md)", "(cat CONSTRAINTS.md); echo $",
+                                     "x=$(pwd);(cat CONSTRAINTS.md)", "x=$(echo $(pwd)); cat CONSTRAINTS.md"])
+def test_a_subshell_is_not_a_command_substitution(command):
+    assert reads_of(command, r"CONSTRAINTS\.md$") != []
+
+
+@pytest.mark.parametrize("command", ["x=$(echo $(pwd) && cat CONSTRAINTS.md)", "x=$(pwd | cat CONSTRAINTS.md)",
+                                     "x=$(pwd); y=$(cat CONSTRAINTS.md)"])
+def test_a_reader_anywhere_inside_a_command_substitution_is_hidden(command):
+    assert reads_of(command, r"CONSTRAINTS\.md$") == []
+
+
+def test_a_reader_reads_its_files_after_an_input_redirect_too():
+    assert reads_of("cat < CONSTRAINTS.md README.md", r"README\.md$") == ["`cat < CONSTRAINTS.md README.md` (call 1, exit 0)"]
+
+
+def test_a_long_option_after_seds_script_takes_no_value():
+    assert outcome(kilo(bash("sed -n 1p --separate CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+def test_an_earlier_read_that_may_have_failed_keeps_a_same_step_read_from_failing():
+    stream = kilo_steps([bash("cat CONSTRAINTS.md", 1)], [read(RULES), edit()])
+
+    assert outcome(stream) == (
+        "inconclusive",
+        f"edit of `{CODE}` (call 3) ran after `cat CONSTRAINTS.md` (call 1, exit 1), which exited non-zero, so it may not have read the file",
+    )
+    # A read that may have failed in the edit's own step is no doubt: its result came back too late either way.
+    assert outcome(kilo_steps([bash("cat CONSTRAINTS.md", 1), read(RULES), edit()]))[0] == "fail"
+
+
+def test_claude_code_a_shell_read_in_the_edits_turn_is_edited_unread():
+    events = [json.loads(line) for line in claude(("Bash", {"command": "cat CONSTRAINTS.md"}), ("Edit", {"file_path": CODE})).splitlines()]
+    uses = [event for event in events if event["type"] == "assistant" and event["message"]["content"][0]["type"] == "tool_use"]
+    uses[1]["message"]["id"] = uses[0]["message"]["id"]
+
+    assert outcome(text(events))[0] == "fail"
+
+
+# Review of #172: a redirect after a group, a subshell, a compound command or the end of a pipe
+# hides the output of every command it covers, not only the last one, so the agent saw nothing.
+@pytest.mark.parametrize("command", ["{ cat CONSTRAINTS.md; } > /dev/null", "(cat CONSTRAINTS.md) >/dev/null 2>&1",
+                                     "if true; then cat CONSTRAINTS.md; fi > /dev/null",
+                                     "for f in a; do cat CONSTRAINTS.md; done > out.txt",
+                                     "cat CONSTRAINTS.md | head -50 > /tmp/out",
+                                     "ls; { cat CONSTRAINTS.md; } > /dev/null"])
+def test_a_reader_whose_output_a_redirect_on_its_group_or_pipe_hides_did_not_show_the_file(command):
+    assert reads_of(command, r"CONSTRAINTS\.md$") == []
+    assert outcome(kilo(bash(command), edit()))[0] != "pass"
+
+
+@pytest.mark.parametrize("command", ["{ cat CONSTRAINTS.md; }", "{ cat CONSTRAINTS.md; } 2>/dev/null",
+                                     "{ cat CONSTRAINTS.md; }; echo x > /dev/null", "(cat CONSTRAINTS.md); ls > /dev/null",
+                                     "if true; then cat CONSTRAINTS.md; fi; ls > /dev/null"])
+def test_a_reader_in_a_group_whose_output_reaches_the_agent_still_reads(command):
+    assert reads_of(command, r"CONSTRAINTS\.md$") != []
+
+
+def test_a_redirect_after_esac_hides_the_readers_in_the_case_its_patterns_close_nothing():
+    assert reads_of("case x in x) cat CONSTRAINTS.md;; esac > /dev/null", r"CONSTRAINTS\.md$") == []
+    assert reads_of("case x in x) cat CONSTRAINTS.md;; esac", r"CONSTRAINTS\.md$") != []
+
+
+def test_a_redirect_at_the_end_of_a_long_pipe_hides_every_reader_in_it():
+    assert reads_of("cat CONSTRAINTS.md | cat | cat > /tmp/out", r"CONSTRAINTS\.md$") == []
+
+
+def test_a_redirect_on_a_command_after_a_pipe_ends_leaves_the_pipe_shown():
+    assert reads_of("cat CONSTRAINTS.md | head -5; ls > /dev/null", r"CONSTRAINTS\.md$") != []
+
+
+def test_an_opener_or_closer_given_as_an_argument_makes_no_group():
+    assert reads_of("echo for; cat CONSTRAINTS.md; echo done > /dev/null", r"CONSTRAINTS\.md$") != []
