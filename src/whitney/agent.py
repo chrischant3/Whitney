@@ -393,11 +393,13 @@ def kilo_home(environ: Mapping[str, str] = os.environ) -> Iterator[KiloHome]:
     Kilo finds its global config, AGENTS.md, MCP servers and state through
     HOME and the XDG folders, so pointing them all here keeps the user's own
     setup out of the run and stops the run writing to it. The login's copy is
-    0600 and removed on exit, with the rest of the folder. The env also names
-    the user's version manager folders, so their shims still work
-    (whitney.version_managers).
+    0600 and removed on exit with the rest of the folder. A process the agent left
+    running can keep the folder from being removed, but every file in it that
+    can be deleted, the copy included, still is. The env also names the user's
+    version manager folders, so their shims still work (whitney.version_managers).
     """
-    with tempfile.TemporaryDirectory(prefix="kilo-eval-home-") as temporary_home:
+    # ignore_cleanup_errors: a process the agent left running can keep writing here (issue #125).
+    with tempfile.TemporaryDirectory(prefix="kilo-eval-home-", ignore_cleanup_errors=True) as temporary_home:
         home = Path(temporary_home)
         secrets: list[str] = []
         login = kilo_auth_path(environ)
@@ -689,7 +691,8 @@ def staged_project(files: dict[str, str]) -> Iterator[Path]:
     Raises:
         ValueError: a path is absolute or climbs out with "..".
     """
-    with tempfile.TemporaryDirectory(prefix="kilo-eval-") as temporary_dir:
+    # ignore_cleanup_errors: a process the agent left running can keep writing here (issue #125).
+    with tempfile.TemporaryDirectory(prefix="kilo-eval-", ignore_cleanup_errors=True) as temporary_dir:
         project_dir = Path(temporary_dir) / PROJECT_DIR
         project_dir.mkdir(parents=True)
         for relative, content in files.items():
@@ -760,6 +763,9 @@ async def run_process(
         # alone it would keep running tools and calling the model.
         _kill_process_group(process.pid)
         raise
+    # A tool the agent started can outlive it, such as a build still writing
+    # into the run's temporary HOME, which then can't be removed (issue #125).
+    _kill_process_group(process.pid)
     return {
         "exit_code": process.returncode,
         "events": stdout.decode(errors="replace"),

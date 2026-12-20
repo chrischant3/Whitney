@@ -10,11 +10,13 @@ controls from control.sh beside it.
 import asyncio
 import json
 import shlex
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import strays
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
@@ -46,6 +48,7 @@ ls -A "$HOME" > "$PWD/home.txt"
 [ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
 [ -n "$FAKE_WRITE" ] && printf 'def answer():\n    return 42\n' > "$FAKE_WRITE"
 [ -n "$FAKE_TOOL" ] && "$FAKE_TOOL" > "$PWD/tool.txt" 2>&1
+""" + strays.SHELL + r"""
 echo '{"type":"system","subtype":"init","apiKeySource":"ANTHROPIC_API_KEY"}'
 echo '{"type":"system","subtype":"status"}'
 echo 'not json'
@@ -81,6 +84,7 @@ def fake_claude(tmp_path, monkeypatch):
     bin_dir.mkdir()
     (bin_dir / "claude").write_text(FAKE_CLAUDE)
     (bin_dir / "claude").chmod(0o755)
+    strays.install(bin_dir)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("USER_SECRET", "must-not-leak")
@@ -102,8 +106,11 @@ def fake_claude(tmp_path, monkeypatch):
     stored: dict = {}
     monkeypatch.setattr(claude_module, "sandbox", lambda: sbox)
     monkeypatch.setattr(claude_module, "store", lambda: SimpleNamespace(set=stored.__setitem__))
-    return SimpleNamespace(sandbox=sbox, project=project, stored=stored, control=control, user_home=user_home, bin_dir=bin_dir)
-
+    yield SimpleNamespace(sandbox=sbox, project=project, stored=stored, control=control, user_home=user_home, bin_dir=bin_dir)
+    strays.stop(bin_dir)  # a failed test mustn't leave a writer in the temporary folder
+    env = project / "env.txt"
+    if env.exists():  # nor the HOME it kept from being removed
+        shutil.rmtree(_env(project)["HOME"], ignore_errors=True)
 
 def _run(agent, prompt="commit my work"):
     return asyncio.run(agent(AgentState(messages=[ChatMessageUser(content="earlier"), ChatMessageUser(content=prompt)])))
@@ -310,6 +317,33 @@ def test_timeouts_are_recorded_and_not_complete(fake_claude):
     run = fake_claude.stored[RUN_STORE_KEY]
     assert run["exit_code"] == 124 and run["stderr"] == "claude -p timed out after 1s"
     assert not run_completed(run)
+
+
+@pytest.mark.parametrize("stray", ["FAKE_STRAY", "FAKE_ESCAPE"], ids=["in-the-group", "own-session"])
+def test_a_process_left_writing_into_home_after_claude_exits_doesnt_error_the_sample(fake_claude, stray):
+    fake_claude.control(**{stray: "home"})
+
+    _run(claude_code(model=MODEL))
+
+    run = fake_claude.stored[RUN_STORE_KEY]
+    assert run["exit_code"] == 0 and run_completed(run)
+
+
+def test_a_process_left_writing_into_the_staged_project_doesnt_error_the_sample(fake_claude):
+    fake_claude.control(FAKE_ESCAPE="project")
+
+    _run(claude_code(model=MODEL, local_project_files={"README.md": "# demo\n"}))
+
+    run = fake_claude.stored[RUN_STORE_KEY]
+    assert run["exit_code"] == 0 and run_completed(run)
+
+
+def test_a_process_the_agent_left_running_is_stopped_when_claude_exits(fake_claude):
+    fake_claude.control(FAKE_STRAY="home")
+
+    _run(claude_code(model=MODEL))
+
+    assert strays.gone(fake_claude.bin_dir)
 
 
 def test_staged_project_outputs_are_copied_into_the_sandbox(fake_claude):
