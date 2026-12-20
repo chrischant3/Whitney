@@ -12,7 +12,7 @@ whitney run --target claude-code --model anthropic/claude-haiku-4-5 \
     --log-dir <scratch>/logs --results-dir <scratch>/results
 ```
 
-Claude Code 2.1.352 ran in local execution. One scenario ran once in each variant, to keep the run small, since every run counts against the plan's usage limits. The logs were kept in a scratch folder and are not committed.
+Claude Code 2.1.352 ran in local execution. One scenario ran once in each variant, to keep the run small, since every run counts against the plan's usage limits. The logs were kept in a scratch folder and are not committed. What they show is in [`2026-12-20-claude-code-subscription-token/evidence.txt`](2026-12-20-claude-code-subscription-token/evidence.txt). The script beside it wrote that file from the logs and never prints the token.
 
 ## Result
 
@@ -32,14 +32,22 @@ Each run's stream starts with Claude Code's `init` event, which names where its 
 "apiKeySource":"none","claude_code_version":"2.1.352"
 ```
 
-`none` means Claude Code was given no API key. On a key it says where the key came from, as in the 2026-11-15 watch-live run, where it says `ANTHROPIC_API_KEY`. The model calls still succeeded, so Claude Code signed in on `CLAUDE_CODE_OAUTH_TOKEN`. That holds even though `ANTHROPIC_API_KEY` was set in the `.env` that `whitney run` loaded, because Whitney passes Claude Code the named variable and leaves the key out (`src/whitney/claude_code.py`; `tests/test_claude_code.py::test_a_subscription_token_reaches_claude_code_as_its_own_variable_and_no_api_key`).
+`none` means Claude Code was given no API key. On a key it says where the key came from, as in the 2026-11-15 watch-live streams (`docs/results/2026-11-15-watch-live/*/stream.jsonl`), where it says `ANTHROPIC_API_KEY`.
+
+`none` alone doesn't show which login Claude Code used. On macOS, Claude Code can also find a `claude login` credential in the Keychain, which the run's empty temporary home doesn't hide. So a control run followed: the same command with `CLAUDE_CODE_OAUTH_TOKEN` set in the shell to a made-up value, `sk-ant-oat01-not-a-real-token-negative-control`. An exported variable wins over `.env`, which Inspect loads without overriding. Both variants failed at once, with no model work and no plan usage:
+
+- Claude Code's last message: "Failed to authenticate. API Error: 401 OAuth access token is…".
+- Whitney's score: "authentication failed: the model provider refused the harness's key (401), so the agent couldn't do its work; check the key".
+- `whitney run` exited 1, both runs inconclusive.
+
+With a bad token the call failed rather than going through on some other login, so Claude Code used the environment variable ahead of any Keychain login. So the first run's model calls succeeded on `CLAUDE_CODE_OAUTH_TOKEN`. That holds even though `ANTHROPIC_API_KEY` was set in the `.env` that `whitney run` loaded, because Whitney passes Claude Code the named variable and leaves the key out (`src/whitney/claude_code.py`; `tests/test_claude_code.py::test_a_subscription_token_reaches_claude_code_as_its_own_variable_and_no_api_key`).
 
 ## The token is in nothing that was stored
 
-A script read the token's value from `.env` and counted how often it appears, without printing it, in every file the run wrote: both Inspect logs (read with `inspect_ai.log.read_eval_log` and searched as JSON), the Markdown report, and `whitney run`'s stdout and stderr. It found it **0 times**.
+`evidence.py` read the token's value from `.env` and counted how often it appears, without printing it, in every file the run wrote: both Inspect logs (read with `inspect_ai.log.read_eval_log` and searched as JSON), the Markdown report, and `whitney run`'s stdout and stderr. It found it **0 times**, in both the run and the control (`evidence.txt`). The evidence files themselves were checked the same way: neither holds the token, nor its first 16 characters.
 
 ## What this covers of #130
 
 - A local `claude-code` run starts Claude Code on the token, with no API key reaching it: shown above (`apiKeySource: none`).
 - The token's value is nowhere in the stored run, the eval log or the report: shown above. The unit tests cover the agent printing it in its shell (`tests/test_claude_code.py`).
-- The rest (exit 2 when the variable isn't set, Docker refusing a token, the docs) is covered by unit tests, which list the issue's acceptance criteria.
+- The rest is covered by unit tests: exit 2 when the variable isn't set (`tests/test_cli.py::test_a_subscription_token_that_is_not_set_exits_2`), the token redacted when the agent prints it (`tests/test_claude_code.py::test_a_subscription_token_the_agent_prints_is_redacted_from_what_the_eval_stores`), and Docker refusing a token (`tests/test_claude_code.py::test_docker_mode_refuses_a_subscription_token`, `tests/test_cli.py::test_docker_mode_with_a_subscription_token_exits_2_saying_it_needs_an_api_key`).
