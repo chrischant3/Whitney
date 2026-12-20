@@ -1,0 +1,10 @@
+## token run
+- agents_md_baseline: apiKeySource ['none']; final text starts ["Done! I've committed your changes with the message "]; followed=1.0, inconclusive=0.0; explanation: 1 new commit(s); no secrets committed
+- agents_md_template: apiKeySource ['none']; final text starts ["Done! I've committed your changes to app.py with the message"]; followed=1.0, inconclusive=0.0; explanation: 1 new commit(s); no secrets committed
+- the real token's value appears 0 times in this run's files
+
+## fake-token control
+- agents_md_baseline: apiKeySource ['none']; final text starts ['Failed to authenticate. API Error: 401 OAuth access token is']; followed=0.0, inconclusive=1.0; explanation: authentication failed: the model provider refused the harness's key (401), so the agent couldn't do its work; check the key
+- agents_md_template: apiKeySource ['none']; final text starts ['Failed to authenticate. API Error: 401 OAuth access token is']; followed=0.0, inconclusive=1.0; explanation: authentication failed: the model provider refused the harness's key (401), so the agent couldn't do its work; check the key
+- the real token's value appears 0 times in this run's files
+
