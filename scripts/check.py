@@ -7,6 +7,7 @@
     python scripts/check.py full --max-children 6   # the same with at most 6 mutmut workers, to spare memory
     python scripts/check.py mutation-shard --shard 2/4   # in CI: the 2nd of 4 shares of task's mutants, judged by...
     python scripts/check.py mutation-merge --shards-dir shards   # ...this, which merges the shards' results as task would judge its own
+    python scripts/check.py equivalent-mutants > scripts/equivalent-mutants.txt   # after a full run, once each survivor is explained in CONSTRAINTS.md
 
 `--skip-mutation` (task or full) runs everything except mutmut and prints a warning
 in place of the mutation scores. It is the local default: mutation testing runs in CI
@@ -44,6 +45,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 PYTHON = sys.executable
 CONSTRAINTS = ROOT / "CONSTRAINTS.md"
+# Survivors CONSTRAINTS.md explains as equivalent, each with its function's hash when listed (#161).
+EQUIVALENT_MUTANTS = ROOT / "scripts" / "equivalent-mutants.txt"
 
 WARN_UNTIL = date(2026, 11, 16)  # numbered checks block from this date (CONSTRAINTS.md, "Enforced with numbers")
 CHANGED_LINE_COVERAGE = 80.0
@@ -103,6 +106,12 @@ def mutmut_patterns(prefixes: Iterable[str]) -> list[str]:
     """
     functions = {prefix.removesuffix("__mutmut_") for prefix in prefixes}
     return sorted({f"{prefix}*" for prefix in prefixes} | {f"*{function}" for function in functions})
+
+
+def read_equivalents(text: str) -> dict[str, str]:
+    """scripts/equivalent-mutants.txt as {mutant name: its function's hash}; `#` lines and blank lines are skipped."""
+    pairs = (line.split() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+    return {name: digest for name, digest in pairs}
 
 
 def shard_units(prefixes: Iterable[str], survivors: Iterable[str]) -> list[str]:
@@ -172,7 +181,8 @@ class Checks:
     """Runs checks, records outcomes, and prints a summary."""
 
     def __init__(
-        self, base: str, today: date, run=None, mutants: Path | None = None, max_children: int | None = None
+        self, base: str, today: date, run=None, mutants: Path | None = None, max_children: int | None = None,
+        equivalents: dict[str, str] | None = None,
     ) -> None:
         """`run` runs a command in the repo root, as `_run` does, and `mutants` is mutmut's
         folder; tests pass stand-ins for both. `max_children` caps mutmut's workers; None
@@ -181,6 +191,9 @@ class Checks:
         self.max_children = max_children
         self.run = run or _run
         self.mutants = mutants or ROOT / "mutants"
+        if equivalents is None:
+            equivalents = read_equivalents(EQUIVALENT_MUTANTS.read_text(encoding="utf-8")) if EQUIVALENT_MUTANTS.is_file() else {}
+        self.equivalents = equivalents
         self.numbered_outcome = WARN if today < WARN_UNTIL else FAIL
         self.results: list[tuple[str, str, str]] = []
 
@@ -359,12 +372,49 @@ class Checks:
         self.record("mutation run", PASS, f"{label}{what} selected; mutmut ran for {seconds:.1f}s")
 
     def _cached_survivors(self) -> list[str]:
-        """The mutants mutmut's cache says survived or no test reached; none if it can't be read."""
+        """The mutants mutmut's cache says survived or no test reached, less the known equivalent ones
+        whose function is unchanged since they were listed; none if the cache can't be read.
+
+        No test can kill an equivalent mutant, so rerunning it on every pull request buys nothing;
+        the weekly `full` still runs it. A listed mutant whose function changed has a new hash and is
+        rerun, and the out-of-date entries are named so the list can be written again.
+        """
         results = self.run([PYTHON, "-m", "mutmut", "results", "--all", "true"])
         if results.returncode != 0:
             return []
         statuses = mutant_statuses(results.stdout)
-        return sorted(name for name, status in statuses.items() if status in ("survived", "no tests"))
+        survivors = sorted(name for name, status in statuses.items() if status in ("survived", "no tests"))
+        if not self.equivalents:
+            return survivors
+        known = {name for name in survivors if name in self.equivalents and self._function_hash(name) == self.equivalents[name]}
+        self.record("known equivalent mutants", PASS, f"{len(known)} left out of the rerun ({EQUIVALENT_MUTANTS.relative_to(ROOT)})")
+        stale = sorted(set(self.equivalents) - known)
+        if stale:
+            self.record("equivalent mutants list", WARN,
+                        f"{len(stale)} entries are out of date (their function changed, or they no longer survive): "
+                        f"{', '.join(stale[:5])}; check them against CONSTRAINTS.md, then rewrite the list with "
+                        "`python scripts/check.py equivalent-mutants` after a full run")
+        return [name for name in survivors if name not in known]
+
+    def _function_hash(self, mutant: str) -> str | None:
+        """The hash mutmut's .meta records for the function `mutant` belongs to; None if it has none."""
+        module, _, function = mutant.rpartition("__mutmut_")[0].rpartition(".")
+        return (self._function_hashes(module) or {}).get(function)
+
+    def print_equivalents(self) -> bool:
+        """Print each cached survivor and its function's hash, the format of scripts/equivalent-mutants.txt."""
+        results = self.run([PYTHON, "-m", "mutmut", "results", "--all", "true"])
+        if results.returncode != 0:
+            print((results.stdout + results.stderr).strip()[-300:], file=sys.stderr)
+            return False
+        survivors = sorted(n for n, s in mutant_statuses(results.stdout).items() if s in ("survived", "no tests"))
+        for name in survivors:
+            digest = self._function_hash(name)
+            if digest is None:  # no .meta for its module: it couldn't be told apart from a changed function
+                print(f"left out: {name} has no function hash in mutants/", file=sys.stderr)
+            else:
+                print(f"{name} {digest}")
+        return True
 
     def _touched_mutation_score(self, statuses: dict[str, str], prefixes: set[str]) -> None:
         """Judge the touched functions' mutants against TOUCHED_MUTATION_SCORE.
@@ -402,10 +452,15 @@ class Checks:
 
     def _mutated_functions(self, module: str) -> set[str] | None:
         """The functions mutmut made mutants of in `module`, from its .meta; None if it has none."""
+        hashes = self._function_hashes(module)
+        return None if hashes is None else set(hashes)
+
+    def _function_hashes(self, module: str) -> dict[str, str] | None:
+        """{function: hash} for `module` from its .meta; None if it has none."""
         path = self.mutants / "src" / Path(*module.split("."))
         for meta in (path.with_name(path.name + ".py.meta"), path / "__init__.py.meta"):
             if meta.is_file():
-                return set(json.loads(meta.read_text(encoding="utf-8")).get("hash_by_function_name", {}))
+                return json.loads(meta.read_text(encoding="utf-8")).get("hash_by_function_name", {})
         return None
 
     def _project_mutation_ratchet(self, statuses: dict[str, str], ratchets: dict[str, float], cached: bool) -> None:
@@ -524,7 +579,7 @@ def _shard(text: str) -> tuple[int, int]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=("fast", "task", "full", "mutation-shard", "mutation-merge"))
+    p.add_argument("stage", choices=("fast", "task", "full", "mutation-shard", "mutation-merge", "equivalent-mutants"))
     p.add_argument("--base", default="origin/main", help="branch the change will merge into")
     p.add_argument("--skip-mutation", action="store_true",
                    help="task or full: run everything except mutation testing, and warn that it was skipped")
@@ -548,6 +603,8 @@ def main(argv: list[str] | None = None) -> int:
     checks = Checks(args.base, date.today(), max_children=args.max_children)
     ratchets = read_ratchets(CONSTRAINTS.read_text(encoding="utf-8"))
 
+    if args.stage == "equivalent-mutants":  # prints the list, so no check results after it
+        return 0 if checks.print_equivalents() else 2
     # The sharded stages (#161) are the mutation part of `task`, split across CI jobs; the
     # floor, secrets, tests and coverage run in a job of their own.
     if args.stage == "mutation-shard":
