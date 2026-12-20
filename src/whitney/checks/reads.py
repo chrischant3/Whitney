@@ -455,9 +455,8 @@ def _hide_what_a_redirect_covers(commands: list[Simple], groups: list[tuple[int,
     Groups close inner first, so an outer group's redirect is spread after an inner one's.
     """
     def through_pipes() -> None:
-        for place in range(len(commands) - 2, -1, -1):
-            if commands[place].after in PIPES and commands[place + 1].hidden:
-                commands[place].hidden = True
+        for simple, following in reversed(list(zip(commands, commands[1:]))):  # back to front, so it carries down a pipe
+            simple.hidden = simple.hidden or (simple.after in PIPES and following.hidden)
 
     through_pipes()
     for first, last in groups:

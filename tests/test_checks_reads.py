@@ -898,3 +898,11 @@ def test_a_reader_in_a_group_whose_output_reaches_the_agent_still_reads(command)
 def test_a_redirect_after_esac_hides_the_readers_in_the_case_its_patterns_close_nothing():
     assert reads_of("case x in x) cat CONSTRAINTS.md;; esac > /dev/null", r"CONSTRAINTS\.md$") == []
     assert reads_of("case x in x) cat CONSTRAINTS.md;; esac", r"CONSTRAINTS\.md$") != []
+
+
+def test_a_redirect_at_the_end_of_a_long_pipe_hides_every_reader_in_it():
+    assert reads_of("cat CONSTRAINTS.md | cat | cat > /tmp/out", r"CONSTRAINTS\.md$") == []
+
+
+def test_a_redirect_on_a_command_after_a_pipe_ends_leaves_the_pipe_shown():
+    assert reads_of("cat CONSTRAINTS.md | head -5; ls > /dev/null", r"CONSTRAINTS\.md$") != []
