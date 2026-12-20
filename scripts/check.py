@@ -450,8 +450,9 @@ class Checks:
         changed = src_files_changed_since(self._cache_commit(), ROOT)
         moved = {name for name in listed if changed is None or _source_files(name) & changed}
         known = listed - moved
+        why = "git couldn't say what changed" if changed is None else "their file changed"
         self.record("known equivalent mutants", PASS, f"{len(known)} left out of the rerun ({EQUIVALENT_MUTANTS.relative_to(ROOT)})"
-                    + (f"; {len(moved)} rerun because their file changed since the cached full run" if moved else ""))
+                    + (f"; {len(moved)} rerun because {why} since the cached full run" if moved else ""))
         stale = sorted(set(self.equivalents) - listed)
         if stale:
             self.record("equivalent mutants list", WARN,

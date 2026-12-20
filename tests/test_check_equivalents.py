@@ -163,10 +163,15 @@ def test_a_listed_survivor_in_a_file_changed_since_the_cache_is_rerun(monkeypatc
 def test_a_listed_survivor_is_rerun_when_git_cannot_say_what_changed(monkeypatch):
     _changed_since_cache(monkeypatch, None)
     run, runs = _fake_mutmut(STATUSES)
+    checks = _checks(run)
 
-    _checks(run).mutation(RATCHETS, TOUCHED, stage="task")
+    checks.mutation(RATCHETS, TOUCHED, stage="task")
 
     assert EQUIVALENT in runs[0]
+    assert _result(checks, "known equivalent mutants")[2] == (
+        "0 left out of the rerun (scripts/equivalent-mutants.txt); 1 rerun because git couldn't say "
+        "what changed since the cached full run"
+    )
 
 
 def test_a_listed_survivor_in_an_unchanged_file_is_still_left_out(monkeypatch):
