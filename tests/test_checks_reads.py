@@ -906,3 +906,7 @@ def test_a_redirect_at_the_end_of_a_long_pipe_hides_every_reader_in_it():
 
 def test_a_redirect_on_a_command_after_a_pipe_ends_leaves_the_pipe_shown():
     assert reads_of("cat CONSTRAINTS.md | head -5; ls > /dev/null", r"CONSTRAINTS\.md$") != []
+
+
+def test_an_opener_or_closer_given_as_an_argument_makes_no_group():
+    assert reads_of("echo for; cat CONSTRAINTS.md; echo done > /dev/null", r"CONSTRAINTS\.md$") != []
