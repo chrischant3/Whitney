@@ -109,9 +109,36 @@ def mutmut_patterns(prefixes: Iterable[str]) -> list[str]:
 
 
 def read_equivalents(text: str) -> dict[str, str]:
-    """scripts/equivalent-mutants.txt as {mutant name: its function's hash}; `#` lines and blank lines are skipped."""
-    pairs = (line.split() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
-    return {name: digest for name, digest in pairs}
+    """scripts/equivalent-mutants.txt as {mutant name: its function's hash}; `#` lines and blank lines are skipped.
+
+    Raises:
+        ValueError: a line isn't a name and a hash, naming the line.
+    """
+    listed = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) != 2:
+            raise ValueError(f"line {number}: expected a mutant name and a hash, got {line.strip()!r}")
+        listed[fields[0]] = fields[1]
+    return listed
+
+
+def src_files_changed_since(commit: str | None, root: Path) -> set[str] | None:
+    """The files under src/ that differ between `commit` and the working tree, committed or not;
+    None if there is no commit or git can't say, as when the commit isn't in this clone."""
+    if not commit:
+        return None
+    result = subprocess.run(["git", "-C", str(root), "diff", "--name-only", commit, "--", "src/"],
+                            capture_output=True, text=True)
+    return set(result.stdout.split()) if result.returncode == 0 else None
+
+
+def _source_files(mutant: str) -> set[str]:
+    """The files under src/ a mutant's module can be: whitney.cli is src/whitney/cli.py or src/whitney/cli/__init__.py."""
+    module = Path("src", *mutant.rpartition("__mutmut_")[0].rpartition(".")[0].split("."))
+    return {module.with_suffix(".py").as_posix(), (module / "__init__.py").as_posix()}
 
 
 def shard_units(prefixes: Iterable[str], survivors: Iterable[str]) -> list[str]:
@@ -124,6 +151,20 @@ def shard_units(prefixes: Iterable[str], survivors: Iterable[str]) -> list[str]:
 def shard_share(units: list[str], shard: int, shards: int) -> list[str]:
     """Shard `shard` of `shards`' units (shards count from 1): every shards-th, so survivors spread out."""
     return units[shard - 1::shards]
+
+
+def _shard_set_problem(records: list[dict]) -> str | None:
+    """Why these shard records aren't one whole run: shards 1 to N once each, from one cache; None if they are."""
+    counts = {r["of"] for r in records}
+    if len(counts) != 1:
+        return "the shards disagree on how many there are"
+    numbers = sorted(r["shard"] for r in records)
+    if numbers != list(range(1, counts.pop() + 1)):
+        return f"expected shards 1 to {records[0]['of']}, found {', '.join(map(str, numbers))}"
+    caches = sorted({str(r.get("cache")) for r in records})
+    if len(caches) != 1:
+        return f"the shards started from different caches: {', '.join(caches)}"
+    return None
 
 
 def owns(units: Iterable[str], name: str) -> bool:
@@ -182,7 +223,7 @@ class Checks:
 
     def __init__(
         self, base: str, today: date, run=None, mutants: Path | None = None, max_children: int | None = None,
-        equivalents: dict[str, str] | None = None,
+        equivalents: dict[str, str] | None = None, equivalents_text: str | None = None,
     ) -> None:
         """`run` runs a command in the repo root, as `_run` does, and `mutants` is mutmut's
         folder; tests pass stand-ins for both. `max_children` caps mutmut's workers; None
@@ -191,8 +232,14 @@ class Checks:
         self.max_children = max_children
         self.run = run or _run
         self.mutants = mutants or ROOT / "mutants"
+        self.equivalents_error = None
         if equivalents is None:
-            equivalents = read_equivalents(EQUIVALENT_MUTANTS.read_text(encoding="utf-8")) if EQUIVALENT_MUTANTS.is_file() else {}
+            if equivalents_text is None and EQUIVALENT_MUTANTS.is_file():
+                equivalents_text = EQUIVALENT_MUTANTS.read_text(encoding="utf-8")
+            try:
+                equivalents = read_equivalents(equivalents_text or "")
+            except ValueError as e:  # reported where the list is used, so `fast` and the tests still run
+                self.equivalents_error, equivalents = f"{EQUIVALENT_MUTANTS.relative_to(ROOT)} {e}", {}
         self.equivalents = equivalents
         self.numbered_outcome = WARN if today < WARN_UNTIL else FAIL
         self.results: list[tuple[str, str, str]] = []
@@ -309,14 +356,18 @@ class Checks:
             return False
         return True
 
-    def judge_mutation(self, ratchets: dict[str, float], prefixes: set[str], cached: bool) -> None:
-        """Judge the project ratchet and the touched functions from mutmut's results in mutants/."""
+    def judge_mutation(self, ratchets: dict[str, float], prefixes: set[str], cached: bool, measured: bool = True) -> None:
+        """Judge the project ratchet and the touched functions from mutmut's results in mutants/.
+
+        `measured` is False when nothing ran mutmut: mutants/ is then the cache as the last full run
+        left it, so a project score that holds is that run's figure, and only a warning here.
+        """
         results = self.run([PYTHON, "-m", "mutmut", "results", "--all", "true"])
         if results.returncode != 0:
             self.record("mutation results", ERROR, (results.stdout + results.stderr).strip()[-300:])
             return
         statuses = mutant_statuses(results.stdout)
-        self._project_mutation_ratchet(statuses, ratchets, cached=cached)
+        self._project_mutation_ratchet(statuses, ratchets, cached=cached, measured=measured)
         self._touched_mutation_score(statuses, prefixes)
 
     def mutation_shard(self, prefixes: set[str], shard: int, shards: int, rerun_survivors: bool = True) -> None:
@@ -326,7 +377,8 @@ class Checks:
         units = shard_share(shard_units(prefixes, survivors), shard, shards)
         self.mutants.mkdir(parents=True, exist_ok=True)
         # "ran" because a shard dealt nothing leaves mutants/ as the cache had it: old function hashes, no new functions.
-        (self.mutants / "shard.json").write_text(json.dumps({"shard": shard, "of": shards, "units": units, "ran": bool(units)}))
+        record = {"shard": shard, "of": shards, "units": units, "ran": bool(units), "cache": self._cache_commit()}
+        (self.mutants / "shard.json").write_text(json.dumps(record))
         touched = [u for u in units if u.endswith("__mutmut_")]
         mine = [u for u in units if not u.endswith("__mutmut_")]
         if not units:
@@ -347,6 +399,10 @@ class Checks:
                 self.record("mutation shards", ERROR, f"{folder.name} has no shard.json, so which mutants it ran is unknown")
                 return False
             records[folder] = json.loads(record.read_text())
+        problem = _shard_set_problem(list(records.values()))
+        if problem:
+            self.record("mutation shards", ERROR, problem)
+            return False
         merged: dict[Path, dict] = {}
         # Each file's .meta is built on the first shard's copy, so a shard that ran mutmut, which wrote every file afresh, goes first.
         for folder in sorted(shard_dirs, key=lambda f: (not records[f]["ran"], f.name)):
@@ -384,11 +440,20 @@ class Checks:
             return []
         statuses = mutant_statuses(results.stdout)
         survivors = sorted(name for name, status in statuses.items() if status in ("survived", "no tests"))
+        if self.equivalents_error:
+            self.record("equivalent mutants list", ERROR, self.equivalents_error)
         if not self.equivalents:
             return survivors
-        known = {name for name in survivors if name in self.equivalents and self._function_hash(name) == self.equivalents[name]}
-        self.record("known equivalent mutants", PASS, f"{len(known)} left out of the rerun ({EQUIVALENT_MUTANTS.relative_to(ROOT)})")
-        stale = sorted(set(self.equivalents) - known)
+        listed = {name for name in survivors if name in self.equivalents and self._function_hash(name) == self.equivalents[name]}
+        # The hashes compared are the restored cache's, from before mutmut regenerates, so they can't see a
+        # function changed since the last full run; the file it is in can. Unknown means none is left out.
+        changed = src_files_changed_since(self._cache_commit(), ROOT)
+        moved = {name for name in listed if changed is None or _source_files(name) & changed}
+        known = listed - moved
+        why = "git couldn't say what changed" if changed is None else "their file changed"
+        self.record("known equivalent mutants", PASS, f"{len(known)} left out of the rerun ({EQUIVALENT_MUTANTS.relative_to(ROOT)})"
+                    + (f"; {len(moved)} rerun because {why} since the cached full run" if moved else ""))
+        stale = sorted(set(self.equivalents) - listed)
         if stale:
             self.record("equivalent mutants list", WARN,
                         f"{len(stale)} entries are out of date (their function changed, or they no longer survive): "
@@ -400,6 +465,13 @@ class Checks:
         """The hash mutmut's .meta records for the function `mutant` belongs to; None if it has none."""
         module, _, function = mutant.rpartition("__mutmut_")[0].rpartition(".")
         return (self._function_hashes(module) or {}).get(function)
+
+    def _cache_commit(self) -> str | None:
+        """The commit mutmut's cache in mutants/ was built from (mutmut-stats.json); None if it doesn't say."""
+        try:
+            return json.loads((self.mutants / "mutmut-stats.json").read_text(encoding="utf-8")).get("git_commit")
+        except (OSError, ValueError):
+            return None
 
     def print_equivalents(self) -> bool:
         """Print each cached survivor and its function's hash, the format of scripts/equivalent-mutants.txt."""
@@ -463,7 +535,7 @@ class Checks:
                 return json.loads(meta.read_text(encoding="utf-8")).get("hash_by_function_name", {})
         return None
 
-    def _project_mutation_ratchet(self, statuses: dict[str, str], ratchets: dict[str, float], cached: bool) -> None:
+    def _project_mutation_ratchet(self, statuses: dict[str, str], ratchets: dict[str, float], cached: bool, measured: bool = True) -> None:
         """Judge the project mutation score against its ratchet.
 
         A cached score is still enforced, not just reported: every result in it is one mutmut
@@ -490,6 +562,9 @@ class Checks:
             covered = len(statuses) - not_checked
             self.record(f"{name} must not fall", WARN,
                         f"{detail}; cached score covers {covered} of {len(statuses)} mutants; run `check.py full`")
+            return
+        if holds and not measured:
+            self.record(f"{name} must not fall", WARN, f"{detail}; nothing was mutated in this run, so this is the last full run's figure")
             return
         self.numbered(f"{name} must not fall", holds, detail)
 
@@ -612,7 +687,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.stage == "mutation-merge":
         shards = sorted(p for p in args.shards_dir.iterdir() if p.is_dir() and p.name.startswith("mutation-shard-"))
         if checks.merge_mutation_shards(shards):
-            checks.judge_mutation(ratchets, checks.touched_prefixes(), cached=True)
+            ran = any((s / "shard.json").is_file() and json.loads((s / "shard.json").read_text()).get("ran") for s in shards)
+            checks.judge_mutation(ratchets, checks.touched_prefixes(), cached=True, measured=ran)
     else:
         _run_stage(checks, args, ratchets)
     code = checks.exit_code()
