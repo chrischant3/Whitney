@@ -684,8 +684,8 @@ Decision (Christopher Chant, 2026-11-14): `whitney.run` takes no `junit` option 
 - [x] No existing assertion is loosened or removed. A test whose expectation must change is named and confirmed by Christopher first. *(2026-11-16: no existing test file changed; the tests are all new files.)*
 
 **Verification:**
-- [ ] "Mutation (full)" started by hand on `main` after the last pull request merges ends `checks: pass`, with the project score at or above 99.2% (99.7% less the 0.5-point drift). The run's link is recorded here.
-- [ ] The weekly run that follows also passes.
+- [x] "Mutation (full)" started by hand on `main` after the last pull request merges ends `checks: pass`, with the project score at or above 99.2% (99.7% less the 0.5-point drift). The run's link is recorded here. *(Recorded 2026-12-22, [#99](https://github.com/chrischant3/Whitney/issues/99): [run 45967868185](https://github.com/chrischant3/Whitney/actions/runs/45967868185), 2026-11-27, head `49cd8ee`, ended `checks: pass` with the project score at 99.4%.)*
+- [x] The weekly run that follows also passes. *(Recorded 2026-12-22: [run 46251627494](https://github.com/chrischant3/Whitney/actions/runs/46251627494), the weekly run of 2026-11-29, head `f6314c4`, ended `checks: pass` at 99.4%.)*
 
 **Dependencies:** PR #66 (#69, which lets the full run work again, merged on 2026-11-14). **Size:** M to L, depending on how many survivors are equivalent. **Cost:** no model calls; CI time only.
 
