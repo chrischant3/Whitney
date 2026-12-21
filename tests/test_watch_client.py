@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from deletes import remove_tree
 from whitney import watch_client
 
 CLIENT = Path(watch_client.__file__)
@@ -58,14 +59,13 @@ class FakeWatcher:
 @pytest.fixture
 def runtime(monkeypatch):
     """A private runtime folder with a short path, so a socket in it stays within the length a Unix socket allows."""
-    import shutil
     import tempfile
 
     folder = Path(tempfile.mkdtemp(prefix="w", dir="/tmp"))
     folder.chmod(0o700)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(folder))
     yield folder
-    shutil.rmtree(folder, ignore_errors=True)
+    remove_tree(folder, ignore_errors_because="a watcher thread can still be closing its socket there")
 
 
 def test_the_socket_path_depends_only_on_the_projects_real_path(runtime, tmp_path):

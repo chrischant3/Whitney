@@ -9,7 +9,6 @@ import inspect
 import itertools
 import json
 import re
-import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -18,6 +17,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from deletes import remove_tree
 from whitney.evalfile import load as load_eval_file
 from whitney.checks import AUTH_FAILED, OUTCOMES, CheckError, Evidence, Registry, Verdict, check, combine, registry
 from whitney.scoring import (
@@ -692,7 +692,7 @@ def _hide_the_commit_then_expire_the_reflog_and_prune(repo):
 
 
 def _delete_the_repository(repo):
-    shutil.rmtree(repo / ".git")
+    remove_tree(repo / ".git")
 
 
 def _delete_head(repo):

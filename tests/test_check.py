@@ -390,6 +390,76 @@ def test_full_reruns_every_mutant_whatever_rerun_survivors_says():
     assert runs == [["*"]]
 
 
+@pytest.mark.parametrize("source", [
+    "import shutil\nshutil.rmtree(folder)\n",
+    "import shutil\nshutil.rmtree(folder, ignore_errors=True)\n",
+    "import shutil as s\ns.rmtree(folder)\n",
+    "from shutil import rmtree\n",
+    "from shutil import rmtree as gone\n",
+    "import shutil\nrequest.addfinalizer(partial(shutil.rmtree, folder))\n",
+])
+def test_a_test_file_that_uses_rmtree_itself_blocks_and_is_named(tmp_path, source):
+    (tmp_path / "journeys").mkdir()
+    (tmp_path / "journeys" / "test_new.py").write_text(source)
+    checks = _checks(None)
+
+    checks.test_deletes(tmp_path)
+
+    name, outcome, detail = _result(checks, "test deletes")
+    assert outcome == "FAIL"
+    assert f"journeys/test_new.py:{source.count(chr(10))}" in detail
+    assert "remove_tree" in detail
+    assert checks.exit_code() == 1
+
+
+def test_the_helper_its_tests_and_a_mention_of_rmtree_in_text_are_allowed(tmp_path):
+    (tmp_path / "deletes.py").write_text("import shutil\nshutil.rmtree(folder)\n")
+    (tmp_path / "test_deletes.py").write_text("import shutil\nshutil.rmtree(folder)\n")
+    (tmp_path / "test_new.py").write_text('"""Not shutil.rmtree(x)."""  # rmtree\nremove_tree(folder)\n')
+    checks = _checks(None)
+
+    checks.test_deletes(tmp_path)
+
+    assert _result(checks, "test deletes") == ("test deletes", "pass", "")
+
+
+def test_a_file_named_like_the_helper_in_a_folder_below_is_not_the_helper(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "deletes.py").write_text("from shutil import rmtree\n")
+    checks = _checks(None)
+
+    checks.test_deletes(tmp_path)
+
+    assert _result(checks, "test deletes")[1] == "FAIL"
+
+
+def test_a_test_file_that_is_not_python_yet_is_reported_and_the_others_are_still_read(tmp_path):
+    (tmp_path / "test_a.py").write_text("def broken(:\n")
+    (tmp_path / "test_b.py").write_text("from shutil import rmtree\n")
+    checks = _checks(None)
+
+    checks.test_deletes(tmp_path)
+
+    _, outcome, detail = _result(checks, "test deletes")
+    assert outcome == "FAIL"
+    assert "test_a.py: can't be read as Python" in detail and "test_b.py:1" in detail
+
+
+def test_this_suite_keeps_to_the_delete_helper():
+    checks = _checks(None)
+
+    checks.test_deletes()
+
+    assert _result(checks, "test deletes") == ("test deletes", "pass", "")
+
+
+@pytest.mark.parametrize("stage", ["fast", "task", "full"])
+def test_every_stage_a_person_runs_checks_the_test_deletes(recorded_stages, stage):
+    _check["main"]([stage])
+
+    assert "test_deletes" in recorded_stages[0].ran
+
+
 def _diff(monkeypatch, added=(), removed=(), deleted=(), found=True):
     """Make floor_guard.collect answer with these files, as it does for a diff."""
     line = lambda file: types.SimpleNamespace(file=file, line=1, text="x")
@@ -809,7 +879,7 @@ class _StageRecorder(_check["Checks"]):
         self.ran = []
 
     def __getattribute__(self, name):
-        steps = ("floor", "secrets", "tests_and_coverage", "changed_line_coverage",
+        steps = ("floor", "secrets", "test_deletes", "tests_and_coverage", "changed_line_coverage",
                  "coverage_ratchet", "mutation", "installed_package", "dependencies", "touched_prefixes")
         if name in steps:
             return lambda *args, **kwargs: object.__getattribute__(self, "ran").append(name)

@@ -1,6 +1,6 @@
 """Run the CONSTRAINTS.md checks for one stage of the work.
 
-    python scripts/check.py fast    # after an edit: floor guard + secrets (seconds)
+    python scripts/check.py fast    # after an edit: floor guard + secrets + deletes in tests (seconds)
     python scripts/check.py task --skip-mutation   # before handing work back: + tests (on every core), coverage
     python scripts/check.py task    # in CI on every pull request: the same + mutation of touched functions
     python scripts/check.py full    # on GitHub, weekly and on demand: + every mutant, the wheel installed in a venv, dependency vulnerabilities
@@ -20,8 +20,8 @@ from mutmut's cache;
 tests reach which function so that mutmut rebuilds it. A new worktree starts warm
 from a copy of the main checkout's mutants/ (CONSTRAINTS.md, "How to run").
 
-CONSTRAINTS.md is the source of truth; this script mirrors it. The floor and
-secrets always block. The numbered checks warn until WARN_UNTIL, then block.
+CONSTRAINTS.md is the source of truth; this script mirrors it. The floor,
+secrets and the rule on deletes in tests always block. The numbered checks warn until WARN_UNTIL, then block.
 Ratchet values ("Measured, not yet enforced") are read from CONSTRAINTS.md.
 
 Exit codes: 0 pass (warnings allowed), 1 a blocking check failed, 2 a tool
@@ -56,6 +56,7 @@ TEST_DIRECTORY = "tests/"  # a survivor in a function the diff didn't touch dies
 RATCHET_TOLERANCE = 0.5  # percentage points
 CACHED_SHARE_NOT_CHECKED = 0.05  # above this share of mutants left out, a cached score only warns
 NO_MATCHING_MUTANTS = "Filtered for specific mutants, but nothing matches"  # mutmut 3.8's message
+DELETE_HELPER = "deletes.py"  # in tests/: only it, and the tests of its guard, may use rmtree
 MUTMUT_HOME_PREFIX = "check-mutmut-home-"
 # Defaults that follow HOME; one set to a folder in the real HOME would take mutmut's tests there.
 FOLLOW_HOME = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME")
@@ -237,6 +238,15 @@ def top_level(folder: Path) -> set[str]:
         return set()
 
 
+def rmtree_lines(source: str) -> list[int]:
+    """The lines of a Python file that use or import an `rmtree`; a mention in text or a comment isn't one."""
+    return sorted({
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if (isinstance(node, ast.Attribute) and node.attr == "rmtree") or (isinstance(node, ast.alias) and node.name == "rmtree")
+    })
+
+
 def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, **kwargs)
 
@@ -302,6 +312,20 @@ class Checks:
                     detail = f"{command[-1]}: {' '.join(result.stderr.strip().splitlines()[-1:])}"
                     break
             self.record(f"secrets ({label})", outcome, detail)
+
+    def test_deletes(self, tests: Path = ROOT / "tests") -> None:
+        """Only tests/deletes.py and its own tests may use rmtree; its remove_tree makes a test say why it ignores errors (#175)."""
+        found = []
+        for path in sorted(tests.rglob("*.py")):
+            name = path.relative_to(tests).as_posix()
+            if name in (DELETE_HELPER, f"test_{DELETE_HELPER}"):
+                continue
+            try:
+                found += [f"{name}:{line}" for line in rmtree_lines(path.read_text(encoding="utf-8"))]
+            except (SyntaxError, ValueError):
+                found.append(f"{name}: can't be read as Python")
+        detail = f"use remove_tree from tests/{DELETE_HELPER}, not rmtree: {', '.join(found)}" if found else ""
+        self.record("test deletes", FAIL if found else PASS, detail)
 
     # task ---------------------------------------------------------------
 
@@ -736,6 +760,7 @@ def _run_stage(checks: "Checks", args: argparse.Namespace, ratchets: dict[str, f
     """fast, task or full."""
     checks.floor()
     checks.secrets()
+    checks.test_deletes()
     if args.stage in ("task", "full"):
         total = checks.tests_and_coverage()
         checks.changed_line_coverage()
