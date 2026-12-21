@@ -12,7 +12,6 @@ import asyncio
 import json
 import os
 import shlex
-import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +21,7 @@ import strays
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
-from conftest import clear_version_manager_env, install_fake_asdf
+from conftest import clear_version_manager_env, install_fake_asdf, remove_reported_home
 from whitney import agent as agent_module
 from whitney.agent import RUN_STORE_KEY, kilo, local_config_overlay
 
@@ -101,8 +100,8 @@ def fake_kilo(tmp_path, monkeypatch):
     yield SimpleNamespace(sandbox=sbox, stored=stored, control=control, bin=bin_dir)
     strays.stop(bin_dir)  # a failed test mustn't leave a writer in the temporary folder
     env = sandbox_project / "env.txt"
-    if env.exists():  # nor the HOME it kept from being removed
-        shutil.rmtree(_env(sandbox_project)["HOME"], ignore_errors=True)
+    if env.exists():  # nor the HOME it kept from being removed, once it is known to be that HOME
+        remove_reported_home(_env(sandbox_project)["HOME"], "kilo-eval-home-")
 
 
 @pytest.fixture

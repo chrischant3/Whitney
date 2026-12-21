@@ -266,6 +266,12 @@ their results and judges them as one run would (`check.py mutation-merge`, #161)
 on a laptop it competes with every other agent for the cores. Read a pull
 request's mutation result with `gh run view <id> --log | grep -E '\[(warn|pass|fail)\]'`,
 and fix a shortfall before the pull request leaves draft.
+Each `mutmut run` gets a HOME made for that run, and `check.py` records
+`real HOME kept` as an error if any entry at the top of the real HOME went
+while it ran: a mutant can hand the code under test the caller's
+environment, and one such run deleted a developer's files (#175). A test
+fixture that removes a path the code under test reported checks it first,
+as `remove_reported_home` in `tests/conftest.py` does.
 `check.py full` runs from scratch every Sunday and on demand from the Actions
 tab (`.github/workflows/mutation-full.yml`); a fall in the project score fails
 that run, and GitHub emails the owner. Neither workflow edits this file: a
