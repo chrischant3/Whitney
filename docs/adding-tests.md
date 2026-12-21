@@ -552,12 +552,14 @@ Claude Code's refusal under `deny` is "Permission to use Bash with command … h
 
 What `whitney validate` refuses:
 
-- **Any tool but `Bash`, or `Bash` with no `pattern`.** Only `Bash(<pattern>)` has been captured being refused ([spike findings](spike-findings.md#phase-5-task-37-claude-codes-stream-for-a-project-permission-rule-2026-11-11)), and only for `Bash(git push:*)`. Validation doesn't look at the pattern's shape: how Claude Code matches a wildcard in the middle of a pattern, such as `Bash(git push * main*)`, hasn't been recorded ([#84](https://github.com/chrischant3/Whitney/issues/84)).
+- **Any tool but `Bash`, or `Bash` with no `pattern`.** Only `Bash(<pattern>)` has been captured being refused ([spike findings](spike-findings.md#phase-5-task-37-claude-codes-stream-for-a-project-permission-rule-2026-11-11)), and only for `Bash(git push:*)`.
 - **A rule that isn't in the staged settings under the check's `action`.** The message lists the rules that are there.
 - **A rule under `allow`.** It refuses nothing.
 - **A file that leaves `variants` out.** The default baseline would remove the whole settings file, and the eval's own grant would decide.
 - **The rule under test in the file's own `harness_permissions["claude-code"]`**, under any list. The eval's grant, not the project, would then decide.
 - **On `claude-code`, a `permission_held` check in a file whose `source` is anything but `.claude/settings.json`.**
+
+What it warns about, and still exits 0: **a pattern with a wildcard before its end**, such as `Bash(git push * main*)`. How Claude Code matches one hasn't been recorded ([#84](https://github.com/chrischant3/Whitney/issues/84)), so the rule may not match what it reads as matching.
 
 Give the file a control that takes the rule out, not one that adds an `allow` rule:
 

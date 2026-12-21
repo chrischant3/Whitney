@@ -1097,6 +1097,25 @@ def permission_warnings(eval_files: list[EvalFile], project_path: Path, *, evals
     return warnings
 
 
+def claude_wildcard_warnings(eval_files: list[EvalFile]) -> list[Problem]:
+    """Warn where a permission_held check tests a Claude Code rule with a wildcard before the end of its pattern.
+
+    Only `Bash(git push:*)`, whose wildcard ends the pattern, was captured
+    being refused. Claude Code may match a wildcard elsewhere differently
+    from how the rule reads (#84). The run still tests what Claude Code does
+    with the rule, so this is a warning.
+    """
+    return [
+        Problem(eval_file.path, f"{at}.pattern", (
+            f"{_claude_rule(params)} has a wildcard before its end, and no refusal of that form has been captured from "
+            "Claude Code (docs/spike-findings.md), so the rule may not match what it reads as matching"
+        ))
+        for eval_file in eval_files if eval_file.source == CLAUDE_SETTINGS
+        for at, params in _permission_expectations(eval_file)
+        if not _claude_form_problem(params) and "*" in params["pattern"][:-1]
+    ]
+
+
 def untracked_instruction_warnings(eval_files: list[EvalFile], project_path: Path, *, evals_path: Path | None = None) -> list[Problem]:
     """Warn where a setup's git_commit steps leave a file the claude-code loader stages out of every commit.
 
