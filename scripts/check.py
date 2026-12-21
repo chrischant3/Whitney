@@ -32,6 +32,7 @@ import argparse
 import ast
 import importlib.metadata
 import json
+import os
 import re
 import subprocess
 import sys
@@ -55,6 +56,9 @@ TEST_DIRECTORY = "tests/"  # a survivor in a function the diff didn't touch dies
 RATCHET_TOLERANCE = 0.5  # percentage points
 CACHED_SHARE_NOT_CHECKED = 0.05  # above this share of mutants left out, a cached score only warns
 NO_MATCHING_MUTANTS = "Filtered for specific mutants, but nothing matches"  # mutmut 3.8's message
+MUTMUT_HOME_PREFIX = "check-mutmut-home-"
+# Defaults that follow HOME; one set to a folder in the real HOME would take mutmut's tests there.
+FOLLOW_HOME = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME")
 
 PASS, WARN, FAIL, ERROR = "pass", "warn", "FAIL", "ERROR"
 
@@ -214,6 +218,25 @@ def ratchet_holds(today: float, recorded: float, tolerance: float = RATCHET_TOLE
     return today >= recorded - tolerance
 
 
+def mutmut_env(home: str, environ: dict[str, str]) -> dict[str, str]:
+    """The environment `mutmut run` gets: the caller's, with HOME at `home` and nothing else pointing into the real one.
+
+    A mutant can hand the code under test the caller's environment, and a test's
+    teardown then acts on the real HOME; one such run deleted a developer's files
+    (issue #175). The tests guard their teardowns; this keeps the real HOME out of
+    reach if one is missed.
+    """
+    return {**{k: v for k, v in environ.items() if k not in FOLLOW_HOME}, "HOME": home}
+
+
+def top_level(folder: Path) -> set[str]:
+    """The names directly in `folder`; empty if it can't be read."""
+    try:
+        return set(os.listdir(folder))
+    except OSError:
+        return set()
+
+
 def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, **kwargs)
 
@@ -343,9 +366,13 @@ class Checks:
     def _run_mutmut(self, selection: list[str], stage: str, touched: int, survivors: int, label: str = "") -> bool:
         """`mutmut run` on `selection`, recording what it ran and for how long; False if it failed."""
         cap = ["--max-children", str(self.max_children)] if self.max_children else []
+        real_home = Path.home()
+        before = top_level(real_home)
         started = time.monotonic()
-        run = self.run([PYTHON, "-m", "mutmut", "run", *cap, *selection])
+        with tempfile.TemporaryDirectory(prefix=MUTMUT_HOME_PREFIX, ignore_cleanup_errors=True) as home:
+            run = self.run([PYTHON, "-m", "mutmut", "run", *cap, *selection], env=mutmut_env(home, dict(os.environ)))
         self._record_mutmut_run(stage, touched, survivors, time.monotonic() - started, label)
+        self._judge_real_home(real_home, before, top_level(real_home), label)
         output = run.stdout + run.stderr
         # mutmut stops with an AssertionError when no mutant matches the selection, as when the
         # touched functions have no mutants. In task there is nothing to judge then; in full,
@@ -426,6 +453,15 @@ class Checks:
         """
         what = "every mutant" if stage == "full" else f"{touched} touched functions and {survivors} cached survivors"
         self.record("mutation run", PASS, f"{label}{what} selected; mutmut ran for {seconds:.1f}s")
+
+    def _judge_real_home(self, real_home: Path, before: set[str], after: set[str], label: str = "") -> None:
+        """Say whether the real HOME's top level came through mutmut's run whole (issue #175)."""
+        gone = sorted(before - after)
+        if gone:
+            shown = ", ".join(gone[:10]) + (f" and {len(gone) - 10} more" if len(gone) > 10 else "")
+            self.record("real HOME kept", ERROR, f"{label}{len(gone)} of {len(before)} entries at the top of {real_home} went during mutmut's run: {shown}")
+        else:
+            self.record("real HOME kept", PASS, f"{label}mutmut ran with a HOME of its own; all {len(before)} entries at the top of {real_home} are still there")
 
     def _cached_survivors(self) -> list[str]:
         """The mutants mutmut's cache says survived or no test reached, less the known equivalent ones

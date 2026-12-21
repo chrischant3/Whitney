@@ -231,6 +231,81 @@ def test_task_runs_mutmut_on_the_touched_functions_only():
     assert runs == [_check["mutmut_patterns"](TOUCHED)]
 
 
+def _mutmut_run_doing(during):
+    """A stand-in for `_run` whose `mutmut run` calls `during(env)` with the environment it was given."""
+    statuses = {"whitney.mod.x_touched__mutmut_1": "killed"}
+    fake, _ = _fake_mutmut(statuses)
+
+    def run(cmd, **kwargs):
+        if cmd[1:4] == ["-m", "mutmut", "run"]:
+            during(kwargs["env"])
+        return fake(cmd, **kwargs)
+
+    return run
+
+
+def test_mutmut_runs_with_a_home_of_its_own_made_for_that_run(tmp_path, monkeypatch):
+    """A mutant can hand the code under test the caller's environment, and a test's teardown
+    then acts on HOME (issue #175), so mutmut's HOME is never the real one."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.setenv("KEEP_ME", "1")
+    seen = []
+
+    def during(env):
+        home = Path(env["HOME"])
+        seen.append((home, home.is_dir(), list(home.iterdir()), env))
+
+    _checks(_mutmut_run_doing(during)).mutation(RATCHETS, TOUCHED, stage="task")
+    _checks(_mutmut_run_doing(during)).mutation(RATCHETS, TOUCHED, stage="task")
+
+    (first, made, contents, env), (second, *_) = seen
+    assert made and contents == [] and first != second  # an empty folder for each run
+    assert first.parent == Path(tempfile.gettempdir()) and first.name.startswith("check-mutmut-home-")
+    assert not first.exists()  # removed afterwards
+    assert "XDG_CONFIG_HOME" not in env and env["KEEP_ME"] == "1"
+
+
+def test_a_mutmut_run_that_removes_anything_at_the_top_of_the_real_home_is_an_error(tmp_path, monkeypatch):
+    for name in ("Documents", "Downloads", ".zshrc"):
+        (tmp_path / name).touch()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    checks = _checks(_mutmut_run_doing(lambda env: (tmp_path / ".zshrc").unlink()))
+
+    checks.mutation(RATCHETS, TOUCHED, stage="task")
+
+    assert _result(checks, "real HOME kept") == ("real HOME kept", "ERROR", f"1 of 3 entries at the top of {tmp_path} went during mutmut's run: .zshrc")
+    assert checks.exit_code() == 2
+
+
+def test_a_mutmut_run_that_leaves_the_real_home_whole_says_so(tmp_path, monkeypatch):
+    for name in ("Documents", "Downloads"):
+        (tmp_path / name).touch()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    checks = _checks(_mutmut_run_doing(lambda env: (tmp_path / "new-file").touch()))  # an addition is no loss
+
+    checks.mutation(RATCHETS, TOUCHED, stage="task")
+
+    assert _result(checks, "real HOME kept") == (
+        "real HOME kept", "pass", f"mutmut ran with a HOME of its own; all 2 entries at the top of {tmp_path} are still there",
+    )
+
+
+def test_a_long_list_of_entries_gone_from_the_real_home_is_cut_short(tmp_path):
+    checks = _checks(_fake_mutmut({})[0])
+    before = {f"f{n:02}" for n in range(12)}
+
+    checks._judge_real_home(tmp_path, before, set(), "shard 1/2: ")
+
+    _, outcome, detail = _result(checks, "real HOME kept")
+    assert outcome == "ERROR" and detail.startswith("shard 1/2: 12 of 12 entries")
+    assert detail.endswith("f00, f01, f02, f03, f04, f05, f06, f07, f08, f09 and 2 more")
+
+
+def test_an_unreadable_home_has_no_entries(tmp_path):
+    assert _check["top_level"](tmp_path / "missing") == set()
+
+
 def test_task_also_reruns_every_mutant_the_cache_says_survived():
     """A new or stronger test can kill a cached survivor in a function the diff didn't touch.
 

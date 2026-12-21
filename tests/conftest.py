@@ -2,6 +2,8 @@
 
 import locale
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,27 @@ import pytest
 from whitney import claude_code
 
 BLOCKING_HOOK = "#!/bin/sh\necho \"blocked by the user's own hook\" >&2\nexit 1\n"
+
+
+def remove_reported_home(reported: str, prefix: str) -> None:
+    """Remove a run's temporary HOME that the stand-in agent reported, if it outlived the run.
+
+    The path comes from the code under test, so it is checked before anything is
+    deleted: it must be a folder directly in the temporary directory, not a
+    symlink, whose name starts with `prefix` (the one the agent gives
+    TemporaryDirectory). Anything else raises, naming the path, and nothing is
+    removed. A mutant that hands the agent the caller's environment makes it
+    report the real HOME, and an unchecked rmtree with errors ignored deleted a
+    developer's files (issue #175).
+    """
+    path = Path(reported)
+    temp = Path(tempfile.gettempdir()).resolve()
+    home = Path.home().resolve()
+    inside = path.is_absolute() and not path.is_symlink() and path.parent.resolve() == temp
+    if not inside or not path.name.startswith(prefix) or path.resolve() in (home, *home.parents):
+        raise RuntimeError(f"refusing to remove {reported!r}: not a {prefix}* folder in {temp}, or it is or holds HOME")
+    # Checked, so errors may be ignored: a tool the agent left behind can still be writing there (#125).
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

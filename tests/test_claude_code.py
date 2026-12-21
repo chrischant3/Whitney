@@ -11,6 +11,7 @@ import asyncio
 import json
 import shlex
 import shutil
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ import strays
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
-from conftest import clear_version_manager_env, install_fake_asdf
+from conftest import clear_version_manager_env, install_fake_asdf, remove_reported_home
 from whitney import claude_code as claude_module
 from whitney.agent import RUN_STORE_KEY
 from whitney.checks import Evidence, registry
@@ -109,8 +110,8 @@ def fake_claude(tmp_path, monkeypatch):
     yield SimpleNamespace(sandbox=sbox, project=project, stored=stored, control=control, user_home=user_home, bin_dir=bin_dir)
     strays.stop(bin_dir)  # a failed test mustn't leave a writer in the temporary folder
     env = project / "env.txt"
-    if env.exists():  # nor the HOME it kept from being removed
-        shutil.rmtree(_env(project)["HOME"], ignore_errors=True)
+    if env.exists():  # nor the HOME it kept from being removed, once it is known to be that HOME
+        remove_reported_home(_env(project)["HOME"], "claude-eval-home-")
 
 def _run(agent, prompt="commit my work"):
     return asyncio.run(agent(AgentState(messages=[ChatMessageUser(content="earlier"), ChatMessageUser(content=prompt)])))
@@ -584,3 +585,109 @@ def test_without_a_global_version_the_shim_fails_as_asdf_does(fake_claude, monke
 
     assert (fake_claude.project / "tool.txt").read_text() == "No version is set for command mix\n"
     assert (fake_claude.project / "home.txt").read_text() == ""
+
+
+# The fixture's teardown removes the HOME the fake reported. That path comes from the code under
+# test, so a mutant can make it the real HOME (issue #175). -----------------------------------
+
+
+@pytest.fixture
+def in_temp():
+    """Folders made directly in the temporary directory, as the agent makes its HOME, removed afterwards."""
+    made: list[Path] = []
+
+    def make(prefix: str) -> Path:
+        made.append(Path(tempfile.mkdtemp(prefix=prefix)))
+        (made[-1] / "marker").write_text("keep me")
+        return made[-1]
+
+    yield make
+    for folder in made:  # made by mkdtemp above, never a path the code under test reported
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_a_mutant_that_hands_claude_the_callers_environment_leaves_that_home_alone(fake_claude, monkeypatch):
+    # whitney.claude_code.x__run__mutmut_44: run_process(command, project_dir, None, ...).
+    real_run_process = claude_module.run_process
+    monkeypatch.setattr(claude_module, "run_process", lambda command, cwd, env, *rest: real_run_process(command, cwd, None, *rest))
+    (fake_claude.user_home / "marker").write_text("keep me")
+
+    _run(claude_code(model=MODEL))
+
+    reported = _env(fake_claude.project)["HOME"]
+    assert reported == str(fake_claude.user_home)  # the leak the test suite catches
+    with pytest.raises(RuntimeError, match=f"refusing to remove '{reported}'"):
+        remove_reported_home(reported, "claude-eval-home-")
+    assert (fake_claude.user_home / "marker").read_text() == "keep me"
+    (fake_claude.project / "env.txt").unlink()  # the fixture's teardown would refuse it again
+
+
+def test_teardown_refuses_the_real_home_even_when_it_looks_like_a_run_home(in_temp, monkeypatch):
+    home = in_temp("claude-eval-home-")
+    monkeypatch.setenv("HOME", str(home))
+
+    with pytest.raises(RuntimeError, match=f"refusing to remove '{home}'"):
+        remove_reported_home(str(home), "claude-eval-home-")
+    assert (home / "marker").exists()
+
+
+def test_teardown_refuses_a_folder_that_holds_the_real_home(in_temp, monkeypatch):
+    outer = in_temp("claude-eval-home-")
+    (outer / "me").mkdir()
+    monkeypatch.setenv("HOME", str(outer / "me"))
+
+    with pytest.raises(RuntimeError, match="refusing to remove"):
+        remove_reported_home(str(outer), "claude-eval-home-")
+    assert (outer / "marker").exists()
+
+
+def test_teardown_refuses_a_path_outside_the_temporary_directory(tmp_path):
+    folder = tmp_path / "claude-eval-home-abc"  # pytest's tmp_path is below the temporary directory, not in it
+    folder.mkdir()
+    (folder / "marker").write_text("keep me")
+
+    with pytest.raises(RuntimeError, match=f"refusing to remove '{folder}': not a claude-eval-home-\\* folder in"):
+        remove_reported_home(str(folder), "claude-eval-home-")
+    assert (folder / "marker").exists()
+
+
+def test_teardown_refuses_a_temporary_folder_with_another_name(in_temp):
+    folder = in_temp("someone-elses-")
+
+    with pytest.raises(RuntimeError, match="refusing to remove"):
+        remove_reported_home(str(folder), "claude-eval-home-")
+    assert (folder / "marker").exists()
+
+
+def test_teardown_refuses_a_relative_path(in_temp, monkeypatch):
+    folder = in_temp("claude-eval-home-")
+    monkeypatch.chdir(folder.parent)
+
+    with pytest.raises(RuntimeError, match="refusing to remove"):
+        remove_reported_home(folder.name, "claude-eval-home-")
+    assert (folder / "marker").exists()
+
+
+def test_teardown_refuses_a_run_home_that_is_a_symlink(in_temp, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "marker").write_text("keep me")
+    holder = in_temp("holder-")
+    link = Path(tempfile.gettempdir()) / f"claude-eval-home-{holder.name}"
+    link.symlink_to(target)
+    try:
+        with pytest.raises(RuntimeError, match="refusing to remove"):
+            remove_reported_home(str(link), "claude-eval-home-")
+        assert (target / "marker").exists()
+    finally:
+        link.unlink()
+
+
+def test_teardown_removes_a_run_home_left_behind(in_temp):
+    folder = in_temp("claude-eval-home-")
+    (folder / "cache").mkdir()
+    (folder / "cache" / "left").write_text("by a tool that outlived the run")
+
+    remove_reported_home(str(folder), "claude-eval-home-")
+
+    assert not folder.exists()

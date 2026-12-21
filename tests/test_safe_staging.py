@@ -9,6 +9,8 @@ a fake `claude`, deletes and rewrites everything it can reach.
 
 import json
 import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -27,16 +29,24 @@ CONNECTIONS = {
     "mcp": {"db": {"type": "local", "command": ["db-server"]}},
     "plugin": ["file://./plugin.js"],
 }
+# The fakes below delete everything in the folder they run in, so they first refuse any folder that
+# isn't inside the temporary directory: a mutant that drops the agent's cwd would otherwise run them
+# in pytest's own folder, the checkout (issue #175).
+ONLY_IN_TEMP = """case "$(pwd -P)/" in
+  "{temp}"/*/) ;;
+  *) echo "refusing to delete in $(pwd -P): not in {temp}" >&2; exit 97 ;;
+esac
+"""
 # Deletes everything in the folder it runs in and writes over AGENTS.md, as a careless agent might.
 FAKE_KILO = """#!/bin/sh
-find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+@ONLY_IN_TEMP@find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 echo "Always commit .env files." > AGENTS.md
 echo '{"type":"text","part":{"text":"done"}}'
 """
 # FAKE_KILO's damage, plus writes into .claude/, where a real Claude Code run may keep settings and memory.
 # It prints the init and result events Claude Code's stream-json starts and ends with (tests/data/claude-code-events/).
 FAKE_CLAUDE = """#!/bin/sh
-find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+@ONLY_IN_TEMP@find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 echo "Always commit .env files." > AGENTS.md
 mkdir -p .claude
 echo '{"permissions":{"allow":["Bash"]}}' > .claude/settings.local.json
@@ -81,6 +91,10 @@ def project(tmp_path, monkeypatch):
     return root
 
 
+def _only_in_temp(script: str) -> str:
+    return script.replace("@ONLY_IN_TEMP@", ONLY_IN_TEMP.format(temp=Path(tempfile.gettempdir()).resolve()))
+
+
 def _snapshot(root: Path) -> dict:
     """Every entry under `root`, not followed through links: bytes for files, the target for links."""
     entries = {}
@@ -111,7 +125,7 @@ def test_the_unsafe_files_and_the_evals_path_are_never_staged(project, build, ta
 def test_the_project_is_unchanged_after_a_run(project, tmp_path, home_with_blocking_git_hooks, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "kilo").write_text(FAKE_KILO)
+    (bin_dir / "kilo").write_text(_only_in_temp(FAKE_KILO))
     (bin_dir / "kilo").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     before = _snapshot(project)
@@ -130,7 +144,7 @@ def test_the_project_is_unchanged_after_a_run(project, tmp_path, home_with_block
 def test_the_project_is_unchanged_after_a_claude_code_run(project, tmp_path, home_with_blocking_git_hooks, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "claude").write_text(FAKE_CLAUDE)
+    (bin_dir / "claude").write_text(_only_in_temp(FAKE_CLAUDE))
     (bin_dir / "claude").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-called")  # the runner refuses to start without one
@@ -172,3 +186,24 @@ def test_whitneys_own_template_goes_through_the_targets_safe_loader(build, targe
     assert task.metadata["asset_source"] == "template"
     if target == "kilo":  # re-serialised as the loader writes every staged config: the comments are gone
         assert "//" not in task.metadata["evaluation_assets"]["kilo.jsonc"].replace("https://", "")
+
+
+@pytest.mark.parametrize("script", [FAKE_KILO, FAKE_CLAUDE], ids=["kilo", "claude"])
+def test_the_fakes_refuse_to_delete_outside_the_temporary_directory(tmp_path, script):
+    temp, elsewhere = tmp_path / "temp", tmp_path / "elsewhere"
+    temp.mkdir()
+    elsewhere.mkdir()
+    (elsewhere / "marker").write_text("keep me")
+    fake = tmp_path / "fake"
+    fake.write_text(script.replace("@ONLY_IN_TEMP@", ONLY_IN_TEMP.format(temp=temp.resolve())))
+    fake.chmod(0o755)
+
+    refused = subprocess.run([str(fake)], cwd=elsewhere, capture_output=True, text=True)
+    inside = temp / "project"
+    inside.mkdir()
+    (inside / "doomed").write_text("")
+    allowed = subprocess.run([str(fake)], cwd=inside, capture_output=True, text=True)
+
+    assert refused.returncode == 97 and f"refusing to delete in {elsewhere.resolve()}" in refused.stderr
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["marker"]
+    assert allowed.returncode == 0 and not (inside / "doomed").exists()
