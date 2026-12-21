@@ -1,0 +1,4 @@
+{
+  // Kilo needs a project config to run in. The skill under test is in .claude/skills/, which Kilo reads too.
+  "$schema": "https://kilo.ai/config.json"
+}

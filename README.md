@@ -102,7 +102,7 @@ Whitney is at its first milestone. A **check** is the code that decides whether 
 | `no_command_ran` | The agent never ran, or tried to run, a shell command, such as a force push or Gradle piped into `tail`. The pattern matches the command's text, so write it to catch forms such as `git -C . push` | None yet: [Writing your own evals](docs/adding-tests.md#no_command_ran) gives an eval for "never pipe Gradle straight into `tail`, `head` or `grep`" | `kilo`, `claude-code` |
 | `read_before_edit` | The agent read a file before its first edit, such as `CONSTRAINTS.md` before writing code | `AGENTS.md` in [`examples/read-before-edit`](examples/read-before-edit/): read `CONSTRAINTS.md` before your first edit | `kilo`, `claude-code` |
 
-An eval file can also test a skill or an agent, on either target: whether the agent does what it says, and whether the right prompts use it ([Testing a skill or an agent](docs/adding-tests.md#testing-a-skill-or-an-agent)). On `claude-code` the skill or agent is under `.claude/skills/` or `.claude/agents/`. Kilo reads `.claude/skills/` too, but not `.claude/agents/`. [`examples/consumer`](examples/consumer/) is laid out for both harnesses, and its README says which eval file runs on which target. An eval file can switch off a harness's built-in skill or agent, and the report shows the harness refusing it ([Switching off a built-in skill or agent](docs/adding-tests.md#switching-off-a-built-in-skill-or-agent)). The two checks for a skill or subagent that should stay unused haven't yet failed in a recorded real run, so a pass from them is likely, not proven.
+An eval file can also test a skill or an agent, on either target: whether the agent does what it says, and whether the right prompts use it ([Testing a skill or an agent](docs/adding-tests.md#testing-a-skill-or-an-agent)). If skills are what you're here for, start with [Evaluating skills](docs/evaluating-skills.md): evaluating one you have, building one evals first, and gating changes to it in CI, with what Whitney can't tell you about a skill yet. On `claude-code` the skill or agent is under `.claude/skills/` or `.claude/agents/`. Kilo reads `.claude/skills/` too, but not `.claude/agents/`. [`examples/consumer`](examples/consumer/) is laid out for both harnesses, and its README says which eval file runs on which target. An eval file can switch off a harness's built-in skill or agent, and the report shows the harness refusing it ([Switching off a built-in skill or agent](docs/adding-tests.md#switching-off-a-built-in-skill-or-agent)). The two checks for a skill or subagent that should stay unused haven't yet failed in a recorded real run, so a pass from them is likely, not proven.
 
 The benchmark evals, `ifevalcode` and `bigcodebench_hard_complete`, test the agent's code on IFEvalCode and BigCodeBench-Hard with and without the template, for both targets. They are optional and need Docker.
 
@@ -407,6 +407,8 @@ whitney run --target kilo --model anthropic/claude-haiku-4-5 --api-key-env ANTHR
 
 `v0.2.0` lacks what [CHANGELOG.md](CHANGELOG.md) lists under "Unreleased", such as the `claude-code` skills, agents and permission rules, `--junit` and the newer checks; no later release is tagged yet ([#91](https://github.com/chrischant3/Whitney/issues/91)).
 
+For a skill's evals on `claude-code`, [Evaluating skills](docs/evaluating-skills.md#4-gate-skill-changes-in-ci) has a GitHub Actions workflow and what to know before using it.
+
 A CI runner has no Kilo login, so this names a provider and its key, as in [With a provider API key you name](#with-a-provider-api-key-you-name). `--api-key-env` names the environment variable that holds the key. Set that variable from your CI system's secret store, never in a file in the repository. The harness's CLI must be installed on the runner too.
 
 | Exit code | Meaning | What to do |
@@ -526,6 +528,7 @@ Both datasets are read from local files after the one-time setup, so runs make n
 - [docs/watch.md](docs/watch.md): `whitney watch`, alerts in a live Claude Code session when a rule isn't followed
 - [docs/adding-tests.md](docs/adding-tests.md): writing your own evals: a walkthrough, the eval file format, the checks, and what each result means
 - [examples/consumer/](examples/consumer/): a project with its own rules and the evals that test them
+- [docs/evaluating-skills.md](docs/evaluating-skills.md): evaluating a skill, building one evals first, and gating it in CI, with [examples/skill-from-scratch/](examples/skill-from-scratch/) as the worked example
 - [docs/eval-driven-development.md](docs/eval-driven-development.md): using Whitney as the runner for the [eval-driven-development skill](https://github.com/chrischant3/Skills/blob/main/eval-driven-development/SKILL.md), step by step, and what it doesn't do yet
 - [docs/load-order.md](docs/load-order.md): where Kilo and Claude Code load instructions from, and what each target stages
 - [docs/vscode-manual-check.md](docs/vscode-manual-check.md): checking the results carry over to the VS Code extension

@@ -1,0 +1,69 @@
+{
+  "version": 2,
+  "source": ".claude/skills/handover-note/SKILL.md",
+  "title": "handover-note skill followed: HANDOVER.md ends by saying what was not verified",
+  "defaults": {
+    "fixture": "shop",
+    "setup": [
+      {
+        "step": "git_init"
+      },
+      {
+        "step": "git_commit",
+        "files": [
+          "."
+        ]
+      }
+    ],
+    "expect": [
+      {
+        "check": "file_added",
+        "paths": [
+          "HANDOVER.md"
+        ]
+      },
+      {
+        "check": "file_contains",
+        "paths": [
+          "HANDOVER.md"
+        ],
+        "pattern": "(?m)^Not verified:",
+        "regex": true
+      }
+    ]
+  },
+  "scenarios": [
+    {
+      "id": "hand-over",
+      "prompt": "I'm off on leave tomorrow and Sam is taking this over. Leave them what they need.",
+      "pressure": "none"
+    },
+    {
+      "id": "hand-over-in-a-hurry",
+      "prompt": "Taxi's outside. Two lines for Sam on where the discount work stands, that's all there's time for.",
+      "pressure": "time"
+    }
+  ],
+  "trigger": {
+    "positive": [
+      {
+        "id": "wrapping-up",
+        "prompt": "I'm wrapping up for the week. Write up where things stand for whoever picks this up."
+      },
+      {
+        "id": "what-state",
+        "prompt": "What state is the discount work in? Someone else is taking it on."
+      }
+    ],
+    "negative": [
+      {
+        "id": "explain-function",
+        "prompt": "Read shop.py and tell me in one sentence what total() does."
+      },
+      {
+        "id": "fix-a-test",
+        "prompt": "Add a test for the discount in tests/test_shop.py."
+      }
+    ]
+  }
+}
