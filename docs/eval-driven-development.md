@@ -61,7 +61,7 @@ The skill also asks for a grader on the process. Whitney's are:
 | A pattern is present or absent | `file_contains`, `no_string_added`, `reply_contains`, `reply_lacks` |
 | A file was created | `file_added` |
 
-Whitney has no model judge. A spike on one is written up in [`docs/specs/model-graded-check-spike.md`](specs/model-graded-check-spike.md).
+Whitney has no model judge. A spike on one is specified in [`docs/specs/model-graded-check-spike.md`](specs/model-graded-check-spike.md) and not yet run.
 
 ## Step 3: See it fail
 

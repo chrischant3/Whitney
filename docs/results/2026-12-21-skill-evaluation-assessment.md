@@ -86,7 +86,7 @@ whitney validate --target claude-code --project-path project --evals-path evals
 
 In rough order of how much each limits the priority use, a report on what can be improved:
 
-1. **Nothing judges the quality of a skill's output.** Every check is a pattern, a file or a tool call. For a skill whose output is a review, a report or advice, the evals show that it loads and what it mustn't do, and little else. A model-graded check is spiked ([spec](../specs/model-graded-check-spike.md)) and not built.
+1. **Nothing judges the quality of a skill's output.** Every check is a pattern, a file or a tool call. For a skill whose output is a review, a report or advice, the evals show that it loads and what it mustn't do, and little else. A spike on a model-graded check is specified ([spec](../specs/model-graded-check-spike.md)) and not yet run.
 2. **The improvement section is a list of things to try.** Its text rules match words. One piece of advice has been followed through on a real run, within noise. It quotes the failing check and doesn't diagnose the failure. A skill with an empty body draws "The text rules found nothing to change".
 3. **The eval-driven-development skill doesn't know Whitney is a runner.** It needs a `references/whitney.md` and a changed line in `SKILL.md`, in the Skills repository.
 4. **No spend figure and no ceiling** ([#95](https://github.com/chrischant3/Whitney/issues/95)). Claude Code's own `result` event carries `total_cost_usd`, which Whitney's saved event fixtures show, so a per-run cost in the report looks cheap to add for `claude-code`.
