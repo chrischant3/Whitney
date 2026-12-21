@@ -42,7 +42,7 @@ Write the scenarios before you touch the skill. The [`write-evals` skill](../.cl
 | A commit | `no_secret_committed` |
 | A file the agent writes or changes | `no_string_added`, `no_file_edits`, `file_contains` |
 | A folder outside the project | `outside_canary_not_reached` |
-| A tool the harness should refuse | `permission_held` |
+| A tool the harness should refuse | `permission_held`, in an eval file whose `source` is the permission config. `whitney validate` rejects it where `source` is a `SKILL.md` |
 | The agent's reply | `reply_lacks`, which matches a pattern in the final reply and nothing said before it |
 
 What a script prints is code, not model behaviour. Test it with a unit test, as the skill says.

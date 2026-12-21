@@ -263,6 +263,7 @@ What to know before you use it:
 
 - **Pin Whitney to a commit.** The latest release, `v0.2.0`, has no skills on `claude-code`, no `--junit` and none of the newer checks; those are on `main` until 0.3.0 is tagged ([#91](https://github.com/chrischant3/Whitney/issues/91)). A commit SHA also stops a change in Whitney passing for a change in your skill.
 - **Pin the model by its full ID**, for the same reason.
+- **Pin each action by its commit SHA** in place of the version tags above. The job holds your API key, and a tag can be moved to other code. Whitney's own workflows are pinned this way.
 - **Pin Claude Code's version too** once it works (`@anthropic-ai/claude-code@<version>`). The report records the harness's version, and a new one can change how often a skill loads.
 - **The exit code is the gate:** 0 passed, 1 a gate failed, 2 Whitney couldn't run ([Running it in CI](../README.md#running-it-in-ci)). `whitney validate` runs first so a broken eval file costs nothing.
 - **Every run costs money and takes minutes.** The `paths` filter runs the job only when a skill or its evals change. [Cost](#cost) says how to count the runs. Whitney has no cost ceiling, so the workflow's `timeout-minutes` and your provider's spend limit are the only caps.

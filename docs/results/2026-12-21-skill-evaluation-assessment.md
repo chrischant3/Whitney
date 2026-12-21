@@ -21,6 +21,8 @@ Whitney at `9d58f89` (main), Python 3.13, Linux.
 | 2b. The eval-driven-development skill drives it | **No.** The skill's own text says "Whitney: planned" and has no Whitney reference file, so an agent using it is never sent to Whitney | A change in the Skills repository, not this one |
 | 3. CI/CD | **Yes.** Exit codes, `--junit`, a report rebuilt from logs | The latest release, `v0.2.0`, lacks skills on `claude-code` and `--junit`, so CI must pin a commit until 0.3.0 ([#91](https://github.com/chrischant3/Whitney/issues/91)). No worked CI example for a skill existed |
 
+Since this was written, [chrischant3/Skills#46](https://github.com/chrischant3/Skills/pull/46) added the Whitney reference file, which changes row 2b and gap 3 below.
+
 ## What was run
 
 ### The loop, on a new skill
