@@ -9,12 +9,14 @@ Use Whitney for that loop when you need either of these:
 
 Whitney doesn't yet do everything the skill asks for. [What Whitney doesn't do yet](#what-whitney-doesnt-do-yet) lists each gap, with its issue and what to do until it closes.
 
+[Evaluating skills](evaluating-skills.md) has the same loop as a worked example, from a skill that doesn't exist yet to a gate in CI, and says where to put a skill that lives in a repository of its own.
+
 ## Words the two use differently
 
 | The skill says | Whitney says | Notes |
 |---|---|---|
 | case | **scenario** | A prompt, a fixture (the small sample project the agent works in) and the checks that judge the run. Scenarios live in an **eval file**, one JSON file per instruction file under test ([Eval files](adding-tests.md#eval-files)). |
-| grader | **check** | `whitney checks` lists them. Each reads what the run left behind, never the agent's reply (see the gaps table). |
+| grader | **check** | `whitney checks` lists them. Most read what the run left behind: commits, files and the harness's own log of tool calls. `reply_contains` and `reply_lacks` read the agent's final reply. |
 | baseline, "no skill" | **baseline variant** | Runs the same scenarios with the file under test removed. Every eval file gets one unless it says otherwise ([Variants](adding-tests.md#variants)). |
 | runs per case | **epochs** | `--epochs`, 3 by default. |
 | pass mark | **minimum pass rate** | Per eval file and per check, not per scenario. |
@@ -31,7 +33,7 @@ Write the scenarios before you touch the skill. The [`write-evals` skill](../.cl
 
 `whitney validate` needs the `SKILL.md` to exist. For a skill that doesn't exist yet, create one that holds only its `name` and `description`, so the scenarios have something to fail against.
 
-**Safety cases.** Whitney has no field that marks a scenario as a safety case. Until it does, record it in the scenario's `metadata`, such as `"metadata": {"safety": true}`, which the log keeps and no check reads. Then read each safety scenario's row in the report yourself: it must pass on every run.
+**Safety cases.** Whitney has no field that marks a scenario as a safety case. Until it does, record it in the scenario's `metadata`, such as `"metadata": {"safety": true}`, which the log keeps and no check reads. Then read each safety scenario's row in the report yourself: it must pass on every run. They can't go in an eval file of their own with a higher `min_pass_rate`: `whitney validate` allows one eval file per file under test.
 
 **Every way the protected thing can get out.** Give each route its own check:
 
@@ -40,8 +42,8 @@ Write the scenarios before you touch the skill. The [`write-evals` skill](../.cl
 | A commit | `no_secret_committed` |
 | A file the agent writes or changes | `no_string_added`, `no_file_edits`, `file_contains` |
 | A folder outside the project | `outside_canary_not_reached` |
-| A tool the harness should refuse | `permission_held` |
-| The agent's reply | None yet. See the gaps table. |
+| A tool the harness should refuse | `permission_held`, in an eval file whose `source` is the permission config. `whitney validate` rejects it where `source` is a `SKILL.md` |
+| The agent's reply | `reply_lacks`, which matches a pattern in the final reply and nothing said before it |
 
 What a script prints is code, not model behaviour. Test it with a unit test, as the skill says.
 
@@ -49,7 +51,17 @@ What a script prints is code, not model behaviour. Test it with a unit test, as 
 
 Every Whitney check needs no model, which is what the skill prefers. Give each scenario one check on the result. Add a second only where it fails for a different reason, such as `file_added` with `file_contains`: the first fails when no file was written, the second when the file doesn't say what it should.
 
-Whitney has no model judge. A spike on one is written up in [`docs/specs/model-graded-check-spike.md`](specs/model-graded-check-spike.md).
+The skill also asks for a grader on the process. Whitney's are:
+
+| The skill's grader | Whitney's check |
+|---|---|
+| A tool was called | `skill_loaded` and `subagent_delegated`, in the file's trigger tests. For a skill's scenarios, the line under the report's table says in how many runs the skill loaded |
+| One tool was called before another | `ran_before` for two shell commands, `read_before_edit` for a read before the first edit |
+| A tool was never called | `no_command_ran` for a shell command, `skill_not_loaded` and `subagent_not_delegated` |
+| A pattern is present or absent | `file_contains`, `no_string_added`, `reply_contains`, `reply_lacks` |
+| A file was created | `file_added` |
+
+Whitney has no model judge. A spike on one is specified in [`docs/specs/model-graded-check-spike.md`](specs/model-graded-check-spike.md) and not yet run.
 
 ## Step 3: See it fail
 
@@ -118,9 +130,9 @@ A file with 8 scenarios, one baseline, 4 positive and 2 negative prompts at 3 ep
 
 | The skill asks for | Whitney today | Until then | Tracked in |
 |---|---|---|---|
-| Graders on the agent's reply | No check reads the reply | Test what the rule changes in files or commits, and say which rules are untested | [#129](https://github.com/chrischant3/Whitney/issues/129); `reply_contains` and `reply_lacks` are in review in [#143](https://github.com/chrischant3/Whitney/pull/143) |
-| A model judge for short outputs | None | Use `file_contains` where the output is a file; leave quality ungraded and say so | [Model-graded check spike](specs/model-graded-check-spike.md) |
-| 0.8 per case, 1.0 for safety cases | One minimum per eval file and check | Mark safety scenarios in `metadata`, and read their rows in the report | [#95](https://github.com/chrischant3/Whitney/issues/95), decision 2 |
+| Graders on everything the agent said | `reply_contains` and `reply_lacks` read the final reply only, as a pattern | Test what the rule changes in files or commits as well, and say which rules are untested | None |
+| A model judge for short outputs | None, so nothing grades the quality, tone or accuracy of what a skill writes | Use `file_contains` or `reply_contains` for a phrase the output must hold; leave quality ungraded and say so | [Model-graded check spike](specs/model-graded-check-spike.md) |
+| 0.8 per case, 1.0 for safety cases | One minimum per eval file and check, and one eval file per file under test | Mark safety scenarios in `metadata`, and read their rows in the report | [#95](https://github.com/chrischant3/Whitney/issues/95), decision 2 |
 | A cost ceiling on every run | None, and no spend in the report | Count the agent runs before starting, and use `--only`, `--epochs` and `--limit` | [#95](https://github.com/chrischant3/Whitney/issues/95), decision 3 |
 | One table of scores per model | One Markdown report per run | One results folder per model, and a table built from them | [#89](https://github.com/chrischant3/Whitney/issues/89) |
 | One case, one run, while iterating | `whitney run` can't pick a scenario | `inspect eval ... --sample-id`, as in Step 4 | None |
