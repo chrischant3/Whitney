@@ -2,12 +2,12 @@
 
 import locale
 import os
-import shutil
 import tempfile
 from pathlib import Path
 
 import pytest
 
+from deletes import pytest_configure, pytest_runtest_protocol, remove_tree  # the two hooks turn the delete guard on
 from whitney import claude_code
 
 BLOCKING_HOOK = "#!/bin/sh\necho \"blocked by the user's own hook\" >&2\nexit 1\n"
@@ -30,8 +30,7 @@ def remove_reported_home(reported: str, prefix: str) -> None:
     inside = path.is_absolute() and not path.is_symlink() and path.parent.resolve() == temp
     if not inside or not path.name.startswith(prefix) or path.resolve() in (home, *home.parents):
         raise RuntimeError(f"refusing to remove {reported!r}: not a {prefix}* folder in {temp}, or it is or holds HOME")
-    # Checked, so errors may be ignored: a tool the agent left behind can still be writing there (#125).
-    shutil.rmtree(path, ignore_errors=True)
+    remove_tree(path, ignore_errors_because="a tool the agent left behind can still be writing there (#125)")
 
 
 @pytest.fixture(autouse=True)

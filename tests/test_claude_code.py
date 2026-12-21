@@ -10,7 +10,6 @@ controls from control.sh beside it.
 import asyncio
 import json
 import shlex
-import shutil
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -22,6 +21,7 @@ from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
 from conftest import clear_version_manager_env, install_fake_asdf, remove_reported_home
+from deletes import remove_tree
 from whitney import claude_code as claude_module
 from whitney.agent import RUN_STORE_KEY
 from whitney.checks import Evidence, registry
@@ -603,7 +603,7 @@ def in_temp():
 
     yield make
     for folder in made:  # made by mkdtemp above, never a path the code under test reported
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder, ignore_errors_because="the test may have removed it already")
 
 
 def test_a_mutant_that_hands_claude_the_callers_environment_leaves_that_home_alone(fake_claude, monkeypatch):

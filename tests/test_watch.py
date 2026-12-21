@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from deletes import remove_tree
 from whitney import watch
 from whitney.watch import Rule, WatchError, Watcher
 
@@ -567,12 +568,11 @@ def test_uninstall_with_no_settings_does_nothing(project):
 @pytest.fixture
 def short_dir():
     """A folder with a short path, so a socket in it stays within the length a Unix socket allows."""
-    import shutil
     import tempfile
 
     folder = Path(tempfile.mkdtemp(prefix="w", dir="/tmp"))
     yield folder
-    shutil.rmtree(folder, ignore_errors=True)
+    remove_tree(folder, ignore_errors_because="a watcher thread can still be closing its socket there")
 
 
 def test_the_socket_folder_is_made_private(tmp_path, short_dir, monkeypatch):

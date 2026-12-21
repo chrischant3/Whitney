@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from deletes import remove_tree
 from whitney import cli, tasks
 from whitney import validation as validate_module
 from whitney.evalfile import EvalFileError, load, under_test
@@ -1200,9 +1201,7 @@ def test_a_score_without_metadata_leaves_the_use_of_the_skill_unknown():
 
 
 def test_an_owner_problem_says_none_when_no_skill_is_staged(project):
-    import shutil
-
-    shutil.rmtree(project / ".kilo" / "skills")
+    remove_tree(project / ".kilo" / "skills")
     trigger = {"negative": [{"id": "a", "prompt": "p", "owner": "debugging"}]}
     path = write(project, eval_file(trigger=trigger))
 

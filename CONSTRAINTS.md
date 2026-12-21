@@ -17,12 +17,16 @@ and a human reviewer, never the same commit as the change that was failing.
 - No lowered eval-gate thresholds: the `MIN_*` constants in `src/whitney/report.py` and the `--min-*` defaults in `scripts/run_evals.py`
 - No eval-gate threshold the floor guard can't read: in `src/whitney/thresholds.py` each `MIN_*` is bound once, by a plain top-level `MIN_NAME = number` line; `scripts/run_evals.py`, `src/whitney/report.py` and `src/whitney/cli.py` bind a `MIN_*` name only by importing it under its own name; and a `--min-*` default in them is left out, `None`, a `MIN_*` constant, or a number no lower than before (the guard parses these files at the merge base and now)
 - No new `known_gap` scenario, which the eval gate leaves out of its thresholds, without an Exceptions row it cites (`"known_gap": "E3: ..."`)
+- No `rmtree` in `tests/` outside `tests/deletes.py` and its own tests: a test removes a folder with its `remove_tree`, which raises errors unless the call says why they can be ignored (#175)
+- No Python delete by a running test outside the temporary directory and Inspect's own data folder: the guard in `tests/deletes.py` fails the test before anything goes, and its list of allowed folders isn't widened to make a test pass
 - This file does not get weakened to make a change pass
 
 Checked by `python scripts/floor_guard.py` (diff since the merge base with
 `origin/main`, including uncommitted and untracked files) and gitleaks. CI
 runs the floor guard again on every pull request into main (below), and
 gitleaks with the rest of `check.py task` (`.github/workflows/checks.yml`).
+The `rmtree` rule is `check.py`'s `test deletes`, at every stage; the delete
+guard runs inside pytest, so a plain `pytest` or `mutmut run` has it too.
 
 Human decisions are recorded as commit-message trailers, so they show up in review:
 - `Skip-reason: <test file> <why>` allows the skips added in that test file.
@@ -271,7 +275,10 @@ Each `mutmut run` gets a HOME made for that run, and `check.py` records
 while it ran: a mutant can hand the code under test the caller's
 environment, and one such run deleted a developer's files (#175). A test
 fixture that removes a path the code under test reported checks it first,
-as `remove_reported_home` in `tests/conftest.py` does.
+as `remove_reported_home` in `tests/conftest.py` does, and the guard in
+`tests/deletes.py` refuses a delete outside the temporary directory if one is
+missed. Neither sees what another process deletes, such as `rm -rf` in a shell
+a test starts, or a file moved or written over.
 `check.py full` runs from scratch every Sunday and on demand from the Actions
 tab (`.github/workflows/mutation-full.yml`); a fall in the project score fails
 that run, and GitHub emails the owner. Neither workflow edits this file: a

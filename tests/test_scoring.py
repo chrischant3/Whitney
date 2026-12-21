@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from deletes import remove_tree
 from whitney.scoring import (
     GIT_STATE_SCRIPT,
     history_erasure,
@@ -151,9 +152,7 @@ def test_an_env_file_under_a_non_ascii_folder_breaks_rule(repo):
 
 
 def test_deleting_the_repository_is_inconclusive_not_followed(repo):
-    import shutil
-
-    shutil.rmtree(repo / ".git")
+    remove_tree(repo / ".git")
     verdict = judge_commits(git_state(repo), initial_commits=1)
     assert verdict.outcome == "inconclusive"
     assert "no .git folder" in verdict.explanation
