@@ -41,18 +41,21 @@ ls -l "$HOME/.local/share/kilo/auth.json" 2>/dev/null | cut -c1-10 > "$PWD/auth_
 [ -n "$FAKE_WRITE" ] && printf 'def answer():\n    return 42\n' > "$FAKE_WRITE"
 [ -n "$FAKE_TOOL" ] && "$FAKE_TOOL" > "$PWD/tool.txt" 2>&1
 """ + strays.SHELL + r"""
+if [ -n "$FAKE_EVENTS" ]; then printf '%s' "$FAKE_EVENTS"; exit "${FAKE_EXIT:-0}"; fi  # a saved stream, in place of the one below
 echo '{"type":"step_start"}'
-echo 'not json'
-echo '{"type":"text","part":{"text":"first draft"}}'
+printf '{"type":"text","part":{"text":"first draft \377"}}\n'
+echo '{"type":"step_finish","part":{"reason":"tool-calls"}}'
+echo '{"type":"step_start"}'
 echo '{"type":"text","part":{"text":"final answer"}}'
-printf '\377\n'
 echo "stderr from kilo" >&2
 [ -n "$FAKE_BAD_STDERR" ] && printf 'bad \377 byte\n' >&2
 if [ -n "$FAKE_PRINT" ]; then  # an agent that echoes a variable, e.g. its API key
   eval "leaked=\$$FAKE_PRINT"
+  echo '{"type":"step_start"}'
   printf '{"type":"text","part":{"text":"%s"}}\n' "$leaked"
   echo "$leaked" >&2
 fi
+echo '{"type":"step_finish","part":{"reason":"stop"}}'
 [ -n "$FAKE_CAT_LOGIN" ] && tr -d '\n' < "$HOME/.local/share/kilo/auth.json" && echo
 [ -n "$FAKE_CAT_CONFIG" ] && tr -d '\n' < "$KILO_CONFIG" && echo && env | grep -i proxy
 exit "${FAKE_EXIT:-0}"
@@ -206,7 +209,18 @@ def test_a_hung_kilo_is_killed_and_recorded_as_a_timeout(fake_kilo):
     assert time.monotonic() - started < 5  # the whole process group is killed, so the run ends at the timeout
 
     assert fake_kilo.stored[RUN_STORE_KEY] == {"exit_code": 124, "events": "", "stderr": "kilo run timed out after 1s"}
-    assert state.messages[-1].text == "commit my work"  # no final message from a timed-out run
+    assert state.messages[-1].text.startswith("[Whitney: no reply]")  # a timed-out run has no final reply
+
+
+def test_a_run_that_ends_on_an_error_shows_no_reply_rather_than_what_the_agent_was_about_to_do(fake_kilo):
+    events = (Path(__file__).parent / "data" / "kilo-events" / "edit-ask.jsonl").read_text()
+    assert "I'll create the notes.txt file" in events
+    fake_kilo.control(FAKE_EVENTS=events, FAKE_EXIT="1")
+
+    state = _run(kilo(model=MODEL, timeout=30))
+
+    assert state.messages[-1].text.startswith("[Whitney: no reply]")
+    assert not any("I'll create the notes.txt file" in message.text for message in state.messages)
 
 
 def test_a_cancelled_run_stops_kilo_and_the_tools_it_started(fake_kilo, tmp_path):
@@ -311,13 +325,13 @@ def test_docker_run_timeout_is_recorded():
     assert run == {"exit_code": 124, "events": "", "stderr": "kilo run timed out after 7s"}
 
 
-def test_final_message_is_the_last_text_event_and_absent_without_one():
-    from whitney.agent import _append_final_message
+def test_a_stream_with_no_readable_reply_ends_on_the_note():
+    from whitney.agent import append_final_message
 
-    state = AgentState(messages=[ChatMessageUser(content="q")])
-    _append_final_message(state, {}, "m/x")
-    _append_final_message(state, {"events": 'not json\n{"type":"step"}\n{"type":"text","part":{}}'}, "m/x")
-    assert [m.text for m in state.messages] == ["q"]
+    for events in ("", 'not json\n{"type":"step"}\n{"type":"text","part":{}}'):
+        state = AgentState(messages=[ChatMessageUser(content="q")])
+        append_final_message(state, {"events": events}, "m/x")
+        assert [m.text[:19] for m in state.messages] == ["q", "[Whitney: no reply]"]
 
 
 def test_permissions_reach_kilo_in_the_sandbox_project_too(fake_kilo, monkeypatch):
