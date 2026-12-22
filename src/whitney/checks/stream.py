@@ -50,7 +50,8 @@ in one step are taken in the order the step lists them, though the harness
 may have run them together.
 
 final_reply() reads the same streams for what the agent said when it
-stopped, for reply_contains and reply_lacks (whitney.checks.reply).
+stopped, for reply_contains and reply_lacks (whitney.checks.reply) and for
+the end of a local run's transcript (whitney.agent.append_final_message).
 """
 
 import re
@@ -61,6 +62,7 @@ from typing import Any, Literal
 from whitney.checks.skills import (
     CLAUDE_BLOCK_TYPES,
     CLAUDE_EVENT_TYPES,
+    EVENT_TYPES,
     _blocks,
     _caller,
     _claude_doubt,
@@ -312,12 +314,13 @@ def final_reply(events: str) -> str | None:
 
     On either harness a line that isn't one of its events, as the tool_calls
     readers count them, means no reply: it may have been the last result or step.
+    Kilo's `reasoning` events (the model's thinking, with --thinking) are skipped,
+    as is Claude Code's `rate_limit_event`, printed on a subscription token.
 
-    Two older readers take a final message from the same streams, for Inspect's
-    transcript only, and judge nothing: whitney.agent._append_final_message
-    (Kilo's last `text` event, from any step) and whitney.claude_code's
-    `final_text` (the last result, whatever its subtype). So a transcript can
-    show a message where these checks find no reply.
+    A local run's transcript ends on this reply too, or on a note that there is
+    none (whitney.agent.append_final_message). whitney.claude_code's
+    `final_text`, in the run's record, is the last result whatever its subtype,
+    and nothing judges it.
 
     Args:
         events: the harness's event stream, one JSON event a line.
@@ -331,7 +334,7 @@ def _claude_reply(events: str) -> str | None:
     """final_reply for Claude Code's stream."""
     last: dict = {}
     for line in events.splitlines():
-        event = _event(line, CLAUDE_EVENT_TYPES)
+        event = _event(line, (*CLAUDE_EVENT_TYPES, "rate_limit_event"))
         if event is None and line.strip():
             return None
         if event is not None and event["type"] == "result":
@@ -345,7 +348,7 @@ def _kilo_reply(events: str) -> str | None:
     """final_reply for Kilo's stream."""
     reply, step_texts, step_unreadable = None, [], False
     for line in events.splitlines():
-        event = _event(line)
+        event = _event(line, (*EVENT_TYPES, "reasoning"))  # `reasoning`: the model's thinking, printed with --thinking
         if event is None and line.strip():
             return None
         if event is None:

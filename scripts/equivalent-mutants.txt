@@ -6,8 +6,6 @@
 # hash still matches, and warns about entries that no longer match. The weekly full run still runs them.
 # Rewrite after a full run, once each survivor is explained in CONSTRAINTS.md:
 #     python scripts/check.py equivalent-mutants > scripts/equivalent-mutants.txt
-whitney.agent.x__append_final_message__mutmut_1 4ce54fb5744e
-whitney.agent.x__append_final_message__mutmut_8 4ce54fb5744e
 whitney.agent.x__run_with_overlay__mutmut_37 54058c43a23d
 whitney.agent.x__run_with_overlay__mutmut_39 54058c43a23d
 whitney.agent.x__run_with_overlay__mutmut_42 54058c43a23d

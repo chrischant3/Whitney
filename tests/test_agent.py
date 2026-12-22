@@ -7,7 +7,7 @@ import pytest
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
-from whitney.agent import COMPOSE_FILE, _append_final_message, _run_kilo, _run_local
+from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message
 
 # Above any pid Linux (whose limit is 4,194,304) or macOS (99,998) gives out, so killing the
 # process group the runner kills after a run (agent.run_process) finds no group.
@@ -35,11 +35,11 @@ def test_local_run_sets_pwd_to_sandbox_project():
     assert run["exit_code"] == 0
 
 
-def test_kilo_final_text_becomes_inspect_completion():
+def test_kilos_final_reply_becomes_inspect_completion():
     state = AgentState(messages=[ChatMessageUser(content="generate code")])
-    events = '{"type":"text","part":{"text":"```python\\nprint(1)\\n```"}}\n'
+    events = '{"type":"text","part":{"text":"```python\\nprint(1)\\n```"}}\n{"type":"step_finish","part":{"reason":"stop"}}\n'
 
-    _append_final_message(state, {"events": events}, "my-proxy/model-a")
+    append_final_message(state, {"events": events}, "my-proxy/model-a")
 
     assert state.output.completion == "```python\nprint(1)\n```"
 
