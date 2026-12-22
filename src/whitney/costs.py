@@ -41,14 +41,11 @@ def run_cost(events: str) -> float | None:
 
 
 def render_cost_markdown(logs: list) -> str:
-    """The report's Cost section for these logs: the total, the average and what they leave out. Empty if there were no runs."""
+    """The report's Cost section for these logs: the total, the average and what they leave out. Empty if no run recorded a cost."""
     runs = [run for log in logs for run in _runs(log)]
-    if not runs:
-        return ""
     priced = [run.usd for run in runs if run.usd is not None]
     if not priced:
-        ran = "this agent run recorded no cost" if len(runs) == 1 else f"none of these {len(runs)} agent runs recorded a cost"
-        return f"## Cost\n\nNot known: {ran}.\n"
+        return ""
     unpriced, subagents = len(runs) - len(priced), _subagents(runs)
     total = f"{'at least ' if unpriced or subagents else ''}{_shown(sum(priced))}"
     each = f"about ${sum(priced) / len(priced):.3f}"

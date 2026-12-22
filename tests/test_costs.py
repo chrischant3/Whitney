@@ -103,12 +103,9 @@ def test_a_kilo_subagent_makes_the_total_a_lower_bound():
     assert "1 used a subagent, whose cost Kilo doesn't report." in text
 
 
-def test_runs_that_all_recorded_no_cost_say_so_rather_than_nothing():
-    assert render_cost_markdown([log(None, "")]) == "## Cost\n\nNot known: none of these 2 agent runs recorded a cost.\n"
-
-
-def test_logs_with_no_runs_have_no_section():
-    assert render_cost_markdown([]) == ""
+@pytest.mark.parametrize("logs", [[], [log(None, "")]], ids=["no runs", "no run recorded a cost"])
+def test_with_no_figure_at_all_there_is_no_section(logs):
+    assert render_cost_markdown(logs) == ""
 
 
 def test_a_claude_subscription_isnt_billed_what_the_figure_says():

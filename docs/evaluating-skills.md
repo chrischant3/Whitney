@@ -278,7 +278,7 @@ What to know before you use it:
 
 ## Cost
 
-`whitney run ... --estimate` counts the agent runs and calls no model. It prices them at the average cost of the earlier runs of the same model and target in `--log-dir`, so point that at a folder you keep. With no earlier run it gives the count alone. The report's Cost section then says what the runs cost, by the harness's own figures; `whitney report` shows it for logs you already have. On `kilo` it is a lower bound when the agent used a subagent, whose cost Kilo doesn't print. On a Claude subscription token the figure is what the runs would have cost, and isn't a bill. Whitney has no ceiling, so check the estimate before you start. One eval file makes:
+`whitney run ... --estimate` counts the agent runs and calls no model. It prices them at the average cost of the earlier runs of the same model and target in `--log-dir`, so point that at a folder you keep. With no earlier run it gives the count alone. The report's Cost section then says what the runs cost, by the harness's own figures, and is left out when no run recorded one; `whitney report` shows it for logs you already have. On `kilo` it is a lower bound when the agent used a subagent, whose cost Kilo doesn't print. On a Claude subscription token the figure is what the runs would have cost, and isn't a bill. Whitney has no ceiling, so check the estimate before you start. One eval file makes:
 
 - each scenario × (1 + the number of variants) × epochs
 - plus each positive trigger prompt × 2 × epochs (the template and `trigger_control`)
