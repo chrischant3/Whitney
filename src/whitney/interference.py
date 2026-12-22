@@ -29,7 +29,7 @@ LOCAL_DATASET = ROOT / "dataset/ifevalcode_cleaned.jsonl"
 # otherwise run commands on the host. The same grants as the Harbor eval.
 IFEVALCODE_PERMISSIONS = HARBOR_PERMISSIONS
 SUPPORTED_LANGUAGES = ("cpp", "csharp", "java", "javascript", "php", "python", "shell", "typescript")
-# The languages whose check code inspect_evals 0.27.0 decodes with unicode_escape (scorer_check_code).
+# The languages whose check code inspect_evals 0.30.0 decodes with unicode_escape (scorer_check_code).
 UPSTREAM_DECODES = frozenset({"python", "cpp", "java", "csharp"})
 _BARE_QUOTE = re.compile(r'(?<!\\)"')
 IFEVALCODE_SYSTEM_PROMPT = """You are an expert programmer. You will be given a task description with specific constraints and requirements. Write code in {language} that solves the problem while adhering to all the specified constraints.
@@ -196,7 +196,7 @@ def _load_records(path: Path, languages: set[str], limit: int | None) -> tuple[l
 def scorer_check_code(language: str, check_code: str) -> str:
     """The check code to give the upstream scorer so the sandbox gets the row's code.
 
-    inspect_evals 0.27.0's post-processors for UPSTREAM_DECODES languages run
+    inspect_evals 0.30.0's post-processors for UPSTREAM_DECODES languages run
     the check code through `unicode_escape` before writing it to the sandbox.
     That repairs rows the dataset over-escaped (`\\"` where `"` was meant) but
     breaks rows already valid as written (row 505's `'<>&\\"\\''` loses its

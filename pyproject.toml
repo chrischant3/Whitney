@@ -7,9 +7,10 @@ license = "MIT"
 license-files = ["LICENSE"]
 # Pinned to the versions the Phase 0 spikes ran on; bump deliberately and re-run the spikes.
 dependencies = [
-    "inspect-ai==0.3.287",
+    # 0.3.292 gave the private sandboxenv_context a required task_dir, which two test files call without (#166)
+    "inspect-ai==0.3.291",
     "pydantic>=2,<3",  # scenario validation; already required by inspect-ai
-    "agent-client-protocol>=0.12,<1",  # inspect-ai 0.3.287 imports acp.helpers, which 1.0.0 removed, and doesn't bound it
+    "agent-client-protocol>=0.12,<1",  # held below 1 by tests/test_packaging.py; inspect-ai stopped importing acp.helpers, which 1.0.0 removed, in 0.3.289
 ]
 
 [project.scripts]
@@ -23,21 +24,22 @@ dev = [
     "pytest==9.2.0",
     # CONSTRAINTS.md checks (scripts/check.py)
     "pytest-cov==7.1.0",
-    "diff-cover==11.0.0",
+    "diff-cover==12.0.0",
+    # 3.9.0 clears the cached verdict of every mutant an edited test covers, which `check.py task` judges (#166)
     "mutmut==3.8.1",
     # Runs check.py's test-and-coverage step on every core (`-n auto`); pytest-cov combines the workers' coverage
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     # mutmut's runs only (`[tool.mutmut]` below): fails a test a looping mutant never lets finish
     "pytest-timeout==2.4.0",
     # The user journeys in tests/journeys/ are Gherkin .feature files that run as tests, so the journeys a reader
     # sees and the behaviour the suite checks are one text
     "pytest-bdd==9.0.1",
-    # pytest-bdd's Gherkin parser, held at a release more than two weeks old (43.0.0 came out 2026-11-13)
-    "gherkin-official==42.0.1",
+    # pytest-bdd's Gherkin parser, held at a release more than two weeks old (43.1.1 came out 2026-12-14)
+    "gherkin-official==43.1.0",
 ]
-ifevalcode = ["inspect-evals[ifevalcode]==0.27.0"]  # supplies the IFEvalCode scorer, so pinned like inspect-ai
+ifevalcode = ["inspect-evals[ifevalcode]==0.30.0"]  # supplies the IFEvalCode scorer, so pinned like inspect-ai
 gateway = ["openai>=1", "anthropic>=2"]  # Docker mode: Inspect's bridge serves Kilo's OpenAI- or Anthropic-format calls, and Claude Code's
-harbor = ["inspect-harbor==1.0.0"]
+harbor = ["inspect-harbor==1.0.1"]
 
 [build-system]
 requires = ["setuptools>=69"]
