@@ -27,7 +27,9 @@ jobs:
   full:
     name: check.py full
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # The 2026-12-20 run was cancelled at 90 minutes with about 10% of the mutants unchecked (#166).
+    # Sharding this run, as checks.yml's is, comes later.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
