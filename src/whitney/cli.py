@@ -82,6 +82,7 @@ from whitney.tasks import _whitney_version, scenario_eval, why_not_applies
 from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
 from whitney.validation import (
     ValidationResult,
+    claude_wildcard_warnings,
     permission_warnings,
     skill_copy_warnings,
     skill_warnings,
@@ -316,7 +317,11 @@ def validate(
     (validation.skill_warnings), whether or not an eval file tests a skill,
     about permission rules (validation.permission_warnings), and about a
     declared variant that leaves a copy of its skill staged
-    (validation.skill_copy_warnings). Nothing is printed.
+    (validation.skill_copy_warnings). For the claude-code target it warns
+    about a rule with a wildcard before its end
+    (validation.claude_wildcard_warnings) and about staged files a setup
+    leaves untracked (validation.untracked_instruction_warnings). Nothing
+    is printed.
 
     Args:
         project_path: the project whose config and instruction files are under test; read, never written.
@@ -342,11 +347,12 @@ def validate(
         applicable = [f for f in result.files if why_not_run(f, each, checks) is None]
         if applicable:
             result.problems += validate_project(applicable, project, each, evals_path=evals)
-        if each == "kilo":  # only Kilo runs stage skills, and only Kilo's permission rules are tested
+        if each == "kilo":  # each of these reads the skills or the config as a Kilo run stages them
             result.warnings += skill_warnings(project, evals_path=evals)
             result.warnings += permission_warnings(applicable, project, evals_path=evals)
             result.warnings += skill_copy_warnings(applicable, project, evals_path=evals)
         if each == "claude-code":
+            result.warnings += claude_wildcard_warnings(applicable)
             result.warnings += untracked_instruction_warnings(applicable, project, evals_path=evals)
     return result
 

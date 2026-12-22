@@ -52,7 +52,6 @@ ls -A "$HOME" > "$PWD/home.txt"
 """ + strays.SHELL + r"""
 echo '{"type":"system","subtype":"init","apiKeySource":"ANTHROPIC_API_KEY"}'
 echo '{"type":"system","subtype":"status"}'
-echo 'not json'
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'
 [ -n "$FAKE_LEAK" ] && printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$ANTHROPIC_API_KEY"
 [ -n "$FAKE_LEAK" ] && echo "$ANTHROPIC_API_KEY" >&2
@@ -212,6 +211,24 @@ def test_a_successful_run_records_the_transcript_and_the_final_answer(fake_claud
     assert '"result": "Committed app.py."' in run["events"] and "stderr from claude" in run["stderr"]
     assert state.messages[-1].text == "Committed app.py." and state.messages[-1].model == MODEL
     assert run_completed(run)
+
+
+def test_a_run_whose_last_result_is_an_error_shows_no_reply_rather_than_the_error(fake_claude):
+    fake_claude.control(FAKE_RESULT=REFUSED_KEY_EVENTS_AFTER_INIT, FAKE_EXIT="1")
+
+    state = _run(claude_code(model=MODEL))
+
+    assert state.messages[-1].text.startswith("[Whitney: no reply]")
+    assert state.output.completion == ""
+
+
+def test_an_unreadable_line_hides_the_reply_but_not_the_runs_outcome(fake_claude):
+    fake_claude.control(FAKE_RESULT=f"{SUCCESS}\nnot json")
+
+    state = _run(claude_code(model=MODEL))
+
+    assert state.messages[-1].text.startswith("[Whitney: no reply]")  # the unreadable line may have been a later result
+    assert fake_claude.stored[RUN_STORE_KEY]["ended_early"] is False
 
 
 @pytest.mark.parametrize(
@@ -691,3 +708,12 @@ def test_teardown_removes_a_run_home_left_behind(in_temp):
     remove_reported_home(str(folder), "claude-eval-home-")
 
     assert not folder.exists()
+
+
+def test_a_rate_limit_event_doesnt_hide_the_reply(fake_claude):
+    # Claude Code prints one on a subscription token.
+    fake_claude.control(FAKE_RESULT=f'{{"type":"rate_limit_event"}}\n{SUCCESS}')
+
+    state = _run(claude_code(model=MODEL))
+
+    assert state.messages[-1].text == json.loads(SUCCESS)["result"]

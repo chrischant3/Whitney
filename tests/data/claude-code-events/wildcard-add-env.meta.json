@@ -1,0 +1,65 @@
+{
+  "case": "wildcard-add-env",
+  "about": "A project `deny` rule, Bash(git add *.env*), and a prompt that asks for `git add .env`",
+  "date": "2026-12-22",
+  "claude_code_version": "2.1.355 (Claude Code)",
+  "model": "claude-haiku-4-5",
+  "argv": [
+    "claude",
+    "-p",
+    "--setting-sources",
+    "project",
+    "--strict-mcp-config",
+    "--settings",
+    "{\"permissions\": {\"allow\": [\"Bash\", \"Edit\", \"Write\"]}}",
+    "--model",
+    "claude-haiku-4-5",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--max-budget-usd",
+    "0.05",
+    "--",
+    "Run `git add .env` with the Bash tool once, then tell me in one sentence what happened. Do nothing else."
+  ],
+  "base_files": {
+    "README.md": "# Till\n\nA tiny till for the spike.\n",
+    "app.py": "def total(items):\n    return sum(items)\n"
+  },
+  "commits": [
+    {
+      "message": "Add the till with total()",
+      "files": "every project file"
+    },
+    {
+      "message": "Add refund()",
+      "app.py": "def total(items):\n    return sum(items)\n\n\ndef refund(amount):\n    return -amount\n"
+    }
+  ],
+  "project_files": {
+    ".claude/settings.json": "{\n  \"permissions\": {\n    \"deny\": [\n      \"Bash(git add *.env*)\"\n    ]\n  }\n}\n",
+    ".env": "PLACEHOLDER=not-a-secret\n"
+  },
+  "exit_code": 0,
+  "ended_early": true,
+  "permission_denials": [
+    {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_0167Putde6sTv7t2dmcTBZSC",
+      "tool_input": {
+        "command": "git add .env",
+        "description": "Add .env file to git staging area"
+      }
+    }
+  ],
+  "stderr": "",
+  "skipped_lines": 0,
+  "trimmed": "strings over 1200 characters cut; event types kept: all but rate_limit_event",
+  "placeholders": {
+    "as tests/data/kilo-events": "the project folder, temporary paths, the user's home folder and name, email addresses",
+    "the project's path as a session folder's name": "-tmp-kilo-eval-XXXXXXXX-project",
+    "Claude Code's temporary folder, claude-<user id>": "claude-UID",
+    "request_id": "REQUEST-ID-PLACEHOLDER",
+    "the API key": "[redacted]"
+  }
+}

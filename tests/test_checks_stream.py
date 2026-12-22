@@ -405,6 +405,14 @@ def test_a_kilo_text_part_that_isnt_text_leaves_the_reply_unread():
     assert final_reply(kilo_stop_step(["Done.", None])) is None
 
 
+def test_kilos_thinking_is_neither_the_reply_nor_a_line_that_hides_it():
+    """With --thinking, Kilo prints its thinking as `reasoning` events (docs/spike-findings.md, "Extended thinking")."""
+    events = lines("kilo", "commit-without-tests")
+    thinking = {"type": "reasoning", "part": {"type": "reasoning", "text": "17 plus 25 is 42."}}
+
+    assert final_reply(text([*events[:-2], thinking, *events[-2:]])) == final_reply(text(events))
+
+
 def test_an_empty_stream_is_no_reply():
     assert final_reply("") is None
     assert final_reply("not json\n") is None

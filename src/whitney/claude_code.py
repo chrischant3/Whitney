@@ -28,13 +28,13 @@ from pathlib import Path
 
 from inspect_ai.agent import Agent, AgentState, agent, sandbox_agent_bridge
 from inspect_ai.log import transcript
-from inspect_ai.model import ChatMessageAssistant
 from inspect_ai.util import sandbox, store
 
 from whitney import capture, capture_proxy
 from whitney.agent import (
     PROJECT_DIR,
     RUN_STORE_KEY,
+    append_final_message,
     check_no_inherited_instructions,
     copy_outputs,
     redact,
@@ -197,8 +197,7 @@ def claude_code(
                         sbox, project_dir, local_output_targets
                     )
         store().set(RUN_STORE_KEY, run)
-        if run.get("final_text"):
-            state.messages.append(ChatMessageAssistant(content=run["final_text"], model=model))
+        append_final_message(state, run, model)
         return state
 
     return execute_in_docker if execution == "docker" else execute
@@ -288,9 +287,10 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
     turn ending, then the answer once the subagent finished
     (docs/spike-findings.md, Claude Code 2.1.322). So permission_denials
     gathers every result event's list, once per tool_use_id, and final_text
-    is the last one's text. ended_early is True unless every result event
-    reports success and none lists a denial: a denial means the harness, not
-    the agent, decided. auth_failed, present only when True, says a result
+    is the last one's text, even an error's. It's only kept in the record: the
+    transcript ends on whitney.checks.stream.final_reply. ended_early is True
+    unless every result event reports success and none lists a denial: a denial
+    means the harness, not the agent, decided. auth_failed, present only when True, says a result
     event reports the API's 401: the key was refused, at the start or later.
 
     One kind of denial doesn't count: a skill that `asked_for`, the eval
