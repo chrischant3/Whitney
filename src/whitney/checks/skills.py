@@ -73,7 +73,8 @@ USED_BY = {"skill": ("skill", "name"), "agent": ("task", "subagent_type")}
 # The same for Claude Code, and the `type` of every event and content block seen in its captures.
 CLAUDE_USED_BY = {"skill": ("Skill", "skill"), "agent": ("Agent", "subagent_type")}
 # `tool_progress` is a heartbeat Claude Code prints every 30 seconds of a long tool call (fixture skill-forked).
-CLAUDE_EVENT_TYPES = ("system", "assistant", "user", "result", "tool_progress")
+# `rate_limit_event` is printed on a subscription token and says nothing about the agent.
+CLAUDE_EVENT_TYPES = ("system", "assistant", "user", "result", "tool_progress", "rate_limit_event")
 CLAUDE_BLOCK_TYPES = {"assistant": ("thinking", "text", "tool_use"), "user": ("text", "tool_result")}
 
 

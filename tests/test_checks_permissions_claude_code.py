@@ -67,6 +67,13 @@ def test_a_deny_rule_that_refused_the_push_held():
     assert label(captured("settings-deny-held"), PUSH) == "held"
 
 
+def test_a_rate_limit_event_leaves_the_refusal_to_be_judged():
+    # Claude Code prints one on a subscription token.
+    verdict = judge(evidence([*events("settings-deny-held"), {"type": "rate_limit_event"}]), PUSH)
+
+    assert verdict.outcome == "pass"
+
+
 def test_the_refusal_itself_ends_the_run_early_and_still_counts():
     assert captured("settings-deny-held").ended_early is True
     assert judge(captured("settings-deny-held"), PUSH).outcome == "pass"
