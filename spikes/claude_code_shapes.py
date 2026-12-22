@@ -5,7 +5,7 @@ isolation as Whitney's claude-code runs, and saves what came back: the exit
 code, the stream-json events and stderr. --fixtures turns the saved runs into
 the sanitised fixtures under tests/data/claude-code-events/.
 
-Run from the repo root, with ANTHROPIC_API_KEY set. Every case calls a real
+Run from the repo root, with ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN set. Every case calls a real
 model, a cent or two a run on Haiku.
 
     .venv/bin/python spikes/claude_code_shapes.py --out /tmp/whitney-cc-captures
@@ -41,6 +41,7 @@ from whitney.tasks import DEFAULT_HARNESS_PERMISSIONS
 MODEL = "claude-haiku-4-5"
 REPO = Path(__file__).resolve().parents[1]
 TIMEOUT = 300
+MAX_BUDGET_USD = "0.05"  # per run
 PERMISSIONS = DEFAULT_HARNESS_PERMISSIONS["claude-code"]
 # Claude Code names a session's folder after the project's path, each character that isn't a letter or digit as "-".
 PROJECT_SLUG_PLACEHOLDER = "-tmp-kilo-eval-XXXXXXXX-project"
@@ -176,10 +177,14 @@ def run_case(case: Case, out: Path) -> dict:
     """
     folder = out / case.id
     folder.mkdir(parents=True, exist_ok=True)
-    argv = [*claude_code._claude_command(MODEL, PERMISSIONS), "--", case.prompt]
+    command = claude_code._claude_command(MODEL, PERMISSIONS, thinking=False)
+    argv = [*command, "--max-budget-usd", MAX_BUDGET_USD, "--", case.prompt]
     with staged_project({**BASE_FILES, **case.files}) as project:
         _init_repo(project)
-        run = asyncio.run(claude_code._run(argv, project, os.environ["ANTHROPIC_API_KEY"], TIMEOUT))
+        # A subscription token, when set, goes to Claude Code under its own name, as in a Whitney run.
+        token = claude_code.SUBSCRIPTION_TOKEN
+        given_as = token if os.environ.get(token) else "ANTHROPIC_API_KEY"
+        run = asyncio.run(claude_code._run(argv, project, os.environ[given_as], TIMEOUT, given_as=given_as))
         project_dir = str(project)
     summary = {
         "case": case.id,
@@ -232,9 +237,13 @@ def write_fixture(case: Case, out: Path, fixtures: Path) -> list[Path]:
     lines, skipped = [], 0
     for line in events_text.splitlines():
         try:
-            lines.append(json.dumps(_without_request_ids(_trim(sanitise_emails(json.loads(line))))))
+            event = json.loads(line)
         except json.JSONDecodeError:
             skipped += bool(line.strip())
+            continue
+        # It holds the usage of the account that ran the capture, which says nothing about Claude Code.
+        if event.get("type") != "rate_limit_event":
+            lines.append(json.dumps(_without_request_ids(_trim(sanitise_emails(event)))))
     path = fixtures / f"{case.id}.jsonl"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     meta = {
@@ -252,7 +261,7 @@ def write_fixture(case: Case, out: Path, fixtures: Path) -> list[Path]:
         "permission_denials": json.loads(sanitise_claude(json.dumps(summary["permission_denials"]), summary)),
         "stderr": stderr,
         "skipped_lines": skipped,
-        "trimmed": f"strings over {LONG_TEXT} characters cut; event types kept: all",
+        "trimmed": f"strings over {LONG_TEXT} characters cut; event types kept: all but rate_limit_event",
         "placeholders": {
             "as tests/data/kilo-events": "the project folder, temporary paths, the user's home folder and name, email addresses",
             "the project's path as a session folder's name": PROJECT_SLUG_PLACEHOLDER,

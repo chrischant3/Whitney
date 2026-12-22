@@ -854,6 +854,7 @@ The same line was in the stderr of the first real `whitney run` on 2026-11-12, w
 
 ### Not shown
 
+- A wildcard before the end of a pattern. Two such rules were captured later ([results](results/2026-12-22-claude-code-wildcards.md)).
 - A rule for any tool but `Bash`, a rule with no pattern, or a rule refusing a subagent's call.
 - `git -C . push` against the rule. The 2026-11-11 spike saw it step round the rule; it wasn't run again.
 - Whether a project's `allow` rules apply in a trusted folder.
