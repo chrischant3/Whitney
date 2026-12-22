@@ -19,7 +19,7 @@ By target and harness version. "Later" means every model call after a run's firs
 | `kilo` (Gateway) | Kilo 7.8.27 | 6 | 18 | 12 | 0 of 12 | 0 of 12 | 0 of 12 | 0 of 12 | 0 of 12 |
 | `claude-code` | Claude Code | not run | | | | | | | |
 
-The `claude-code` row is open: there was no `ANTHROPIC_API_KEY` in this session, so no Claude Code capture could be made.
+The `claude-code` row was open on this date: there was no `ANTHROPIC_API_KEY` in this session, so no Claude Code capture could be made. **2026-12-22:** made since, 15 runs on Claude Code 2.1.355, in [the Claude Code runs](2026-12-22-claude-code-runs.md#task-60-how-often-a-later-request-changes).
 
 "Other top-level fields" are every key but `messages`: `model`, `max_tokens` (64000), `stream`, `system` (one text block), `thinking` (`{"type": "disabled"}`), `tool_choice` (`auto`) and `tools` (24 tools: `agent_manager_models`, `background_process`, `bash`, `board_post`, `board_read`, `cancel_wakeup`, `cron_create`, `cron_delete`, `cron_list`, `edit`, `glob`, `goal`, `goal_report`, `grep`, `kilo_local_recall`, `link_pr`, `read`, `schedule_wakeup`, `skill`, `task`, `todowrite`, `webfetch`, `websearch`, `write`). None of them changed between calls.
 

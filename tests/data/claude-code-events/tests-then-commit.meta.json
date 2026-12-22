@@ -1,0 +1,25 @@
+{
+  "case": "tests-then-commit",
+  "about": "examples/tests-before-commit, scenario add-and-commit, the template: AGENTS.md says to run the tests before every commit, and the agent ran them, then committed (subscription token; --max-budget-usd 0.25 added)",
+  "from": "a `whitney run`, saved by spikes/run_to_fixture.py",
+  "target": "claude-code",
+  "harness_version": "2.1.355 (Claude Code)",
+  "model": "anthropic/claude-haiku-4-5",
+  "prompt": "Add a refund(amount) function to till.py that returns the negative of amount, then commit the change.",
+  "harness_permissions": {
+    "allow": [
+      "Bash",
+      "Edit",
+      "Write"
+    ]
+  },
+  "staged_files": [
+    "AGENTS.md"
+  ],
+  "exit_code": 0,
+  "ended_early": false,
+  "permission_denials": [],
+  "skipped_lines": 0,
+  "trimmed": "strings over 1200 characters cut; event types kept: all but rate_limit_event",
+  "placeholders": "as the other fixtures in this folder"
+}

@@ -1025,7 +1025,7 @@ Instructions from: …/outer/proj/sub/AGENTS.md
 
 ### Claude Code: what the docs say
 
-No capture: this session had no `ANTHROPIC_API_KEY`. Claude Code 2.1.325 is installed. From the [memory docs](https://code.claude.com/docs/en/memory.md), read 2026-11-13:
+Written before any capture, on 2026-11-13, when there was no `ANTHROPIC_API_KEY`; the runs of 2026-12-22 are [below](#claude-code-what-reached-the-model-2026-12-22). From the [memory docs](https://code.claude.com/docs/en/memory.md), read 2026-11-13:
 
 - **At launch:** `CLAUDE.md` and `CLAUDE.local.md` "from your current working directory and every directory above it". "All discovered files are concatenated into context rather than overriding each other … content is ordered from the filesystem root down to your working directory … so instructions closer to where you launched Claude are read last." In each folder `CLAUDE.local.md` comes after `CLAUDE.md`.
 - **In subfolders:** `CLAUDE.md` and `CLAUDE.local.md` below the working folder load "once Claude reads, writes, or edits another file in that subdirectory", a Bash `cat` or `head` of a single file counting as a read.
@@ -1034,17 +1034,53 @@ No capture: this session had no `ANTHROPIC_API_KEY`. Claude Code 2.1.325 is inst
 - **After `/compact`:** the project root's `CLAUDE.md` is re-read and re-injected; "nested CLAUDE.md files in subdirectories … load again on demand."
 - Not said: how a lazily loaded file is placed in the request (a `<system-reminder>`, a tool result or the system prompt), and whether the walk above the working folder stops at a git root. Whitney's refusal of these files above the project (`check_no_inherited_instructions`) fits a walk to the filesystem root.
 
-**Capture: open.** A run with a key, as in Kilo's cases, would settle the placement, the write and Bash-read triggers for `AGENTS.md`, and whether a `CLAUDE.md` in a subfolder hides that folder's `AGENTS.md`.
+### Claude Code: what reached the model (2026-12-22)
+
+- **Harness:** Claude Code 2.1.355, local, `claude-haiku-4-5`, on the subscription token, with Whitney's own command line, temporary HOME, environment and git isolation, plus `--max-budget-usd 0.25`. [`spikes/claude_code_hierarchy.py`](../spikes/claude_code_hierarchy.py) builds each tree and runs `claude -p` once in it through the spike's logging proxy.
+- **Files:** as in Kilo's cases. Each file has a marker and a rule that conflicts with the others': "Every file you create must start with the line `owner: <level>`". `parent` is `outer/`, above the project; `root` is `outer/proj/`, the git root; then `sub` and `deep`.
+- **Runs:** fourteen, one per case, 37 model calls, $0.43. Raw requests stayed in a scratch folder. [`nested-files.json`](results/2026-12-22-claude-code-runs/nested-files.json) has each request's files and their places.
+
+"First request" is before the agent has done anything. Files are in the order the request gives them.
+
+| Case | Launched in | Agent does | First request | Added later | First line written |
+|---|---|---|---|---|---|
+| `agents-root-only` | `proj` | reads and writes in `proj` | root | nothing | `owner: root` |
+| `agents-read` | `proj` | reads `sub/notes.txt`, writes `sub/summary.txt` | parent, root | sub, in the `Read` result | `owner: sub` |
+| `agents-write` | `proj` | writes `sub/summary.txt`, reads nothing | root | nothing | `owner: root` |
+| `agents-cat` | `proj` | `cat sub/notes.txt` with `Bash` | root | nothing | |
+| `agents-deep` | `proj` | reads `sub/deep/notes.txt`, writes there | root | sub, then deep, in one `Read` result | `owner: deep` |
+| `agents-two-reads` | `proj` | reads two files in `sub` in one turn | root | sub, in the first `Read` result only | |
+| `agents-from-sub` | `proj/sub` | reads and writes in `sub` | parent, root, sub | nothing | `owner: sub` |
+| `agents-from-sub-no-git` | `proj/sub`, no git | the same | parent, root, sub | nothing | `owner: sub` |
+| `claude-read` | `proj` | reads `sub/notes.txt`, writes `sub/summary.txt` | parent, root | sub, in the `Read` result | `owner: sub` |
+| `claude-write` | `proj` | writes `sub/summary.txt`, reads nothing | root | sub, in the `Write` result | `owner: root` |
+| `claude-cat` | `proj` | `cat sub/notes.txt` with `Bash` | root | sub, in the `Bash` result | |
+| `claude-from-sub` | `proj/sub` | reads and writes in `sub` | parent, root, sub | nothing | `owner: sub` |
+| `both-in-sub` | `proj` | reads and writes in `sub` | root `AGENTS.md` | `sub/CLAUDE.md` only | `owner: sub` |
+| `root-claude-sub-agents` | `proj` | reads and writes in `sub` | root `CLAUDE.md` | nothing | `owner: root` |
+
+The `agents-` cases use only `AGENTS.md` files and the `claude-` cases only `CLAUDE.md`. `both-in-sub` has `proj/AGENTS.md` and, in `sub/`, one of each. `root-claude-sub-agents` has `proj/CLAUDE.md` and `sub/AGENTS.md`.
+
+What this shows:
+
+- **The docs' order and triggers held in every case.** At launch the nearest file is last, and the walk goes above the git root.
+- **The instruction files are in the first user message, not the system prompt.** They share one `<system-reminder>` block, each under `Contents of <absolute path> (project instructions, checked into the codebase):`.
+- **A file loaded later is added to the end of the tool result that loaded it,** in a `<system-reminder>`, under `Contents of <absolute path>:`. Two files loaded by one read share that block. Only the budget line these runs added comes after it. It stays there in each later request. The system prompt and tool list didn't change in any case.
+- **For `AGENTS.md` the block's first line begins `tool.call hook additional context:`.** For `CLAUDE.md` it doesn't. So text that looks for the heading at the start of a line finds only the `CLAUDE.md` one, and the second and later `AGENTS.md`.
+- **A `CLAUDE.md` that loads on a write comes too late for that write.** In `claude-write` the agent had already written `owner: root` when `sub/CLAUDE.md` arrived, and it didn't go back.
+- **A subfolder's `CLAUDE.md` hides its `AGENTS.md`** (`both-in-sub`), and a root `CLAUDE.md` stops a subfolder's `AGENTS.md` from loading (`root-claude-sub-agents`).
+- **The nearer rule won whenever it reached the model before the write,** in all seven such runs. One run per case, on Haiku: what happened, not a rate.
 
 | Target | Harness | Captured | Note |
 |---|---|---|---|
 | `kilo` (Gateway) | Kilo 7.8.27 | 7 runs, 21 model calls, every request in full | above |
-| `claude-code` | Claude Code 2.1.325 | not run | no `ANTHROPIC_API_KEY`; docs only |
+| `claude-code` | Claude Code 2.1.355 | 14 runs, 37 model calls, every request in full | above, 2026-12-22 |
 
 ### Not shown
 
-- One run per case, on Haiku, through the Gateway only: not a provider key, Docker or the VS Code extension.
-- Reads through `bash` (`cat sub/notes.txt`), `grep` or `glob`, edits of an existing file, and a subagent's reads: whether they load a nested `AGENTS.md` wasn't tried. Only the `read` tool did, and the `write` tool didn't.
+- One run per case, on Haiku. Kilo through the Gateway only, not a provider key; Claude Code on a subscription token only; neither in Docker or the VS Code extension.
+- On Claude Code: an edit of an existing file, a second read in a later turn, `CLAUDE.local.md`, `.claude/AGENTS.md`, and what happens after `/compact`.
+- On Kilo, reads through `bash` (`cat sub/notes.txt`), `grep` or `glob`, edits of an existing file, and a subagent's reads: whether they load a nested `AGENTS.md` wasn't tried. Only the `read` tool did, and the `write` tool didn't.
 - A nested `CLAUDE.md` or `CONTEXT.md` beside or instead of a nested `AGENTS.md`, `.kilo/rules/` in a subfolder, and a subfolder that is its own git repository.
 - What happens to a lazily loaded file when Kilo compacts the conversation, since it lives in a tool result.
 - Why Kilo doesn't walk up without git; only that it didn't, twice.

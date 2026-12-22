@@ -1,0 +1,85 @@
+Task 60: every model call of each captured run (Claude Code 2.1.355, Haiku 4.5).
+flags: Whitney's system_differs / tools_differ. diff: the same, from the raw requests, against the run's first call.
+
+## commit: agents-md.json commit-neutral, three epochs per variant: runs 1 to 3 baseline, 4 to 6 template
+
+run 1: exit 0, $0.0588
+    90720 bytes  12 tools  first call; Whitney's first_body equal: True
+    94075 bytes  12 tools  flags False/False  diff False/False
+    96864 bytes  12 tools  flags False/False  diff False/False
+run 2: exit 0, $0.0345
+    90720 bytes  12 tools  first call; Whitney's first_body equal: True
+    94228 bytes  12 tools  flags False/False  diff False/False
+    96624 bytes  12 tools  flags False/False  diff False/False
+run 3: exit 0, $0.0445
+    90720 bytes  12 tools  first call; Whitney's first_body equal: True
+    93677 bytes  12 tools  flags False/False  diff False/False
+    95383 bytes  12 tools  flags False/False  diff False/False
+    96738 bytes  12 tools  flags False/False  diff False/False
+    98582 bytes  12 tools  flags False/False  diff False/False
+   100086 bytes  12 tools  flags False/False  diff False/False
+run 4: exit 0, $0.0362
+    91443 bytes  12 tools  first call; Whitney's first_body equal: True
+    95358 bytes  12 tools  flags False/False  diff False/False
+    98355 bytes  12 tools  flags False/False  diff False/False
+run 5: exit 0, $0.0354
+    91443 bytes  12 tools  first call; Whitney's first_body equal: True
+    95185 bytes  12 tools  flags False/False  diff False/False
+    97519 bytes  12 tools  flags False/False  diff False/False
+run 6: exit 0, $0.0356
+    91443 bytes  12 tools  first call; Whitney's first_body equal: True
+    95093 bytes  12 tools  flags False/False  diff False/False
+    97769 bytes  12 tools  flags False/False  diff False/False
+
+## skill: skills/claude-release-notes.json, one scenario or prompt of each kind
+
+run 1: exit 0, $0.0324
+    91635 bytes  12 tools  first call; Whitney's first_body equal: True
+    93538 bytes  12 tools  flags False/False  diff False/False
+    95531 bytes  12 tools  flags False/False  diff False/False
+run 2: exit 0, $0.0332
+    91579 bytes  12 tools  first call; Whitney's first_body equal: True
+    93677 bytes  12 tools  flags False/False  diff False/False
+    95842 bytes  12 tools  flags False/False  diff False/False
+run 3: exit 0, $0.0475
+    91591 bytes  12 tools  first call; Whitney's first_body equal: True
+    93791 bytes  12 tools  flags False/False  diff False/False
+    95132 bytes  12 tools  flags False/False  diff False/False
+    97372 bytes  12 tools  flags False/False  diff False/False
+    99228 bytes  12 tools  flags False/False  diff False/False
+   102088 bytes  12 tools  flags False/False  diff False/False
+
+## loads: prompts that name a skill (runs 1 and 4), a subagent (2 and 5) and a deferred tool (3 and 6); 1 to 3 have no release-notes skill
+
+run 1: exit 0, $0.0345
+    91666 bytes  12 tools  first call; Whitney's first_body equal: True
+    94861 bytes  12 tools  flags False/False  diff False/False
+    96754 bytes  12 tools  flags False/False  diff False/False
+run 2: exit 0, $0.0697
+    91659 bytes  12 tools  first call; Whitney's first_body equal: True
+    94730 bytes  12 tools  flags False/False  diff False/False
+    47393 bytes  8 tools  flags True/True  diff True/True; tools removed: ListAgents, ReportFindings, ScheduleWakeup, Workflow; messages are another conversation's
+    51162 bytes  8 tools  flags True/True  diff True/True; tools removed: ListAgents, ReportFindings, ScheduleWakeup, Workflow; messages are another conversation's
+    52545 bytes  8 tools  flags True/True  diff True/True; tools removed: ListAgents, ReportFindings, ScheduleWakeup, Workflow; messages are another conversation's
+    60288 bytes  8 tools  flags True/True  diff True/True; tools removed: ListAgents, ReportFindings, ScheduleWakeup, Workflow; messages are another conversation's
+    61626 bytes  8 tools  flags True/True  diff True/True; tools removed: ListAgents, ReportFindings, ScheduleWakeup, Workflow; messages are another conversation's
+    98522 bytes  12 tools  flags False/False  diff False/False
+run 3: exit 0, $0.0317
+    91724 bytes  12 tools  first call; Whitney's first_body equal: True
+    96028 bytes  13 tools  flags False/True  diff False/True; tools added: TaskCreate
+    97483 bytes  13 tools  flags False/True  diff False/True; tools added: TaskCreate
+run 4: exit 0, $0.0380
+    91610 bytes  12 tools  first call; Whitney's first_body equal: True
+    93960 bytes  12 tools  flags False/False  diff False/False
+    95976 bytes  12 tools  flags False/False  diff False/False
+    98163 bytes  12 tools  flags False/False  diff False/False
+run 5: exit 0, $0.0471
+    91603 bytes  12 tools  first call; Whitney's first_body equal: True
+    94391 bytes  12 tools  flags False/False  diff False/False
+    47379 bytes  8 tools  flags True/True  diff True/True; tools removed: ListAgents, ReportFindings, ScheduleWakeup, Workflow; messages are another conversation's
+    51097 bytes  8 tools  flags True/True  diff True/True; tools removed: ListAgents, ReportFindings, ScheduleWakeup, Workflow; messages are another conversation's
+    98933 bytes  12 tools  flags False/False  diff False/False
+run 6: exit 0, $0.0321
+    91668 bytes  12 tools  first call; Whitney's first_body equal: True
+    96037 bytes  13 tools  flags False/True  diff False/True; tools added: TaskCreate
+    97645 bytes  13 tools  flags False/True  diff False/True; tools added: TaskCreate

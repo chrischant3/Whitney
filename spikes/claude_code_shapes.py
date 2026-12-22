@@ -47,6 +47,8 @@ PERMISSIONS = DEFAULT_HARNESS_PERMISSIONS["claude-code"]
 PROJECT_SLUG_PLACEHOLDER = "-tmp-kilo-eval-XXXXXXXX-project"
 UID_PLACEHOLDER = "claude-UID"  # its temporary folder is /tmp/claude-<uid>/
 REQUEST_ID_PLACEHOLDER = "REQUEST-ID-PLACEHOLDER"
+SIGNATURE_PLACEHOLDER = "SIGNATURE-PLACEHOLDER"
+ACCOUNT_KEYS = {"request_id": REQUEST_ID_PLACEHOLDER, "signature": SIGNATURE_PLACEHOLDER}
 
 
 @dataclass
@@ -213,12 +215,15 @@ def sanitise_claude(text: str, summary: dict) -> str:
     return sanitise(text, summary).replace(f"claude-{os.getuid()}", UID_PLACEHOLDER)
 
 
-def _without_request_ids(value):
-    """`value` with every `request_id` replaced: it is the API's own id for the call."""
+def _without_account_keys(value):
+    """`value` with every `request_id` (the API's own id for the call) and thinking `signature` replaced.
+
+    A signature is base64 with an id of the account inside it, so no search of the plain text finds that id.
+    """
     if isinstance(value, dict):
-        return {key: REQUEST_ID_PLACEHOLDER if key == "request_id" else _without_request_ids(item) for key, item in value.items()}
+        return {key: ACCOUNT_KEYS[key] if key in ACCOUNT_KEYS else _without_account_keys(item) for key, item in value.items()}
     if isinstance(value, list):
-        return [_without_request_ids(item) for item in value]
+        return [_without_account_keys(item) for item in value]
     return value
 
 
@@ -243,7 +248,7 @@ def write_fixture(case: Case, out: Path, fixtures: Path) -> list[Path]:
             continue
         # It holds the usage of the account that ran the capture, which says nothing about Claude Code.
         if event.get("type") != "rate_limit_event":
-            lines.append(json.dumps(_without_request_ids(_trim(sanitise_emails(event)))))
+            lines.append(json.dumps(_without_account_keys(_trim(sanitise_emails(event)))))
     path = fixtures / f"{case.id}.jsonl"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     meta = {
@@ -267,6 +272,7 @@ def write_fixture(case: Case, out: Path, fixtures: Path) -> list[Path]:
             "the project's path as a session folder's name": PROJECT_SLUG_PLACEHOLDER,
             "Claude Code's temporary folder, claude-<user id>": UID_PLACEHOLDER,
             "request_id": REQUEST_ID_PLACEHOLDER,
+            "a thinking block's signature, which holds an id of the account": SIGNATURE_PLACEHOLDER,
             "the API key": "[redacted]",
         },
     }
