@@ -297,6 +297,15 @@ def test_a_permission_already_refused_isnt_warned_about_too(tmp_path, capsys):
     assert "0 warning(s)" in output
 
 
+def test_a_file_about_something_else_gets_no_wildcard_warning(tmp_path, capsys):
+    root = project(tmp_path, {"deny": ["Bash(git push * main*)"]}, PUSH | {"pattern": "git push * main*"}, source="AGENTS.md")
+
+    code, output = validate_output(root, capsys)
+
+    assert code == 1
+    assert "0 warning(s)" in output
+
+
 def test_a_settings_file_under_another_name_isnt_claude_codes_alone():
     from whitney.evalfile import source_targets
 
