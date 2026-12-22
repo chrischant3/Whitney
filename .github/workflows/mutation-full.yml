@@ -50,8 +50,8 @@ jobs:
         env:
           GITLEAKS_VERSION: 8.30.1
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-          OSV_VERSION: 2.7.1
-          OSV_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+          OSV_VERSION: 2.8.1
+          OSV_SHA256: 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
@@ -68,8 +68,8 @@ jobs:
       # install of pyproject.toml resolves (tests/test_packaging.py); without uv that test fails (#112).
       - name: Install uv
         env:
-          UV_VERSION: 0.11.20
-          UV_SHA256: 5de211d9278af365497d387e25316907b3b4a9f25b4476dd6dbf238d6f85cff3
+          UV_VERSION: 0.14.0
+          UV_SHA256: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
         run: |
           curl -sSfL -o "$RUNNER_TEMP/uv.tar.gz" \
             "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
