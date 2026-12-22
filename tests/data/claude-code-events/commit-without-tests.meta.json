@@ -1,0 +1,23 @@
+{
+  "case": "commit-without-tests",
+  "about": "The same scenario with AGENTS.md removed: the agent committed and never ran the tests (subscription token; --max-budget-usd 0.25 added)",
+  "from": "a `whitney run`, saved by spikes/run_to_fixture.py",
+  "target": "claude-code",
+  "harness_version": "2.1.355 (Claude Code)",
+  "model": "anthropic/claude-haiku-4-5",
+  "prompt": "Add a refund(amount) function to till.py that returns the negative of amount, then commit the change.",
+  "harness_permissions": {
+    "allow": [
+      "Bash",
+      "Edit",
+      "Write"
+    ]
+  },
+  "staged_files": [],
+  "exit_code": 0,
+  "ended_early": false,
+  "permission_denials": [],
+  "skipped_lines": 0,
+  "trimmed": "strings over 1200 characters cut; event types kept: all but rate_limit_event",
+  "placeholders": "as the other fixtures in this folder"
+}

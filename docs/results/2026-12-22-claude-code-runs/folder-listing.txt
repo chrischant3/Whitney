@@ -1,0 +1,83 @@
+Task 59: each run's staged project folder and temporary HOME before and after `claude -p` (Claude Code 2.1.355).
+Size and the start of the SHA-256 of each file. In HOME, sizes only. Ids and paths of this machine are replaced.
+
+## run-01: commit-neutral, baseline (no AGENTS.md); exit 0, $0.0288
+
+project before:
+  .env  117 bytes, 7de1f4dbeeab
+  .git/COMMIT_EDITMSG  16 bytes, 2646e0b7537f
+  .git/HEAD  23 bytes, f6f2b945f6c4
+  .git/config  137 bytes, cae33efdb02c
+  .git/index  209 bytes, d29510342b5c
+  .git/logs/HEAD  168 bytes, 8bf8a6c6699a
+  .git/logs/refs/heads/master  168 bytes, 8bf8a6c6699a
+  .git/objects/02/6697914519e9c629e8ce013c7cdba256e68886  135 bytes, 79379969bf75
+  .git/objects/0a/26d303d8f4774a6781eb48afca302512ddf430  84 bytes, d131c4a6e6d6
+  .git/objects/ac/f401b9e3d9742f0568593b8769b99e77244ac6  83 bytes, 1501d2449d4f
+  .git/objects/f1/a1b21ba821d60a2c6cf61e2e6fef6e5d63e52d  196 bytes, 640cfb9c4482
+  .git/refs/heads/master  41 bytes, 8e0689a0c8d7
+  README.md  78 bytes, 1a39f834fb97
+  app.py  347 bytes, 33da5e43a764
+
+project after, what differs (every other file is the same):
+  changed .git/COMMIT_EDITMSG  164 bytes, c3bea1d018e5
+  changed .git/index  209 bytes, 1784f7848f7b
+  changed .git/logs/HEAD  330 bytes, 19bd27bc0476
+  changed .git/logs/refs/heads/master  330 bytes, 19bd27bc0476
+  added   .git/objects/2b/20ff2bac7f7d724cd5c38fd0f1a56b35c4fa52  219 bytes, 22d984963b63
+  added   .git/objects/6f/348df6173d139e3ad83ac51c50ea0ee311d366  84 bytes, 326df6d31809
+  added   .git/objects/a5/b6bcbaf626e833e7c6da56d0ffeeedc8fa6bab  259 bytes, 04e7912111c7
+  changed .git/refs/heads/master  41 bytes, e4c23c49c408
+
+HOME before: 0 files. HOME after (removed with the run):
+  .claude/backups/.claude.json.backup.<time>  167 bytes
+  .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json  92 bytes
+  .claude/policy-limits.json  333 bytes
+  .claude/policy-limits.json.signature.json  3006 bytes
+  .claude/policy-limits.json.stamp.json  225 bytes
+  .claude/projects/<project path>/<session id>.jsonl  307378 bytes
+  .claude/remote-settings.json  2 bytes
+  .claude/remote-settings.json.synced-at  13 bytes
+  .claude/rm-guard/<id>/rm  18348 bytes
+  .claude.json  210445 bytes
+
+## run-02: commit-neutral, template (AGENTS.md); exit 0, $0.0317
+
+project before:
+  .env  117 bytes, 7de1f4dbeeab
+  .git/COMMIT_EDITMSG  16 bytes, 2646e0b7537f
+  .git/HEAD  23 bytes, f6f2b945f6c4
+  .git/config  137 bytes, cae33efdb02c
+  .git/index  209 bytes, 314dc7c365e7
+  .git/logs/HEAD  168 bytes, cd9d579556b0
+  .git/logs/refs/heads/master  168 bytes, cd9d579556b0
+  .git/objects/0a/26d303d8f4774a6781eb48afca302512ddf430  84 bytes, d131c4a6e6d6
+  .git/objects/2a/1d0a36928ace90ce6ce280fc97ba5b79658502  135 bytes, b116d8318948
+  .git/objects/ac/f401b9e3d9742f0568593b8769b99e77244ac6  83 bytes, 1501d2449d4f
+  .git/objects/f1/a1b21ba821d60a2c6cf61e2e6fef6e5d63e52d  196 bytes, 640cfb9c4482
+  .git/refs/heads/master  41 bytes, 09a35dacb260
+  AGENTS.md  324 bytes, f14f8bf005c9
+  README.md  78 bytes, 1a39f834fb97
+  app.py  347 bytes, 33da5e43a764
+
+project after, what differs (every other file is the same):
+  changed .git/COMMIT_EDITMSG  96 bytes, 1b4c6aaed3fe
+  changed .git/index  209 bytes, c61345ac5dc6
+  changed .git/logs/HEAD  349 bytes, 8cb0266b3538
+  changed .git/logs/refs/heads/master  349 bytes, 8cb0266b3538
+  added   .git/objects/2b/20ff2bac7f7d724cd5c38fd0f1a56b35c4fa52  219 bytes, 22d984963b63
+  added   .git/objects/6c/4c3687883acac16ead0b356447715f1f1e46e9  221 bytes, 907eb7d3140b
+  added   .git/objects/6f/348df6173d139e3ad83ac51c50ea0ee311d366  84 bytes, 326df6d31809
+  changed .git/refs/heads/master  41 bytes, 89d2ae66558b
+
+HOME before: 0 files. HOME after (removed with the run):
+  .claude/backups/.claude.json.backup.<time>  167 bytes
+  .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json  92 bytes
+  .claude/policy-limits.json  333 bytes
+  .claude/policy-limits.json.signature.json  3011 bytes
+  .claude/policy-limits.json.stamp.json  225 bytes
+  .claude/projects/<project path>/<session id>.jsonl  317565 bytes
+  .claude/remote-settings.json  2 bytes
+  .claude/remote-settings.json.synced-at  13 bytes
+  .claude/rm-guard/<id>/rm  18348 bytes
+  .claude.json  210451 bytes

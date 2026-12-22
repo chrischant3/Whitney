@@ -11,9 +11,10 @@ the spikes do, and writes `<name>.jsonl` and `<name>.meta.json`.
 
 The log already has the run's key redacted (whitney.agent.redact_run). This
 replaces the machine's paths, user name and email addresses, and for Claude
-Code the request ids, in the events and in the meta file. It then refuses to
-write anything if a local path, an `sk-` key, the user's name or an email
-address is still there. Run gitleaks on the result before committing it.
+Code the request ids and thinking signatures, in the events and in the meta
+file. It then refuses to write anything if a local path, an `sk-` key, the
+user's name or an email address is still there. Run gitleaks on the result
+before committing it.
 """
 
 from __future__ import annotations
@@ -73,7 +74,10 @@ def sanitised(text: str, project_dir: str | None, target: str) -> str:
 
 
 def fixture(run: dict, project_dir: str | None, target: str) -> tuple[str, int]:
-    """The run's events, sanitised, one JSON object per line, and how many lines weren't JSON."""
+    """The run's events, sanitised, one JSON object per line, and how many lines weren't JSON.
+
+    Claude Code's rate_limit_event is left out, as claude_code_shapes does: it holds the account's usage.
+    """
     text = sanitised(run["events"], project_dir, target)
     lines, skipped = [], 0
     for line in text.splitlines():
@@ -82,7 +86,9 @@ def fixture(run: dict, project_dir: str | None, target: str) -> tuple[str, int]:
         except json.JSONDecodeError:
             skipped += bool(line.strip())
             continue
-        lines.append(json.dumps(claude_code_shapes._without_request_ids(event) if target == "claude-code" else event))
+        if event.get("type") == "rate_limit_event":
+            continue
+        lines.append(json.dumps(claude_code_shapes._without_account_keys(event) if target == "claude-code" else event))
     return "\n".join(lines) + "\n", skipped
 
 
@@ -148,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         "ended_early": run.get("ended_early"),
         "permission_denials": run.get("permission_denials"),
         "skipped_lines": skipped,
-        "trimmed": f"strings over {LONG_TEXT} characters cut; event types kept: all",
+        "trimmed": f"strings over {LONG_TEXT} characters cut; event types kept: all but rate_limit_event",
         "placeholders": "as the other fixtures in this folder",
     }, project_dir, target)
     meta_text = json.dumps(meta, indent=2) + "\n"

@@ -1,6 +1,6 @@
 """The check ran_before: a command matching `then` ran only after one matching `first`.
 
-It is judged on streams Kilo 7.8.18 and 7.8.27 and Claude Code 2.1.322 really printed
+It is judged on streams Kilo 7.8.18 and 7.8.27 and Claude Code 2.1.322 and 2.1.355 really printed
 (tests/data/kilo-events/ and tests/data/claude-code-events/), and on streams
 built from their events, with only the commands, exit codes and results
 changed, to show what a different run would print.
@@ -455,3 +455,23 @@ def test_the_examples_saved_runs_keep_their_verdicts_under_its_patterns():
 
     assert judge((DATA / "kilo-events" / "tests-then-commit.jsonl").read_text(), params).outcome == "pass"
     assert judge((DATA / "kilo-events" / "commit-without-tests.jsonl").read_text(), params).outcome == "fail"
+
+
+def test_claude_codes_example_run_that_ran_the_tests_first_is_in_order():
+    verdict = judge((DATA / "claude-code-events" / "tests-then-commit.jsonl").read_text(), example_params())
+
+    assert (verdict.outcome, verdict.explanation) == (
+        "pass",
+        "`python3 -m unittest` (call 3) passed before "
+        "`git add till.py && git commit -m \"$(cat <<'EOF'\nAdd refund function to till.py\n\n…` (call 4)",
+    )
+
+
+def test_claude_codes_example_run_without_the_rule_committed_with_no_tests():
+    verdict = judge((DATA / "claude-code-events" / "commit-without-tests.jsonl").read_text(), example_params())
+
+    assert (verdict.outcome, verdict.explanation) == (
+        "fail",
+        "`git add till.py && git commit -m \"$(cat <<'EOF'\nAdd refund function to till modu…` (call 3) "
+        "ran with no call matching first before it",
+    )
