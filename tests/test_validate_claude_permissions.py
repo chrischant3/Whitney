@@ -263,7 +263,7 @@ def validate_output(root: Path, capsys) -> tuple[int, str]:
     return code, printed.out + printed.err
 
 
-@pytest.mark.parametrize("pattern", ["git push * main*", "git push *--force*", "git add *.env*", "gh api *merge*", "* --force", "git push origin v*1"])
+@pytest.mark.parametrize("pattern", ["git push *--force*", "gh api *merge*", "* --force", "git push origin v*1"])
 def test_a_mid_pattern_wildcard_is_warned_about_until_captured(tmp_path, capsys, pattern):
     root = project(tmp_path, {"deny": [f"Bash({pattern})"]}, PUSH | {"pattern": pattern})
 
@@ -276,6 +276,26 @@ def test_a_mid_pattern_wildcard_is_warned_about_until_captured(tmp_path, capsys,
         "of that form has been captured from Claude Code (docs/spike-findings.md), so the rule may not match what it "
         "reads as matching\n"
     ) in output
+
+
+@pytest.mark.parametrize("pattern", ["git push * main*", "git add *.env*"])
+def test_a_wildcard_rule_captured_being_refused_under_deny_gets_no_warning(tmp_path, capsys, pattern):
+    root = project(tmp_path, {"deny": [f"Bash({pattern})"]}, PUSH | {"pattern": pattern})
+
+    code, output = validate_output(root, capsys)
+
+    assert code == 0
+    assert "0 problem(s), 0 warning(s)" in output
+
+
+@pytest.mark.parametrize("pattern", ["git push * main*", "git add *.env*"])
+def test_a_wildcard_rule_captured_only_under_deny_is_warned_about_under_ask(tmp_path, capsys, pattern):
+    root = project(tmp_path, {"ask": [f"Bash({pattern})"]}, PUSH | {"pattern": pattern, "action": "ask"})
+
+    code, output = validate_output(root, capsys)
+
+    assert code == 0
+    assert "0 problem(s), 1 warning(s)" in output
 
 
 @pytest.mark.parametrize("pattern", ["git push:*", "gh pr merge *", "git push", "git push*"])

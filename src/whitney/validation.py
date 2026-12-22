@@ -112,6 +112,9 @@ CAPTURED_REFUSALS = {
 # The same for a rule in Claude Code's project settings, by the tool it names: only `Bash(<pattern>)` was
 # captured being refused, under `ask` and under `deny` (docs/spike-findings.md, "Phase 5 Task 37").
 CLAUDE_CAPTURED_REFUSALS = {"Bash": ("ask", "deny")}
+# The rules with a wildcard before their end that were captured being refused, as (action, pattern),
+# each beside a near-miss that ran (docs/results/2026-12-22-claude-code-wildcards.md).
+CLAUDE_CAPTURED_WILDCARDS = {("deny", "git push * main*"), ("deny", "git add *.env*")}
 CLAUDE_RULE_KINDS = ("allow", "ask", "deny")  # the lists of rules in a `permissions` block
 # Set to "deny" for everything, each of these takes its tool away, so Kilo has nothing to refuse (the same captures).
 TOOL_REMOVED_BY_DENY = ("bash", "edit", "read")
@@ -1100,10 +1103,10 @@ def permission_warnings(eval_files: list[EvalFile], project_path: Path, *, evals
 def claude_wildcard_warnings(eval_files: list[EvalFile]) -> list[Problem]:
     """Warn where a permission_held check tests a Claude Code rule with a wildcard before the end of its pattern.
 
-    Only `Bash(git push:*)`, whose wildcard ends the pattern, was captured
-    being refused. Claude Code may match a wildcard elsewhere differently
-    from how the rule reads (#84). The run still tests what Claude Code does
-    with the rule, so this is a warning.
+    Claude Code may match such a wildcard differently from how the rule
+    reads, so only the rules in CLAUDE_CAPTURED_WILDCARDS pass quietly
+    (#84). The run still tests what Claude Code does with the rule, so this
+    is a warning.
     """
     return [
         Problem(eval_file.path, f"{at}.pattern", (
@@ -1113,6 +1116,7 @@ def claude_wildcard_warnings(eval_files: list[EvalFile]) -> list[Problem]:
         for eval_file in eval_files if eval_file.source == CLAUDE_SETTINGS
         for at, params in _permission_expectations(eval_file)
         if not _claude_form_problem(params) and "*" in params["pattern"][:-1]
+        and (params["action"], params["pattern"]) not in CLAUDE_CAPTURED_WILDCARDS
     ]
 
 
