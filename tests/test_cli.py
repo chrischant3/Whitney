@@ -547,6 +547,69 @@ def test_each_variant_runs_in_role_order_with_the_runs_options(consumer, recorde
     assert (metadata["harness_version"], metadata["asset_source"], metadata["eval_file"]) == ("kilo-1.0", "local project", "team-rules-md.json")
 
 
+# What it costs: --estimate before a run, and the report's Cost section after one (#95)
+
+PRICED = FOLLOWS + """echo '{"type":"step_finish","part":{"type":"step-finish","reason":"stop","cost":0.02}}'\n"""
+
+
+def test_the_report_says_what_the_run_cost_and_the_next_estimate_uses_it(consumer, monkeypatch, home_with_blocking_git_hooks, capsys):
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, PRICED)}:/usr/bin:/bin")
+    cli.main([*_run_args(consumer), "--log-dir", "logs/first"])  # a folder of its own, inside the one the estimate reads
+    assert "## Cost\n\nThis agent run cost $0.02, by the harness's own figures.\n" in _report(consumer)
+    capsys.readouterr()
+    _no_model_calls(monkeypatch)
+
+    assert cli.main([*_run_args(consumer), "--epochs", "3", "--estimate"]) == 0
+
+    assert capsys.readouterr().out == (
+        "3 agent runs, estimated at about $0.06: 1 earlier run of test-provider/test-model on kilo in logs averaged $0.020 each.\n"
+    )
+
+
+def test_an_estimate_counts_every_variant_and_trigger_prompt_and_honours_the_limit(consumer, monkeypatch, capsys):
+    skill = "---\nname: notes\ndescription: Writes release notes.\n---\nWrite them.\n"
+    _write(consumer.project, {".claude/skills/notes/SKILL.md": skill})
+    fields = {"source": ".claude/skills/notes/SKILL.md", "scenarios": [{"id": i, "prompt": "Commit my work."} for i in ("a", "b")]}
+    trigger = {"positive": [{"id": "p", "prompt": "Write the release notes."}], "negative": [{"id": "n", "prompt": "Fix the typo."}]}
+    evals = json.loads(_eval_file(**fields, trigger=trigger))
+    del evals["variants"]  # the default baseline
+    (consumer.evals / "team-rules-md.json").write_text(json.dumps(evals))
+    _no_model_calls(monkeypatch)
+
+    # Two scenarios in two variants, the positive prompt with its control and the negative one, three times each.
+    assert cli.main([*_run_args(consumer), "--epochs", "3", "--estimate"]) == 0
+    assert capsys.readouterr().out.startswith("21 agent runs. No cost estimate: ")
+
+    assert cli.main([*_run_args(consumer), "--limit", "1", "--estimate"]) == 0
+    assert capsys.readouterr().out.startswith("3 agent runs. ")
+
+
+def test_an_estimate_needs_no_credential_and_writes_nothing(consumer, monkeypatch, capsys):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _no_model_calls(monkeypatch)
+
+    assert cli.main([*_for_claude_code(_run_args(consumer)), "--estimate"]) == 0
+
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of anthropic/claude-haiku-4-5 on claude-code")
+    assert not (consumer.root / "logs").exists() and not (consumer.root / "results").exists()
+
+
+def test_an_estimate_of_invalid_evals_exits_2(consumer, monkeypatch, capsys):
+    (consumer.evals / "team-rules-md.json").write_text("{}")
+    _no_model_calls(monkeypatch)
+
+    assert cli.main([*_run_args(consumer), "--estimate"]) == 2
+    assert "the evals aren't valid" in capsys.readouterr().err
+
+
+def test_an_estimate_skips_a_log_it_cannot_read(consumer, monkeypatch, capsys):
+    _write(consumer.root / "logs", {"2026-01-01T00-00-00-00-00_broken_abc.eval": "not a log"})
+    _no_model_calls(monkeypatch)
+
+    assert cli.main([*_run_args(consumer), "--estimate"]) == 0
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: ")
+
+
 def test_the_run_defaults(consumer, recorded):
     args = cli.parser().parse_args(_run_args(consumer)[:-2])
     assert (args.epochs, args.limit, args.sample_shuffle, args.max_samples) == (3, None, False, 2)
