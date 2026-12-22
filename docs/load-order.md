@@ -21,6 +21,8 @@ inspect eval spikes/load_order.py --model kilo/anthropic/claude-haiku-4.5 -T mod
 | `.kilo/kilo.jsonc` (config inside `.kilo/`) with `"instructions": ["team-rules.md"]` | **yes**; the path resolved from the project root |
 | `~/.config/kilo/AGENTS.md` (global) | **yes** |
 
+**Kilo 7.10.0 gives the same results (2026-12-22, #166).** `spikes/load_order.py`'s samples ran again in the updated Docker image, with Inspect's `mockllm` answering, so no real model was called, and every row above came out the same. The skill, agent, command and rules folders below weren't re-checked on 7.10.0.
+
 ## What this means for the template
 
 **Decision (2026-11-02): option 1, `AGENTS.md` at the project root.** Teams edit this file to add their own instructions, so the static check (T5) makes sure the core rule is still there.
