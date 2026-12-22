@@ -1,9 +1,9 @@
 # Sandbox image for running Kilo CLI under Inspect.
 # Kilo and the base image are pinned so results are comparable across runs;
 # bump deliberately (update the digest with the tag, from `docker pull`).
-FROM node:22-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 
-ARG KILO_VERSION=7.8.18
+ARG KILO_VERSION=7.10.0
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates python3 \
