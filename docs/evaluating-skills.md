@@ -266,7 +266,7 @@ What to know before you use it:
 - **Pin each action by its commit SHA** in place of the version tags above. The job holds your API key, and a tag can be moved to other code. Whitney's own workflows are pinned this way.
 - **Pin Claude Code's version too** once it works (`@anthropic-ai/claude-code@<version>`). The report records the harness's version, and a new one can change how often a skill loads.
 - **The exit code is the gate:** 0 passed, 1 a gate failed, 2 Whitney couldn't run ([Running it in CI](../README.md#running-it-in-ci)). `whitney validate` runs first so a broken eval file costs nothing.
-- **Every run costs money and takes minutes.** The `paths` filter runs the job only when a skill or its evals change. [Cost](#cost) says how to count the runs. Whitney has no cost ceiling, so the workflow's `timeout-minutes` and your provider's spend limit are the only caps.
+- **Every run costs money and takes minutes.** The `paths` filter runs the job only when a skill or its evals change. [Cost](#cost) says how to estimate it. Whitney has no cost ceiling, so the workflow's `timeout-minutes` and your provider's spend limit are the only caps.
 - **Model output varies.** A skill that passes 5 runs in 6 will sometimes fail a pull request that changed nothing. Give each kind of prompt enough runs for one stray result not to decide it, and never re-run until it passes: read the failing run first.
 - **Secrets don't reach pull requests from forks** on GitHub, so the run stops with exit 2 there. That is the safe outcome: don't switch the trigger to `pull_request_target` to get round it, since that runs a stranger's skill with your key.
 - **The agent's shell commands run on the runner,** with the network open. A skill in a pull request is instructions to an agent holding your API key. Run evals only for people you'd let run code in your CI, or use `--execution docker`, which keeps the key and the network out of the agent's reach ([Docker mode](../README.md#docker-mode-isolated)). That mode needs Whitney installed with its `gateway` extra, which the workflow above doesn't install.
@@ -278,7 +278,7 @@ What to know before you use it:
 
 ## Cost
 
-Whitney doesn't report what a run cost and has no ceiling, so count the agent runs before you start. One eval file makes:
+`whitney run ... --estimate` counts the agent runs and calls no model. It prices them at the average cost of the earlier runs of the same model and target in `--log-dir`, so point that at a folder you keep. With no earlier run it gives the count alone. The report's Cost section then says what the runs cost, by the harness's own figures, and is left out when no run recorded one; `whitney report` shows it for logs you already have. On `kilo` it is a lower bound when the agent used a subagent, whose cost Kilo doesn't print. On a Claude subscription token the figure is what the runs would have cost, and isn't a bill. Whitney has no ceiling, so check the estimate before you start. One eval file makes:
 
 - each scenario × (1 + the number of variants) × epochs
 - plus each positive trigger prompt × 2 × epochs (the template and `trigger_control`)
@@ -294,7 +294,7 @@ The example, with 2 scenarios, a baseline, 2 positive and 2 negative prompts at 
 | What the agent said along the way | `reply_contains` and `reply_lacks` read the final reply only, as a pattern | Test what the rule changes in files, commits or commands as well |
 | Why a scenario failed | The improvement section quotes the check, and doesn't diagnose | Read the transcript in `inspect view` |
 | A stricter bar for some scenarios, such as must-never rules | One minimum per eval file and check, and one eval file per skill ([#95](https://github.com/chrischant3/Whitney/issues/95)) | Read each must-never scenario's row yourself: it must pass on every run. Or set `"min_pass_rate": 1.0` for the whole file |
-| What a run cost, or a cap on it | Neither ([#95](https://github.com/chrischant3/Whitney/issues/95)) | Count the runs, as above |
+| A cap on what a run costs | None ([#95](https://github.com/chrischant3/Whitney/issues/95)) | Get an estimate first, as above |
 | One table across models, or a comparison of two runs | One Markdown report per run ([#89](https://github.com/chrischant3/Whitney/issues/89)) | A results folder per model, and a table built by hand |
 | The order skills load in, or a hand-over between two | `skill_loaded` says whether, not when ([#127](https://github.com/chrischant3/Whitney/issues/127)) | Not testable |
 | How the skill behaves in a conversation | Every run is one prompt, with no one to answer a question | Write the prompt so the skill has what it needs |
