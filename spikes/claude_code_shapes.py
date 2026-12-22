@@ -41,6 +41,7 @@ from whitney.tasks import DEFAULT_HARNESS_PERMISSIONS
 MODEL = "claude-haiku-4-5"
 REPO = Path(__file__).resolve().parents[1]
 TIMEOUT = 300
+MAX_BUDGET_USD = "0.05"  # per run
 PERMISSIONS = DEFAULT_HARNESS_PERMISSIONS["claude-code"]
 # Claude Code names a session's folder after the project's path, each character that isn't a letter or digit as "-".
 PROJECT_SLUG_PLACEHOLDER = "-tmp-kilo-eval-XXXXXXXX-project"
@@ -176,7 +177,8 @@ def run_case(case: Case, out: Path) -> dict:
     """
     folder = out / case.id
     folder.mkdir(parents=True, exist_ok=True)
-    argv = [*claude_code._claude_command(MODEL, PERMISSIONS), "--", case.prompt]
+    command = claude_code._claude_command(MODEL, PERMISSIONS, thinking=False)
+    argv = [*command, "--max-budget-usd", MAX_BUDGET_USD, "--", case.prompt]
     with staged_project({**BASE_FILES, **case.files}) as project:
         _init_repo(project)
         run = asyncio.run(claude_code._run(argv, project, os.environ["ANTHROPIC_API_KEY"], TIMEOUT))
