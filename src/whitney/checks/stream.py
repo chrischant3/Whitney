@@ -61,6 +61,7 @@ from typing import Any, Literal
 from whitney.checks.skills import (
     CLAUDE_BLOCK_TYPES,
     CLAUDE_EVENT_TYPES,
+    EVENT_TYPES,
     _blocks,
     _caller,
     _claude_doubt,
@@ -312,6 +313,7 @@ def final_reply(events: str) -> str | None:
 
     On either harness a line that isn't one of its events, as the tool_calls
     readers count them, means no reply: it may have been the last result or step.
+    Kilo's `reasoning` events (the model's thinking, with --thinking) are skipped.
 
     Two older readers take a final message from the same streams, for Inspect's
     transcript only, and judge nothing: whitney.agent._append_final_message
@@ -345,7 +347,7 @@ def _kilo_reply(events: str) -> str | None:
     """final_reply for Kilo's stream."""
     reply, step_texts, step_unreadable = None, [], False
     for line in events.splitlines():
-        event = _event(line)
+        event = _event(line, (*EVENT_TYPES, "reasoning"))  # `reasoning`: the model's thinking, printed with --thinking
         if event is None and line.strip():
             return None
         if event is None:
