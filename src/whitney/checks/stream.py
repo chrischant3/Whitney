@@ -314,7 +314,8 @@ def final_reply(events: str) -> str | None:
 
     On either harness a line that isn't one of its events, as the tool_calls
     readers count them, means no reply: it may have been the last result or step.
-    Kilo's `reasoning` events (the model's thinking, with --thinking) are skipped.
+    Kilo's `reasoning` events (the model's thinking, with --thinking) are skipped,
+    as is Claude Code's `rate_limit_event`, printed on a subscription token.
 
     A local run's transcript ends on this reply too, or on a note that there is
     none (whitney.agent.append_final_message). whitney.claude_code's
@@ -333,7 +334,7 @@ def _claude_reply(events: str) -> str | None:
     """final_reply for Claude Code's stream."""
     last: dict = {}
     for line in events.splitlines():
-        event = _event(line, CLAUDE_EVENT_TYPES)
+        event = _event(line, (*CLAUDE_EVENT_TYPES, "rate_limit_event"))
         if event is None and line.strip():
             return None
         if event is not None and event["type"] == "result":

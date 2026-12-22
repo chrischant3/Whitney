@@ -708,3 +708,12 @@ def test_teardown_removes_a_run_home_left_behind(in_temp):
     remove_reported_home(str(folder), "claude-eval-home-")
 
     assert not folder.exists()
+
+
+def test_a_rate_limit_event_doesnt_hide_the_reply(fake_claude):
+    # Claude Code prints one on a subscription token.
+    fake_claude.control(FAKE_RESULT=f'{{"type":"rate_limit_event"}}\n{SUCCESS}')
+
+    state = _run(claude_code(model=MODEL))
+
+    assert state.messages[-1].text == json.loads(SUCCESS)["result"]
