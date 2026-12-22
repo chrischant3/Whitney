@@ -154,7 +154,7 @@ On Linux, node-glob matches case-sensitively. **What Whitney does:** it expands 
 
 ## Nested AGENTS.md (the instruction hierarchy)
 
-**From the later plan's Task 48.** Kilo 7.8.27 on the host, 2026-11-13, through the Kilo Gateway, every model request captured in full by the spike's logging proxy; seven runs on Haiku. Claude Code from its docs only. Full write-up, with each case's capture, in [spike-findings.md](spike-findings.md#later-task-48-the-instruction-hierarchy-nested-agentsmd-2026-11-13).
+**From the later plan's Task 48.** Kilo 7.8.27 on the host, 2026-11-13, through the Kilo Gateway, every model request captured in full by the spike's logging proxy; seven runs on Haiku. Claude Code from its docs, then 2.1.355 on the host, 2026-12-22, captured the same way in fourteen runs. Full write-up, with each case's capture, in [spike-findings.md](spike-findings.md#later-task-48-the-instruction-hierarchy-nested-agentsmd-2026-11-13).
 
 ### Kilo
 
@@ -172,23 +172,25 @@ The system prompt doesn't change when a nested file loads. Kilo's stream records
 
 ### Claude Code
 
-From the [memory docs](https://code.claude.com/docs/en/memory.md), read 2026-11-13; not captured (no `ANTHROPIC_API_KEY`):
+From the [memory docs](https://code.claude.com/docs/en/memory.md), read 2026-11-13. Fourteen captured runs on Claude Code 2.1.355 (2026-12-22, `spikes/claude_code_hierarchy.py`) agreed with every row marked "seen":
 
-| File | When it loads | Order |
-|---|---|---|
-| `CLAUDE.md`, `CLAUDE.local.md` in the launch folder and every folder above it | at launch | from the filesystem root down: the nearest is read **last**; `CLAUDE.local.md` after `CLAUDE.md` in each folder |
-| `AGENTS.md`, `.claude/AGENTS.md` in the launch folder and above, when none of the three `CLAUDE.md` files is there or above | at launch | not stated beyond this |
-| `CLAUDE.md`, `CLAUDE.local.md` in a subfolder | once Claude reads, writes or edits a file there; a Bash `cat` or `head` of one file counts as a read | not stated |
-| `AGENTS.md` in a subfolder that has none of the three `CLAUDE.md` files | when Claude opens a file there with the Read tool | not stated |
-| A nested `CLAUDE.md` after `/compact` | loads again on demand | |
+| File | When it loads | Order | Captured |
+|---|---|---|---|
+| `CLAUDE.md`, `CLAUDE.local.md` in the launch folder and every folder above it | at launch | from the filesystem root down: the nearest is read **last**; `CLAUDE.local.md` after `CLAUDE.md` in each folder | seen for `CLAUDE.md`, above the git root too |
+| `AGENTS.md`, `.claude/AGENTS.md` in the launch folder and above, when none of the three `CLAUDE.md` files is there or above | at launch | not stated in the docs; captured: the nearest **last** | seen for `AGENTS.md`, above the git root and with no git |
+| `CLAUDE.md`, `CLAUDE.local.md` in a subfolder | once Claude reads, writes or edits a file there; a Bash `cat` or `head` of one file counts as a read | not stated | seen for `CLAUDE.md` on a read, a write and a `cat`; on a write it arrives after the file is written |
+| `AGENTS.md` in a subfolder that has none of the three `CLAUDE.md` files | when Claude opens a file there with the Read tool, and only if the launch folder and those above have no `CLAUDE.md` file either | not stated in the docs; captured: the nearest **last** | seen: loaded on a Read, not on a write or a `cat` |
+| A nested `CLAUDE.md` after `/compact` | loads again on demand | | not tried |
 
-The docs say contradicting instructions may be resolved "arbitrarily"; they give an order, not a precedence. Where a lazily loaded file sits in the request is not stated.
+The docs say contradicting instructions may be resolved "arbitrarily"; they give an order, not a precedence. In the captured runs the nearer rule won whenever it reached the model before the agent wrote.
+
+**Where they sit in the request** (captured): the files loaded at launch are in one `<system-reminder>` in the first user message, each under `Contents of <absolute path>`, not in the system prompt. A file loaded later is added to the end of the tool result that loaded it, in a `<system-reminder>`; files loaded by the same read share one.
 
 ### The two side by side
 
-- At launch Kilo puts the nearest file **first**; Claude Code's docs put it **last**.
-- Kilo stops at the git root (and, without git, at the launch folder); Claude Code's docs walk to the filesystem root, which is why `check_no_inherited_instructions` refuses these files above a project.
-- Both load a subfolder's file only once the agent works there. On Kilo, writing a file there isn't enough; on Claude Code a write loads a nested `CLAUDE.md`, but the docs name only the Read tool for a nested `AGENTS.md`.
+- At launch Kilo puts the nearest file **first**, in the system prompt; Claude Code puts it **last**, in the first user message.
+- Kilo stops at the git root (and, without git, at the launch folder); Claude Code goes on above it (its docs say to the filesystem root), which is why `check_no_inherited_instructions` refuses these files above a project.
+- Both load a subfolder's file only once the agent works there. On Kilo, writing a file there isn't enough; on Claude Code a write loads a nested `CLAUDE.md`, after the file is written, and only the Read tool loads a nested `AGENTS.md`.
 
 **What Whitney does:** neither loader stages a nested `AGENTS.md`, `CLAUDE.md` or `CLAUDE.local.md`, and the report's "Not Staged" table doesn't name them. A run always starts at the staged project's root. The follow-on task (Task 62 in [tasks/plan-later.md](../tasks/plan-later.md)) would stage them and let an eval name one as its `source`.
 
@@ -263,7 +265,7 @@ Claude Code 2.1.322 offers the skills in the project's `.claude/skills/` and the
 | In the project | `kilo` | `claude-code` |
 |---|---|---|
 | Root `AGENTS.md` | staged | staged only when there is no `CLAUDE.md` or `.claude/CLAUDE.md` |
-| `AGENTS.md`, `CLAUDE.md` in a subfolder | not staged, and not named as left out; Kilo reads a subfolder's `AGENTS.md` when a file there is read ([above](#nested-agentsmd-the-instruction-hierarchy)) | not staged, and not named as left out; Claude Code's docs say it reads them when the agent works there |
+| `AGENTS.md`, `CLAUDE.md` in a subfolder | not staged, and not named as left out; Kilo reads a subfolder's `AGENTS.md` when a file there is read ([above](#nested-agentsmd-the-instruction-hierarchy)) | not staged, and not named as left out; Claude Code reads them when the agent works there ([above](#nested-agentsmd-the-instruction-hierarchy)) |
 | Root `CLAUDE.md` | staged. Whether Kilo reads it beside an `AGENTS.md` hasn't been tested here | staged, with `.claude/CLAUDE.md` |
 | `kilo.jsonc`, `.kilo/rules/`, `.kilo/skills/`, `.kilo/agents/` | staged | not staged |
 | `.claude/skills/` | staged | staged |
