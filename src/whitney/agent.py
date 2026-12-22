@@ -26,10 +26,12 @@ from pathlib import Path
 
 from inspect_ai.agent import Agent, AgentState, agent, sandbox_agent_bridge
 from inspect_ai.log import transcript
-from inspect_ai.model import ChatMessageAssistant
+from inspect_ai.model import ChatMessageAssistant, ChatMessageUser
 from inspect_ai.util import sandbox, store
 
 from whitney import capture, capture_proxy
+from whitney.checks.reply import NO_REPLY
+from whitney.checks.stream import final_reply
 from whitney.credentials import kilo_auth_path
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
@@ -62,6 +64,7 @@ LOCAL_ENV_PASSTHROUGH = (
 GLOBAL_CONFIG_FILES = ("config.json", "kilo.json", "kilo.jsonc")
 ENV_REFERENCE = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
 REDACTED = "[redacted]"
+NO_REPLY_NOTE = f"[Whitney: no reply] {NO_REPLY}"  # ends the transcript of a run with no final reply
 
 # Files the harnesses read from folders above the project: Claude Code loads
 # CLAUDE.md, .claude/CLAUDE.md and CLAUDE.local.md from every parent folder, and
@@ -244,7 +247,7 @@ def kilo(
                 run = await _run_with_overlay(sbox, state, model, auto, overlay, timeout, local_project_files, local_output_targets, **named)
             run = redact_run(run | capture.run_entries(watch, captured.record() if captured else None, run["events"], docker=False), secrets)
         store().set(RUN_STORE_KEY, run)
-        _append_final_message(state, run, model)
+        append_final_message(state, run, model)
         return state
 
     return execute
@@ -801,14 +804,16 @@ def _kilo_command(
     return [*command, "--", state.messages[-1].text]
 
 
-def _append_final_message(state: AgentState, run: dict, model: str) -> None:
-    text = None
-    for line in run.get("events", "").splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if event.get("type") == "text":
-            text = (event.get("part") or {}).get("text")
-    if text:
-        state.messages.append(ChatMessageAssistant(content=text, model=model))
+def append_final_message(state: AgentState, run: dict, model: str) -> None:
+    """End a local run's transcript on the agent's final reply, the one the reply checks judge, or on a note that it has none.
+
+    Both targets use it. The note is a user message: as an assistant message it
+    would be the run's answer, which IFEvalCode's scorer grades, and Inspect's
+    viewer moves system messages to the top.
+
+    Args:
+        run: the run's record, already redacted: its `events` go into the eval log.
+    """
+    reply = final_reply(run["events"])
+    message = ChatMessageUser(content=NO_REPLY_NOTE) if reply is None else ChatMessageAssistant(content=reply, model=model)
+    state.messages.append(message)
