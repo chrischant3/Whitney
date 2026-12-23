@@ -75,7 +75,7 @@ The script links the skills into `~/.claude/skills` and `~/.agents/skills`. It a
 
 **If you copied `write-evals` before**, the script reports your copy as a conflict and leaves it. Delete `~/.claude/skills/write-evals`, after saving any changes you made to it, and run the script again. It doesn't look in your projects, so delete a copy in a project's `.claude/skills/` yourself.
 
-**Start an assessment** by asking your agent to "assess my `<name>` skill". It asks which two models to use and agrees the plan with you before it runs an eval, because runs cost money.
+**Start an assessment** from the repository that holds the skill: start your agent there and ask it to "assess my `<name>` skill". You install once, and it works in every repository. The agent asks which two models to use and agrees the plan with you before it runs an eval, because runs cost money.
 
 **To score it with Whitney,** set up the harness the skill is for first: [Kilo](#2a-the-kilo-target) or [Claude Code](#2b-the-claude-code-target). The agents being tested run real commands on your machine ([Permissions aren't a sandbox](#permissions-arent-a-sandbox)). Skip the step in either section that runs the evals: it runs Whitney's own, which costs money and isn't part of an assessment. For Claude Code, export the key in the shell you start your agent from, because a `.env` in the Whitney clone isn't read when Whitney runs from another folder.
 
@@ -83,7 +83,7 @@ For Kilo, with the [Kilo CLI](https://kilo.ai) installed (`kilo --version`; the 
 
 1. Give Kilo a way to reach your models. If your company has its own proxy, [add it as a provider](#a-company-proxy-with-its-own-models). On Kilo 7.10.0 you need a provider with its own key either way, because Whitney can't use a `kilo auth login` made there ([#200](https://github.com/chrischant3/Whitney/issues/200)).
 2. Check that each model answers, such as `kilo run -m company/model-a "Reply with OK"`.
-3. Start a new agent session, from a shell where the key's variable is set, and name the harness and both models:
+3. Start a new agent session in the skill's repository, from a shell where the key's variable is set, and name the harness and both models:
 
    > Assess my `<name>` skill with Whitney, using `company/model-a` and `company/model-b` through Kilo. Start with one small run to check the setup.
 
