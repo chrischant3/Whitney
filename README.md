@@ -28,13 +28,7 @@ Either way, a run needs two folders. The **project path** holds the configuratio
 
    An agent can draft the eval file for you. The `write-evals` skill, in [`.claude/skills/write-evals/`](.claude/skills/write-evals/SKILL.md), maps each rule to a check, says which rules can't be tested yet, builds a fixture, writes the scenarios, and runs `whitney validate` until it's clean. It stops before `whitney run`, which calls a model. Claude Code and Kilo both load it in a Whitney checkout. Ask for it with a request such as "write evals for AGENTS.md".
 
-   To use it from your own project, copy the folder into that project's `.claude/skills/`, or into `~/.claude/skills/` for every project:
-
-   ```bash
-   cp -R .claude/skills/write-evals ~/.claude/skills/
-   ```
-
-   The skill reads Whitney's docs as it works. Outside a Whitney checkout, give the agent the checkout's path when you ask. Copy the folder again after you update Whitney, so the skill matches the checks your version has.
+   To use it from your own projects, [install it with the skills it works with](#assessing-a-skill). The skill reads Whitney's docs as it works. Outside a Whitney checkout, give the agent the checkout's path when you ask.
 5. Run the evals. `--target` names the harness and `--model` the model; neither has a default. `--epochs 3` runs each scenario three times. One run of a model proves little.
 
    ```bash
@@ -50,6 +44,31 @@ Either way, a run needs two folders. The **project path** holds the configuratio
 
    `python scripts/run_evals.py` still works with its old flags and defaults, but it is deprecated.
 6. Open the report written to `results/` in the current folder. Read the Δ column first: it's the difference between running with your configuration and without it.
+
+## Assessing a skill
+
+Four skills let an agent assess a skill you have and help you improve it. Three are in the [Skills repository](https://github.com/chrischant3/Skills), and `write-evals` is in this one.
+
+| Skill | What it does |
+|---|---|
+| `eval-skill` | Runs the assessment: scores the skill with its own evals on two models you pick, audits its text, and reports what could be improved |
+| `rules-audit` | Reads the skill's instructions and lists likely problems, for the evals to confirm |
+| `write-evals` | Drafts Whitney evals for a skill that has none |
+| `eval-driven-development` | Changes a skill, or builds a new one, with evals to show whether each change helped |
+
+**Install them** from a clone of this repository, giving the path to your clone of the Skills repository. Without a path, the script offers to clone it beside this one.
+
+```bash
+scripts/install-eval-skills.sh ../Skills
+```
+
+The script links the skills into `~/.claude/skills` and `~/.agents/skills`. It asks before it changes a link that points somewhere else, and never replaces a real file or folder. `CLAUDE_SKILLS_DIR` and `AGENTS_SKILLS_DIR` choose other folders. Keep both clones where they are, since the links point into them.
+
+**Update them** with `git pull` in each clone. The links pick up the change.
+
+**If you copied `write-evals` before**, the script reports your copy as a conflict and leaves it. Delete `~/.claude/skills/write-evals`, after saving any changes you made to it, and run the script again. It doesn't look in your projects, so delete a copy in a project's `.claude/skills/` yourself.
+
+**Start an assessment** by asking your agent to "assess my `<name>` skill". It asks which two models to use and agrees the plan with you before it runs an eval, because runs cost money. Scoring with Whitney also needs [Setup](#setup).
 
 ## What you get back
 
