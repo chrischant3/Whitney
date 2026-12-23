@@ -283,7 +283,7 @@ def unreadable_streams() -> dict[str, tuple[str, str]]:
     return {
         "a line that isn't JSON": (stream(events) + "\nnot json", LINES.format(1)),
         "two lines that aren't JSON": ("not json\n" + stream(events) + "\n\n  \nnot json", LINES.format(2)),
-        "an event of an unknown type": (stream([*events, {"type": "rate_limit_event"}]), LINES.format(1)),
+        "an event of an unknown type": (stream([*events, {"type": "a_type_not_seen_yet"}]), LINES.format(1)),
         "a Kilo event": (stream([*events, {"type": "step_start"}]), LINES.format(1)),
         "a line that is JSON but no object": (stream(events) + "\n[1]", LINES.format(1)),
         "an assistant event with no message": (stream([*events, {"type": "assistant", "parent_tool_use_id": None}]), MESSAGES.format(1)),
@@ -329,6 +329,21 @@ def test_no_load_seen_in_a_stream_that_cant_be_read_in_full_is_inconclusive(chec
 
     assert verdict.outcome == "inconclusive"
     assert verdict.explanation == f"no call that loaded the skill release-notes was seen, but {says}"
+
+
+def test_a_rate_limit_event_doesnt_hide_that_nothing_was_loaded():
+    # Claude Code prints one on a subscription token.
+    evidence = changed("skill-not-loaded", [*lines("skill-not-loaded"), {"type": "rate_limit_event"}])
+
+    assert outcome("skill_loaded", SKILL, evidence) == outcome("skill_loaded", SKILL, captured("skill-not-loaded")) != "inconclusive"
+    assert judge("skill_loaded", SKILL, evidence).outcome == "fail"
+    assert judge("skill_not_loaded", SKILL, evidence).outcome == "pass"
+
+
+def test_a_stream_that_starts_with_a_rate_limit_event_is_still_claude_codes():
+    evidence = changed("skill-named", [{"type": "rate_limit_event"}, *lines("skill-named")])
+
+    assert outcome("skill_loaded", SKILL, evidence) == "loaded"
 
 
 def test_a_load_after_an_event_that_couldnt_be_read_is_still_read():
