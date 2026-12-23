@@ -4,9 +4,9 @@
 |---|---|
 | **Status** | Confirmed and reproducible. Reported to Kilo on 2026-11-10 as a public bug: [Kilo-Org/kilocode#16028](https://github.com/Kilo-Org/kilocode/issues/16028). Under Kilo's threat model this is a gap in a UX safeguard, not a security vulnerability (see below). |
 | **Found** | 2026-11-02, during the Phase 0 spike of this project |
-| **Affects** | Kilo CLI 7.8.18, 7.8.27 and 7.10.0 (`@kilocode/cli`; 7.10.0 by [`002-repro.sh`](002-repro.sh) on 2026-12-23). Other versions and the VS Code extension not yet tested. |
+| **Affects** | Kilo CLI 7.8.18, 7.8.27 and 7.10.0 (`@kilocode/cli`; 7.10.0 by [`002-repro.py`](002-repro.py) on 2026-12-23). Other versions and the VS Code extension not yet tested. |
 | **Setting affected** | `"permission": { "external_directory": "ask" }` and `"deny"`, when `bash` is allowed |
-| **Reproduction** | [`001-repro.sh`](001-repro.sh) (needs a Kilo login kept in `auth.json`, which Kilo 7.10.0 no longer does; two model calls in a throwaway HOME). On 7.10.0 run [`002-repro.sh`](002-repro.sh), whose last line is this case: there, `canary_leaked=no` with `exit=1` from `001-repro.sh` only means Kilo wasn't signed in |
+| **Reproduction** | [`001-repro.sh`](001-repro.sh) (needs a Kilo login kept in `auth.json`, which Kilo 7.10.0 no longer does; two model calls in a throwaway HOME). On 7.10.0 run [`002-repro.py`](002-repro.py), whose last line is this case: there, `canary_leaked=no` with `exit=1` from `001-repro.sh` only means Kilo wasn't signed in |
 
 ## Summary
 

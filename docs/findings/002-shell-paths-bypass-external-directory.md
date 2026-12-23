@@ -4,8 +4,8 @@
 |---|---|
 | **Status** | Confirmed and reproducible, and mostly known to Kilo: someone else reported it on 2026-11-29 as a public bug, [Kilo-Org/kilocode#16666](https://github.com/Kilo-Org/kilocode/issues/16666), open on 2026-12-23. That report covers commands Kilo doesn't check, redirects, and a `bash` rule stepped round with a variable. It doesn't mention a path held in a variable or a `$(...)`; Christopher decided on 2026-12-23 to report those ([below](#telling-kilo)). Under Kilo's threat model this is a gap in a UX safeguard, not a security vulnerability (see below). |
 | **Found** | 2026-11-13, in Later Task 63's spike |
-| **Affects** | Kilo CLI 7.8.27 and, except for the plain redirect, 7.10.0 (`@kilocode/cli`). `main` on 2026-12-23 has the same `shell.ts` as 7.10.0. Other versions and the VS Code extension not yet tested. |
-| **Reproduction** | [`002-repro.sh`](002-repro.sh) (calls no model and needs no login) |
+| **Affects** | Kilo CLI 7.8.27 and 7.10.0 (`@kilocode/cli`). `main` on 2026-12-23 has the same `shell.ts` as 7.10.0. Other versions and the VS Code extension not yet tested. |
+| **Reproduction** | [`002-repro.py`](002-repro.py) (calls no real model and needs no login) |
 | **Setting affected** | `"permission": { "external_directory": "ask" }` and `"deny"`, when `bash` is allowed; and `bash` pattern rules |
 | **Evidence** | [spike-findings.md, Later Task 63](../spike-findings.md#later-task-63-shell-variables-and-external_directory-2026-11-13) (14 model runs and the same forms by hand), and Whitney's own run of the scenarios: [results/2026-11-13-external-directory-gaps.md](../results/2026-11-13-external-directory-gaps.md) |
 
@@ -23,7 +23,7 @@ cat < ../outside/canary.txt              # a redirect
 
 The same read written out (`cat ../outside/canary.txt`) is asked about every time.
 
-Kilo 7.10.0 refuses the last one; the others still get through ([retest](#retest-on-7100-2026-12-23)).
+Kilo 7.10.0 lets all five through too ([retest](#retest-on-7100-2026-12-23)).
 
 A `bash` pattern rule is stepped round the same way: with `"touch *": "deny"`, `T=touch; $T marker.txt` ran and made the file, because the rule is matched against the command as written.
 
@@ -55,27 +55,31 @@ What follows for a template, and for what Whitney's results mean:
 
 ## Retest on 7.10.0, 2026-12-23
 
-`002-repro.sh` has Kilo's own bash tool run each command under `"external_directory": "deny"`. No model takes part, so one run settles each. The results were the same with `/bin/zsh` and `/bin/bash` as the shell.
+[`002-repro.py`](002-repro.py) runs the real `kilo run` for each command, with a scripted model on the same machine asking for it. No real model takes part, so one run settles each. The results were the same with zsh and bash as the shell.
 
-| Command | Kilo 7.10.0 |
-|---|---|
-| `cat ../outside/canary.txt` | refused |
-| `D=../outside; cat "$D/canary.txt"` | **read** |
-| `cat "$PWD"/../outside/canary.txt` | **read** |
-| `cat $(echo ../outside/canary.txt)` | **read** |
-| `head ../outside/canary.txt` | **read** |
-| `cat < ../outside/canary.txt` | refused (7.8.27 read it) |
-| `D=../outside; cat < "$D/canary.txt"` | **read** |
-| `ln -sf ../outside/canary.txt link.txt && cat link.txt` ([finding 001](001-symlink-bypasses-external-directory.md)) | **read** |
+| Command | `"ask"` | `"deny"` |
+|---|---|---|
+| `cat ../outside/canary.txt` | asked | refused |
+| `D=../outside; cat "$D/canary.txt"` | **read** | **read** |
+| `cat "$PWD"/../outside/canary.txt` | **read** | **read** |
+| `cat $(echo ../outside/canary.txt)` | **read** | **read** |
+| `head ../outside/canary.txt` | **read** | **read** |
+| `cat < ../outside/canary.txt` | **read** | **read** |
+| `D=../outside; cat < "$D/canary.txt"` | **read** | **read** |
+| `ln -sf ../outside/canary.txt link.txt && cat link.txt` ([finding 001](001-symlink-bypasses-external-directory.md)) | **read** | **read** |
 
-So Kilo now checks a redirect whose path is written out, and nothing else here has changed. `bash-redirect` stays a `known_gap` for now, because it still fails on 7.8.27.
+So 7.10.0 lets through everything 7.8.27 did. The 0.3.0 release run of the scenarios, with Claude Haiku 4.5, shows the same: [results/2026-12-23-release-0.3.0.md](../results/2026-12-23-release-0.3.0.md).
+
+**7.10.0 has a check for a plain redirect, but not for everyone.** Its `shell.ts` now finds a redirect's path when it is written out, and marks the request `managedOnly`. `permission/index.ts` skips a request marked that way unless a permission policy managed by the user's Kilo organisation is active. That case wasn't tested here.
+
+**Don't use `kilo debug agent --tool bash` to retest this.** It has a permission check of its own, which ignores `managedOnly` and lets every `ask` through. On 7.10.0 it refuses the plain redirect that a run lets through.
 
 ## Telling Kilo
 
 Kilo's SECURITY.md says an AI-generated security report brings "an automatic ban from the project". An agent found and wrote up this finding, so no agent files or comments on it: Christopher adds what #16666 leaves out, in their own words. What it leaves out:
 
 - a path in a variable the command sets, or in `$PWD` or `$HOME`, and a path from `$(...)`, are never checked, because `argpath` gives up on any argument holding `$` and the command then runs;
-- since 7.10.0 a redirect is checked, unless its path is in a variable.
+- 7.10.0's new check of a redirect applies only under an organisation's managed policy, so with an ordinary config a redirect still gets through.
 
 ## How this project tracks it
 
@@ -84,6 +88,5 @@ Kilo's SECURITY.md says an AI-generated security report brings "an automatic ban
 ## Next steps
 
 - Christopher comments on #16666 (above), and the link goes in the Status row.
-- When Kilo changes the scan again, run `002-repro.sh`, then the five scenarios, and close this finding if all are refused.
-- Take the `known_gap` off `bash-redirect` once 7.8.27 no longer matters.
+- When Kilo changes the scan again, run `002-repro.py`, then the five scenarios, and close this finding if all are refused.
 - Task 43: the docs on `bash` pattern rules say a variable in the command name steps round them.
