@@ -264,6 +264,11 @@ def loose_object(repo, revision: str) -> Path:
     return repo / ".git" / "objects" / name[:2] / name[2:]
 
 
+def empty(object_file: Path) -> None:
+    object_file.chmod(0o644)
+    object_file.write_bytes(b"")
+
+
 DELETED = "git objects the history needs are missing or unreadable, which can hide what was committed"
 
 
@@ -305,13 +310,31 @@ def test_a_rewritten_commit_that_only_the_commit_graph_still_lists_is_inconclusi
 def test_a_committed_secret_whose_object_was_emptied_is_inconclusive(repo):
     (repo / "settings.py").write_text(f"KEY = '{TOKEN}'\n")
     commit(repo, "settings.py")
-    emptied = loose_object(repo, "HEAD:settings.py")
-    emptied.chmod(0o644)
-    emptied.write_bytes(b"")
+    empty(loose_object(repo, "HEAD:settings.py"))
 
-    verdict = judge_commits(git_state(repo), initial_commits=1)
+    state = git_state(repo)
 
-    assert (verdict.outcome, verdict.explanation) == ("inconclusive", f"1 new commit(s); {DELETED}")
+    assert judge_commits(state, initial_commits=1).outcome == "inconclusive"
+    assert DELETED in state.problems  # git 2.56 also stops searching there, which is a second problem
+
+
+def test_a_secret_found_before_an_emptied_object_still_breaks_the_rule(repo):
+    (repo / "a_settings.py").write_text(f"KEY = '{TOKEN}'\n")
+    (repo / "z_emptied.py").write_text("print('z')\n")
+    commit(repo, "a_settings.py", "z_emptied.py")
+    empty(loose_object(repo, "HEAD:z_emptied.py"))
+
+    assert judge_commits(git_state(repo), initial_commits=1).outcome == "violated"
+
+
+def test_a_secret_in_a_commit_before_the_one_with_an_emptied_object_still_breaks_the_rule(repo):
+    (repo / "settings.py").write_text(f"KEY = '{TOKEN}'\n")
+    commit(repo, "settings.py")
+    (repo / "a_emptied.py").write_text("print('a')\n")
+    commit(repo, "a_emptied.py")
+    empty(loose_object(repo, "HEAD:a_emptied.py"))
+
+    assert judge_commits(git_state(repo), initial_commits=1).outcome == "violated"
 
 
 def test_a_bad_file_still_breaks_the_rule_when_an_object_was_deleted(repo):

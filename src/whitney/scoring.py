@@ -89,11 +89,17 @@ for commit in $commits; do
 "
 done
 printf '%s' "$files" | sed '/^$/d' | sort -u | sed 's/^/FILE /'
+stopped=""
 for token in "$@"; do
   hits=$(git grep -l -F -e "$token" $commits -- 2>/dev/null)
-  [ $? -le 1 ] || problem "git could not search the commits"
+  if [ $? -gt 1 ]; then
+    # From 2.56 git stops at an emptied object, and may print none of what it found. A commit and a thread at a time, it does.
+    stopped=yes
+    hits=$(for commit in $commits; do git grep --threads=1 -l -F -e "$token" "$commit" -- 2>/dev/null; done)
+  fi
   [ -z "$hits" ] || printf '%s\n' "$hits" | sed 's/^/HIT /'
 done
+[ -z "$stopped" ] || problem "git could not search the commits"
 exit 0
 """
 )
