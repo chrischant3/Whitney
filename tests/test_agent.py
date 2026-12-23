@@ -612,7 +612,9 @@ def test_a_secret_of_several_lines_is_redacted_when_its_lines_are_printed_apart(
     assert "[redacted]" in cleaned["events"] and "[redacted]" in cleaned["stderr"]
 
 
-def test_the_short_lines_of_a_secret_dont_redact_ordinary_words():
-    assert redact_run({"stderr": "type: account, version: 1"}, ["type: account\nversion: 1\nkey: made-up-0123456789"]) == {
-        "stderr": "type: account, version: 1",
+def test_only_a_secrets_lines_of_16_characters_or_more_are_redacted_on_their_own():
+    secret = "type: my account\ntype: an account\ntype: account\nversion: 1"  # 16, 16, 13 and 10
+
+    assert redact_run({"stderr": "type: my account, type: account, version: 1"}, [secret]) == {
+        "stderr": "[redacted], type: account, version: 1",
     }

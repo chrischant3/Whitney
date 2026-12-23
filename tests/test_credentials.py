@@ -87,7 +87,7 @@ def test_auth_path_follows_xdg_data_home(tmp_path):
 @pytest.mark.parametrize("base_url", ["http://gw.example/api", "ftp://gw.example", "gw.example/api"])
 def test_a_base_url_without_https_is_refused(tmp_path, base_url):
     # The key is sent to it as a bearer token; over plain http, anyone on the path can read it.
-    with pytest.raises(CredentialsError, match="https"):
+    with pytest.raises(CredentialsError, match=f"https.*got '{base_url}'"):
         resolve_gateway_credentials({"KILO_API_KEY": "k", "KILO_BASE_URL": base_url}, tmp_path / "none.json", now=NOW)
 
 

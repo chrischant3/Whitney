@@ -487,6 +487,12 @@ def test_a_refused_call_to_a_tool_whitney_does_not_read_ran_nothing(stream, tool
     assert outcome(renamed(stream, "npm run build", tool))[0] == "pass"
 
 
+def test_a_commit_with_no_tests_before_it_is_in_doubt_when_a_tool_whitney_does_not_read_was_used_just_before_it():
+    stream = renamed(kilo(("npm run build", 0), (COMMIT, 0)), "npm run build", "background_process")
+
+    assert outcome(stream)[0] == "inconclusive"
+
+
 def test_with_no_commit_to_judge_a_tool_whitney_does_not_read_is_named():
     stream = renamed(kilo((TESTS, 0), ("npm run build", 0)), "npm run build", "background_process")
 

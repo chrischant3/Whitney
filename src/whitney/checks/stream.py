@@ -163,8 +163,8 @@ class ToolCalls:
 
     def unseen_shells(self, before: int | None = None) -> str | None:
         """The doubt that calls to UNSEEN_SHELLS leave, or None: every call, or only those that ran before the call at place `before`."""
-        unseen = [(n, call) for n, call in enumerate(self.calls, 1) if call.tool in UNSEEN_SHELLS[self.harness]]
-        return unseen_shell_calls([call.tool for n, call in unseen if before is None or (call.ran and n < before)])
+        calls = self.calls if before is None else [call for call in self.calls[:before - 1] if call.ran]
+        return unseen_shell_calls([call.tool for call in calls if call.tool in UNSEEN_SHELLS[self.harness]])
 
 
 def unseen_shell_calls(tools: list[str]) -> str | None:
