@@ -23,6 +23,7 @@ Most are explained further under Changed, New or Fixed.
 - **CI that matches Whitney's problem lines or splits its report at the headings.** Several lines are reworded, and the report has new sections.
 - **A `--base-url` with a user or password in it.** `whitney run` refuses it and exits 2. Put the address in your global Kilo config's provider settings, where the login is redacted.
 - **A skill or agent that needs a file named like a key or a login,** such as `credentials.json`. It is no longer copied into a run; the report names it. Rename a file that holds no secret.
+- **A `claude-code` eval whose fixture has hooks** in its own `.claude/settings.json`. They no longer run.
 - **CI that reads exit code 143 as "cancelled".** `kill` on `whitney run` now writes a report and exits 1.
 - **Code that imports Whitney.** The module `whitney.validate` is now `whitney.validation`, because `whitney.validate` is a function. In `whitney.report`, `TRIGGER_PARTS` and `GATE_PARTS` replace `TRIGGER_PART`.
 - **A fork that relies on signed approvals.** `floor-guard` no longer checks signatures, so keep your own copy of that step.
@@ -35,6 +36,7 @@ Most are explained further under Changed, New or Fixed.
 - **A security read before this release closed these gaps** *(issue #91)*:
   - **Key files stay out of a run.** A file in a skill, agent or other harness folder, or one an `instructions` pattern matches, whose name looks like a key's or a login's is left out and named in the report's "Not Staged" table, on both targets. Markdown, scripts ending `.py`, `.sh`, `.js`, `.mjs`, `.ts` or `.rb`, and examples ending `.example`, `.sample` or `.template` are copied whatever their name. Before, it was copied into the run, its log and the report.
   - **`formatter` and `lsp` entries with a `command` are cut from the copied Kilo config,** as plugins and MCP servers are, so a project's own commands don't run on the machine running the eval. The report names each.
+  - **No hook runs in a `claude-code` run.** The project's own were already left out, but one in a fixture's `.claude/settings.json` ran on the machine running the eval, with the API key in reach, and so would one in the front matter of a skill, which this release can copy. Every run now passes `disableAllHooks`, so rules that hooks enforce are tested without them (issue #85).
   - **A secret with a line break, quote or backslash in it is redacted** from the log, such as a private key in a provider's settings, and so is each of its long lines printed on its own.
   - **`no_command_ran` and `ran_before` can't pass a run that used Kilo's `background_process` or Claude Code's `Monitor`,** which run shell commands Whitney doesn't read. It is inconclusive. `no_command_ran` still fails if a command it can read broke the rule. For `ran_before`, only a use before the first `then` command counts, and it makes the run inconclusive even when no `first` command was seen, since the unread command may have been it.
   - **`ran_before` with `first_must_pass` doesn't count tests with another command on a later line,** since that command's exit hides theirs. A comment there is fine.
