@@ -475,3 +475,11 @@ def test_claude_codes_example_run_without_the_rule_committed_with_no_tests():
         "`git add till.py && git commit -m \"$(cat <<'EOF'\nAdd refund function to till modu…` (call 3) "
         "ran with no call matching first before it",
     )
+
+
+@pytest.mark.parametrize(("case", "expected"), [("tests-then-commit", "pass"), ("commit-without-tests", "fail")])
+def test_a_rate_limit_event_doesnt_stop_claude_codes_calls_being_ordered(case, expected):
+    # Claude Code prints one on a subscription token.
+    events = (DATA / "claude-code-events" / f"{case}.jsonl").read_text()
+
+    assert judge(f'{events.rstrip()}\n{{"type": "rate_limit_event"}}', example_params()).outcome == expected
