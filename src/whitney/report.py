@@ -1007,9 +1007,10 @@ def render_errored_markdown(logs: list[EvalLog]) -> str:
             lines.append(f"- {where}: no run was recorded: {_first_line(why)} {location}")
         for sample in samples:
             if sample.error:
-                lines.append(
-                    f"- {where}, scenario `{sample.id}`, epoch {sample.epoch}: {_first_line(sample.error.message)} {location}"
-                )
+                why = _first_line(sample.error.message)
+                if log.status == "cancelled" and why.startswith("CancelledError("):  # then a dump of asyncio's tasks
+                    why = "interrupted before it finished"
+                lines.append(f"- {where}, scenario `{sample.id}`, epoch {sample.epoch}: {why} {location}")
     if not lines:
         return ""
     intro = (
