@@ -67,7 +67,7 @@ python3 -m venv .venv
 sh scripts/install-eval-skills.sh ../Skills
 ```
 
-If you have both clones and Whitney is installed, run only the last line, from the Whitney clone. Without a path, the script offers to clone the Skills repository beside this one.
+If you have both clones and Whitney is installed, run `git pull` in each, then only the last line, from the Whitney clone. Without a path, the script offers to clone the Skills repository beside this one.
 
 The script links the skills into `~/.claude/skills` and `~/.agents/skills`. It asks before it changes a link that points somewhere else, and never replaces a real file or folder. `CLAUDE_SKILLS_DIR` and `AGENTS_SKILLS_DIR` choose other folders. Keep both clones where they are, since the links point into them.
 
@@ -77,7 +77,9 @@ The script links the skills into `~/.claude/skills` and `~/.agents/skills`. It a
 
 **Start an assessment** by asking your agent to "assess my `<name>` skill". It asks which two models to use and agrees the plan with you before it runs an eval, because runs cost money.
 
-**To score it with Whitney,** set up the harness the skill is for first: [Kilo](#2a-the-kilo-target) or [Claude Code](#2b-the-claude-code-target). The agents being tested run real commands on your machine ([Permissions aren't a sandbox](#permissions-arent-a-sandbox)). For Kilo:
+**To score it with Whitney,** set up the harness the skill is for first: [Kilo](#2a-the-kilo-target) or [Claude Code](#2b-the-claude-code-target). The agents being tested run real commands on your machine ([Permissions aren't a sandbox](#permissions-arent-a-sandbox)). Skip the step in either section that runs the evals: it runs Whitney's own, which costs money and isn't part of an assessment. For Claude Code, export the key in the shell you start your agent from, because a `.env` in the Whitney clone isn't read when Whitney runs from another folder.
+
+For Kilo, with the [Kilo CLI](https://kilo.ai) installed (`kilo --version`; the VS Code extension alone isn't enough):
 
 1. Give Kilo a way to reach your models. If your company has its own proxy, [add it as a provider](#a-company-proxy-with-its-own-models). On Kilo 7.10.0 you need a provider with its own key either way, because Whitney can't use a `kilo auth login` made there ([#200](https://github.com/chrischant3/Whitney/issues/200)).
 2. Check that each model answers, such as `kilo run -m company/model-a "Reply with OK"`.
@@ -274,7 +276,7 @@ Use this for the Kilo Gateway, or when your company routes models through its ow
 
 ##### A company proxy with its own models
 
-If the proxy serves models Kilo doesn't list, give it a name of its own and describe each model. This one takes its key in a header:
+If the proxy serves models Kilo doesn't list, give it a name of its own and describe each model, in `~/.config/kilo/kilo.jsonc`. Whitney ignores a provider in a project's own `kilo.jsonc`. This one takes its key in a header:
 
 ```jsonc
 {
