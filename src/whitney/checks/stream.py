@@ -334,7 +334,7 @@ def _claude_reply(events: str) -> str | None:
     """final_reply for Claude Code's stream."""
     last: dict = {}
     for line in events.splitlines():
-        event = _event(line, (*CLAUDE_EVENT_TYPES, "rate_limit_event"))
+        event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None and line.strip():
             return None
         if event is not None and event["type"] == "result":
