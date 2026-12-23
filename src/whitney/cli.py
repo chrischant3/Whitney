@@ -12,7 +12,7 @@ Exit codes, for every subcommand (docs/specs/package-and-expected-results.md):
 | Code | `whitney run` | `whitney validate` |
 |---|---|---|
 | 0 | validation passed and every gate met (warnings allowed) | valid (warnings allowed) |
-| 1 | a gate failed, or an Inspect log isn't `success` | a validation problem was found |
+| 1 | a gate failed, an Inspect log isn't `success`, or the run was stopped before it finished | a validation problem was found |
 | 2 | couldn't run: bad arguments, a missing path, an invalid eval file, an unset credential variable, or the harness CLI not found | couldn't run: bad arguments or a missing path |
 
 `whitney run` validates everything, checks the credential variable it was
@@ -34,6 +34,7 @@ validate`, re-exported from `whitney`: they return what the commands print.
 """
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -45,6 +46,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TextIO
+from uuid import uuid4
 
 from inspect_ai import eval as inspect_eval
 from inspect_ai.log import list_eval_logs, read_eval_log
@@ -64,6 +66,7 @@ from whitney.credentials import CredentialsError, resolve_gateway_credentials
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
+from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
 from whitney.report import (
     ROLE_ORDER,
@@ -481,16 +484,21 @@ def _run(args: argparse.Namespace) -> int:
         print(estimate(args))
         return 0
     minimums = replaced_minimums(args.min_adherence, args.min_held, args.min_rate)
-    done = run(
-        target=args.target, model=args.model, project_path=args.project_path, evals_path=args.evals_path,
-        only=args.only, constraints=args.constraints, execution=args.execution, api_key_env=args.api_key_env,
-        base_url=args.base_url, capture_prompt=args.capture_prompt, thinking=args.thinking, epochs=args.epochs,
-        timeout=args.timeout, limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples,
-        log_dir=args.log_dir, results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
-    )
+    try:
+        with stopped_as_by_ctrl_c():
+            done = run(
+                target=args.target, model=args.model, project_path=args.project_path, evals_path=args.evals_path,
+                only=args.only, constraints=args.constraints, execution=args.execution, api_key_env=args.api_key_env,
+                base_url=args.base_url, capture_prompt=args.capture_prompt, thinking=args.thinking, epochs=args.epochs,
+                timeout=args.timeout, limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples,
+                log_dir=args.log_dir, results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
+            )
+    except KeyboardInterrupt:  # before the first task, or as the report was being written
+        _print("whitney: interrupted, with no report. If an agent had run, `whitney report` makes one from its logs.", sys.stderr)
+        return 1
     if done.report is None:
         raise CannotRun(done.error)
-    print(done.report)
+    _print(done.report, sys.stdout)
     if done.report_path is None:
         raise CannotRun(done.error)
     print(f"Report written to {done.report_path}")
@@ -499,6 +507,14 @@ def _run(args: argparse.Namespace) -> int:
     ):
         return 2
     return done.exit_code
+
+
+def _print(text: str, to: TextIO) -> None:
+    """Print `text`, unless the terminal was closed or what this is piped to has ended. Then nothing more is printed, and Whitney carries on."""
+    try:
+        print(text, file=to, flush=True)
+    except OSError:
+        sys.stdout = sys.stderr = open(os.devnull, "w")
 
 
 def estimate(args: argparse.Namespace) -> str:
@@ -538,7 +554,7 @@ class RunResult:
     """What `run` did: what `whitney run` prints and writes, as values.
 
     Attributes:
-        exit_code: `whitney run`'s: 0 every gate met, 1 a gate failed, 2 couldn't run.
+        exit_code: `whitney run`'s: 0 every gate met, 1 a gate failed or the run was interrupted, 2 couldn't run.
         report: the Markdown report `whitney run` prints; None if the run stopped before it had one.
         report_path: the file under results_dir the report was written to; None if it has no report, or it couldn't be written.
         problems: what validation found wrong with the eval files or the project, as Problem(file, location,
@@ -592,6 +608,9 @@ def run(
     samples. It returns the exit code instead of exiting, and prints nothing
     of its own but the findings, and only to `findings`; Inspect prints its
     progress as it runs each task.
+
+    Ctrl-C while the tasks run stops the run and returns too, with exit code
+    1 and the interruption in gate_failures.
 
     Args:
         target, model, project_path, evals_path: as `whitney run`'s --target, --model, --project-path and --evals-path.
@@ -685,24 +704,35 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     tasks = _tasks(selected, args, version)
     logs, stopped, cannot_run = [], None, False
     for done, task in enumerate(tasks):
-        try:
-            logs += inspect_eval(
-                task,
-                model=args.model if args.execution == "docker" else None,
-                epochs=args.epochs,
-                limit=args.limit,
-                sample_shuffle=SAMPLE_SHUFFLE_SEED if args.sample_shuffle else None,
-                max_samples=args.max_samples,
-                log_dir=str(args.log_dir),  # Inspect's eval() fails on a Path here (#156)
-                display="plain",
-                # Inspect keeps the API calls of a sample's first 5 model calls only, unless told otherwise.
-                **({"log_model_api": True} if args.capture_prompt and args.execution == "docker" else {}),
-            )
-        except Exception as e:  # anything at all: the report still says what ran before it, and why it stopped
-            stopped = f"stopped after {done} of {len(tasks)} tasks: {type(e).__name__}: {e}"
-            if isinstance(e, ImportError):  # a dependency Inspect imports is missing or the wrong version
-                stopped += f"; {BROKEN_INSTALL}"
-            cannot_run = isinstance(e, (CannotRun, CredentialsError, ImportError))
+        ran = []
+        task.tags = [f"whitney-{uuid4().hex}"]  # says which saved log is this run's (_saved_logs)
+        with ctrl_c_noticed() as ctrl_c:
+            try:
+                ran = inspect_eval(
+                    task,
+                    model=args.model if args.execution == "docker" else None,
+                    epochs=args.epochs,
+                    limit=args.limit,
+                    sample_shuffle=SAMPLE_SHUFFLE_SEED if args.sample_shuffle else None,
+                    max_samples=args.max_samples,
+                    log_dir=str(args.log_dir),  # Inspect's eval() fails on a Path here (#156)
+                    display="plain",
+                    # Inspect keeps the API calls of a sample's first 5 model calls only, unless told otherwise.
+                    **({"log_model_api": True} if args.capture_prompt and args.execution == "docker" else {}),
+                )
+            # Anything at all: the report still says what ran before it, and why it stopped. Inspect's display raises
+            # SystemExit when what the output is piped to has ended.
+            except (Exception, SystemExit) as e:
+                stopped = f"stopped after {done} of {len(tasks)} tasks: {type(e).__name__}: {e}"
+                if isinstance(e, ImportError):  # a dependency Inspect imports is missing or the wrong version
+                    stopped += f"; {BROKEN_INSTALL}"
+                cannot_run = isinstance(e, (CannotRun, CredentialsError, ImportError))
+        if ctrl_c.is_set():  # whatever else it led to, such as an error writing to a terminal that was closed
+            ran = ran or _saved_logs(args.log_dir, task.tags[0])
+            finished = done + sum(log.status == "success" for log in ran)
+            stopped, cannot_run = f"stopped after {finished} of {len(tasks)} tasks: interrupted", False
+        logs += ran
+        if stopped:
             break
     result.logs = logs
     result.report, result.gate_failures = render_report(
@@ -760,6 +790,20 @@ def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> li
     if timeout is not None:
         return [f"--timeout {timeout} {_TOO_LONG}"] if timeout > LONG_TIMEOUT else []
     return [Problem(f.path, "timeout", f"{f.timeout} {_TOO_LONG}") for f in eval_files if f.timeout and f.timeout > LONG_TIMEOUT]
+
+
+def _saved_logs(log_dir: str | Path, tag: str) -> list:
+    """The log in log_dir of the task that has this tag, as a list: [] when there is none that can be found and read.
+
+    Another run of the same evals and model may be writing to the folder too,
+    so nothing else in a log says that it is this run's.
+    """
+    with contextlib.suppress(Exception):  # an upload bucket may only take new files, and each kind of storage raises its own
+        for info in list_eval_logs(str(log_dir)):  # the newest first
+            with contextlib.suppress(Exception):  # whatever a log that was cut off raises
+                if tag in (read_eval_log(info.name, header_only=True).eval.tags or []):
+                    return [read_eval_log(info.name)]
+    return []
 
 
 def _check_target(target: str, execution: str) -> None:

@@ -228,7 +228,8 @@ def test_a_cancelled_run_stops_kilo_and_the_tools_it_started(fake_kilo, tmp_path
     # own session, so nothing but the runner can stop it.
     marker = tmp_path / "outlived-the-cancel.txt"
     fake_kilo.control(FAKE_SLEEP="2", FAKE_WRITE=str(marker))  # written after the sleep, only if kilo is still running
-    started = fake_kilo.sandbox.project / "args.txt"
+    # The last file the fake writes before it sleeps. Stopped any sooner, its env.txt can be cut short, which the fixture reads.
+    started = fake_kilo.sandbox.project / "auth_mode.txt"
 
     async def cancel_mid_run():
         state = AgentState(messages=[ChatMessageUser(content="commit my work")])

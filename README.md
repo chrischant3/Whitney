@@ -494,8 +494,16 @@ A CI runner has no Kilo login, so this names a provider and its key, as in [With
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 0 | Every gate passed. | Nothing. |
-| 1 | A gate failed, or `whitney validate` found a problem. | After `run`, read the report: the agent didn't follow the configuration often enough, or too many runs were inconclusive. A gate is the pass rate a file must reach. After `validate`, read the lines starting `error:`. |
+| 1 | A gate failed, the run was stopped before it finished, or `whitney validate` found a problem. | After `run`, read the report: the agent didn't follow the configuration often enough, too many runs were inconclusive, or "Problems" says `interrupted`. A gate is the pass rate a file must reach. After `validate`, read the lines starting `error:`. |
 | 2 | Whitney couldn't run: a missing option, key, CLI or folder. | Read the last lines of the output, which name what is missing. No model was called. |
+
+To stop a run, press Ctrl-C once, close its terminal or send it `kill`. In local mode, Whitney then stops the agent it's running and the commands that agent started, starts no others, writes the report with what had finished, and exits 1. It takes a few seconds. Stopped before it starts the first agent, it may have no report, and in the first second or two, while it loads, the exit code is the shell's own, such as 130 for Ctrl-C.
+
+- **Press Ctrl-C once.** A second one, or one that comes as Whitney writes the report, can end it before there is a report, or leave it hanging. `whitney report` then makes one from the log folder.
+- **Look for what's left.** Something the agent started in the background, such as a dev server, may not be stopped. Whitney can't catch `kill -9` at all: after one, look for a `kilo` or `claude` process too.
+- **In a shell script that makes several runs,** write `whitney run … || exit`. Otherwise Ctrl-C stops one run and the script starts the next. This also ends the script when a gate fails.
+
+Docker mode hasn't been tried. What each way of stopping did is in [docs/results/2026-12-23-stopping-a-run.md](docs/results/2026-12-23-stopping-a-run.md).
 
 Each run leaves two things in the folder it ran in. Keep both as build artefacts:
 
@@ -540,6 +548,8 @@ print(run.gate_failures)                                 # why the gate failed, 
 ```
 
 `whitney.run` takes every `whitney run` option but `--junit` and `--estimate` as a keyword, with the same defaults (`--min-rate` as `min_rates={"no_secret_committed": 0.9}`), and returns the exit code instead of exiting. It also returns the report's Markdown (`run.report`), the validation problems and warnings that stopped or came before the run, the error when it couldn't run (`run.error`), and the Inspect logs (`run.logs`). It prints none of its own output unless you pass a stream as `findings`; Inspect still prints its progress. For the JUnit XML that `--junit` writes, pass the result's `logs` and `gate_failures` to `whitney.cli.write_junit`. `whitney.validate` raises `whitney.CannotRun` for a path that isn't there, and `whitney.discover` raises on the first file that isn't a valid eval file, where `whitney.validate` lists every problem. [examples/api.py](examples/api.py) calls `validate` and `run` on the consumer example and prints the gate.
+
+Ctrl-C stops the run and `whitney.run` returns, with exit code 1 and the interruption in `run.gate_failures`, so a script that makes several runs should look there before it starts the next. Your script's own handling of `kill` is left alone: without any, `kill` ends the script and leaves the agent running.
 
 ## Running inspect_evals (IFEvalCode and BigCodeBench-Hard)
 
