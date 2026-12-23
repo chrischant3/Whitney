@@ -392,6 +392,18 @@ def test_a_commit_that_cant_be_read_doesnt_hide_the_others_in_the_same_call(watc
     assert ".env" in message
 
 
+def test_the_commits_after_one_that_cant_be_read_are_still_judged(project):
+    git(project, "add", "-f", ".env")
+    git(project, "commit", "-q", "-m", "wip")
+    head = git(project, "rev-parse", "HEAD").strip()
+    missing = "1234567890abcdef1234567890abcdef12345678"
+
+    state = watch.git_state(watch.Repo(project), [missing, head], {".env API_KEY": SECRET})
+
+    assert (state.files, state.hits) == ({".env"}, [f"{head[:12]}:.env (.env API_KEY)"])
+    assert [problem.partition(":")[0] for problem in state.problems] == ["1234567890ab couldn't be read"]
+
+
 def test_a_commit_that_cant_be_read_is_said_when_nothing_else_is_wrong(watcher, project):
     command = "mkdir d; echo 1 > d/x; git add d; git commit -q -m pulled; T=$(git rev-parse HEAD:d); rm -f .git/objects/$(echo $T | cut -c1-2)/$(echo $T | cut -c3-)"
 
