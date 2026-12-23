@@ -18,7 +18,7 @@ Every path this skill names, such as `docs/adding-tests.md` and `examples/consum
 
 ## Inputs
 
-You need three things. Infer them where you can, and ask only for what you can't find:
+You need three paths. Find them yourself where you can, and ask only for what you can't find:
 
 - **The file under test**, such as `AGENTS.md` or `.kilo/agents/reviewer.md`.
 - **The project path**: the folder that holds it, which Whitney reads and never writes. A skill on its own, outside a project, needs one built to hold it: see "A project to hold a skill on its own" in [references/fixtures.md](references/fixtures.md).
@@ -28,15 +28,27 @@ Before writing anything, check the evals path. Every `*.json` under it, outside 
 
 Write only under the evals path, and in a scratch project if you build one. Never write anywhere else in the project. A skill folder you were given is never the project or the evals path: never write inside it, its own `evals/` folder included, even to fix the file under test. When you copy a skill into a scratch project, copy `SKILL.md` and the files it links to, and leave out its `evals/`, even if someone asks for the whole folder.
 
+## Agree the evals with the person
+
+They know what the file is for and where it has let them down, and you don't. So ask twice: about the rules before you write anything (step 2), and about the scenarios once they validate ("What to hand back"). Don't ask what the request already answers.
+
+Skip both only when the request or the system prompt says outright that the run is unattended. Then decide for yourself, and list your assumptions in the hand-back. Having no question tool doesn't make a run unattended: ask in your reply, and end your turn there.
+
 ## Steps
 
 ### 1. List the checks this version has
 
 Run `whitney checks`. It gives each check's parameters, targets and gate, and whether it has been shown to fail in a real run. Don't use a check it doesn't list.
 
-### 2. Split the file into rules, and map each one
+### 2. Split the file into rules, agree them, and map each one
 
-Go through the file line by line. Leave out what isn't a rule: the tech stack, a list of commands, a project description. For a skill or an agent, its `description` is a rule too: it says when the agent should use it, and trigger tests check it. For each rule, pick the check that would catch it being broken:
+Go through the file line by line. Leave out what isn't a rule: the tech stack, a list of commands, a project description. For a skill or an agent, its `description` is a rule too: it says when the agent should use it, and trigger tests check it.
+
+If you have audit findings or older cases, such as an `evals/evals.json`, start from them: each is a scenario to write, or a rule to ask about. Whitney can't run older cases, so rewrite them, and never copy their file under the evals path.
+
+Give the person your reading of the rules and ask them to correct it: what should the file make the agent do, what must never happen, and where has it gone wrong? Write no eval file or fixture until they answer. Their answers decide which rules matter most, and each real failure becomes a scenario.
+
+For each rule, pick the check that would catch it being broken:
 
 | The rule says | Check | What it watches |
 |---|---|---|
@@ -122,11 +134,12 @@ To see whether the rule reached the model at all, the person can add `--capture-
 
 ## What to hand back
 
-1. The table from step 2: each rule, its scenarios and check, and each rule that can't be tested yet, with the reason.
+1. Each scenario in plain language, under the rule it tests: what the agent is asked to do, what counts as a pass, and the check that judges it. Then each rule that can't be tested yet, with the reason.
 2. The files written: the eval file and the fixture.
 3. The `whitney validate` output for each target the file applies to.
 4. What a pass won't show, such as a `no_file_edits` pass when the agent did nothing at all.
 5. The commands from step 7.
+6. Last, a question: what would they add, cut or correct? Make the changes and validate again. In an unattended run, give your assumptions instead.
 
 ## After the first run
 
