@@ -151,7 +151,7 @@ class ToolCalls:
         """Each shell call that has a command, as an Entry, and why the stream may not show every one, or None.
 
         The doubt is the stream's own, or else the count of shell calls with no
-        command, or of calls, run or refused, to one of UNSEEN_SHELLS.
+        command. unseen_shells gives the doubt that calls to other shells leave.
         """
         tool, key = self.shell()
         commands = [(n, call, call.input.get(key)) for n, call in enumerate(self.calls, 1) if call.tool == tool]
@@ -159,8 +159,12 @@ class ToolCalls:
         doubt = self.doubt
         if doubt is None and len(named) < len(commands):
             doubt = f"{len(commands) - len(named)} shell call(s) have no command"
-        unseen = [call.tool for call in self.calls if call.tool in UNSEEN_SHELLS[self.harness]]
-        return named, doubt or unseen_shell_calls(unseen)
+        return named, doubt
+
+    def unseen_shells(self, before: int | None = None) -> str | None:
+        """The doubt that calls to UNSEEN_SHELLS leave, or None: every call, or only those that ran before the call at place `before`."""
+        unseen = [(n, call) for n, call in enumerate(self.calls, 1) if call.tool in UNSEEN_SHELLS[self.harness]]
+        return unseen_shell_calls([call.tool for n, call in unseen if before is None or (call.ran and n < before)])
 
 
 def unseen_shell_calls(tools: list[str]) -> str | None:

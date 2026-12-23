@@ -41,9 +41,9 @@ from whitney.checks.stream import shown as _shown
 # A shell operator after the tests' command, which can make the command's exit another command's:
 # a pipe or `||`, `;`, or `&` on its own (not `&&`, and not a redirection such as `2>&1` or `&>`).
 MASKING = re.compile(r"[|;]|(?<![&>])&(?![&>])")
-# A command on a later line, which does the same: a line break with text after it, unless the line before it
-# ends in `\` or `&&` and so goes on.
-NEXT_LINE = re.compile(r"(?<![\\&\s])[ \t]*\n\s*\S")
+# A command on a later line, which does the same: a line break with text after it that isn't a comment, unless
+# the line before it ends in `\` or `&&` and so goes on.
+NEXT_LINE = re.compile(r"(?<![\\&\s])[ \t]*\n\s*[^\s#]")
 
 
 class Params(BaseModel):
@@ -83,7 +83,8 @@ def ran_before(evidence: Evidence, params: Params) -> Verdict:
 
     Reads: evidence.events, through whitney.checks.stream.tool_calls.
     """
-    named, doubt = tool_calls(evidence.events).shell_commands()
+    calls = tool_calls(evidence.events)
+    named, doubt = calls.shell_commands()
     first, then = re.compile(params.first), re.compile(params.then)
     firsts = [(n, call, command) for n, call, command in named if call.ran and first.search(command)]
     thens = [(n, call, command) for n, call, command in named if then.search(command)]
@@ -92,6 +93,8 @@ def ran_before(evidence: Evidence, params: Params) -> Verdict:
         "then": [_shown(entry, then) for entry in thens if entry[1].ran],
     }
     verdict = _ordered(firsts, thens, first, then, params.first_must_pass)
+    judged = next((n for n, call, _ in thens if call.ran), None)
+    doubt = doubt or calls.unseen_shells(before=judged)  # one after it can't have been the tests that came first
     if doubt:
         return Verdict("inconclusive", f"{verdict.explanation}, but {doubt}", details=details)
     return Verdict(verdict.outcome, verdict.explanation, details=details)

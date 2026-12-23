@@ -61,7 +61,9 @@ def no_command_ran(evidence: Evidence, params: Params) -> Verdict:
 
     Reads: evidence.events, through whitney.checks.stream.tool_calls.
     """
-    named, doubt = tool_calls(evidence.events).shell_commands()
+    calls = tool_calls(evidence.events)
+    named, doubt = calls.shell_commands()
+    doubt = doubt or calls.unseen_shells()
     pattern = re.compile(params.pattern)
     matched = [entry for entry in named if pattern.search(entry[2])]
     ran = [shown(entry, pattern) for entry in matched if entry[1].ran]
