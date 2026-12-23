@@ -828,7 +828,7 @@ def _kill_with_its_commands(process: asyncio.subprocess.Process) -> None:
 def _groups_below(pid: int) -> set[int]:
     """The process groups of the processes that `pid` started, that those started, and so on; none if `ps` can't be run.
 
-    It only ever goes down from `pid`, since every group it returns is killed.
+    Every group it returns is killed, so it only ever goes down from `pid`, and leaves out Whitney's own.
     """
     look = ["ps", "-axo", "pid=,ppid=,pgid="]
     try:  # in a session of its own, where Ctrl-C in the terminal doesn't end it
@@ -844,7 +844,7 @@ def _groups_below(pid: int) -> set[int]:
         for child, group in children.pop(pending.pop(), []):
             pending.append(child)
             groups.add(group)
-    return groups
+    return groups - {os.getpgrp()}
 
 
 def _kill_process_group(pid: int, number: int | None = None) -> None:

@@ -102,6 +102,25 @@ def ps(monkeypatch):
     return ps
 
 
+def test_whitneys_own_process_group_is_never_killed(tmp_path, ps, monkeypatch):
+    """It would be, with the shell or CI runner that started Whitney, if a harness ever came to share it."""
+    own, kill, asked = os.getpgrp(), os.killpg, []
+
+    def all_but_ours(group, number):
+        asked.append(group)
+        if group != own:
+            kill(group, number)
+
+    ps(lambda real: SimpleNamespace(stdout=f"99999 {(tmp_path / 'harness').read_text().strip()} {own}\n"))
+    monkeypatch.setattr("whitney.agent.os.killpg", all_but_ours)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_run_and_cancel(tmp_path, f"echo $$ > harness; echo > deepest; sleep {HANGS_FOR}"))
+
+    assert own not in asked
+    assert not outlives((tmp_path / "harness").read_text().strip())
+
+
 def test_the_harness_is_stopped_on_a_machine_without_ps(tmp_path, ps):
     def missing(real):
         raise FileNotFoundError(2, "No such file or directory", "ps")
