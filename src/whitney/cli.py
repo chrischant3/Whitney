@@ -40,7 +40,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -59,6 +59,7 @@ from whitney.agent import redact
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
+from whitney.costs import render_cost_markdown, render_estimate
 from whitney.credentials import CredentialsError, resolve_gateway_credentials
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
@@ -143,6 +144,8 @@ HELP = {
         "--capture-prompt a local run records only what Whitney told the harness. On kilo/ models Kilo's Gateway route "
         "didn't apply it in real runs (2026-11-12); a warning says so. Off by default"
     ),
+    "--estimate": "print how many agent runs this would make and what they are likely to cost, going by the earlier runs of "
+    "the same model and target in --log-dir, then stop: no model is called",
     "--epochs": "runs of each scenario",
     "--timeout": "seconds each agent run may take before it is stopped, in place of the eval files' own `timeout` "
     "(default: an eval file's `timeout`, else 300)",
@@ -194,6 +197,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--base-url", help=HELP["--base-url"])
     run.add_argument("--capture-prompt", action="store_true", help=HELP["--capture-prompt"])
     run.add_argument("--thinking", action="store_true", help=HELP["--thinking"])
+    run.add_argument("--estimate", action="store_true", help=HELP["--estimate"])
     run.add_argument("--epochs", type=int, default=3, help=HELP["--epochs"])
     run.add_argument("--timeout", type=int, metavar="SECONDS", help=HELP["--timeout"])
     run.add_argument("--limit", type=int, help=HELP["--limit"])
@@ -246,7 +250,8 @@ def _check_args(args: argparse.Namespace) -> None:
         SystemExit: through the subcommand's parser, for a bad option value.
         CannotRun: a `whitney report` folder that isn't one, or a --junit path that can't be written (_clear_junit).
     """
-    _clear_junit(getattr(args, "junit", None))  # only run and report have --junit
+    if not getattr(args, "estimate", False):  # an estimate writes no file, so it leaves an earlier run's alone
+        _clear_junit(getattr(args, "junit", None))  # only run and report have --junit
     if args.command == "report":
         args.min_rate = min_rates(args.parser, args.min_rate)
         if not Path(args.logs).is_dir():
@@ -472,6 +477,9 @@ def _run(args: argparse.Namespace) -> int:
     Raises:
         CannotRun: `run` stopped before it had a report, or couldn't write it; its error is the message.
     """
+    if args.estimate:
+        print(estimate(args))
+        return 0
     minimums = replaced_minimums(args.min_adherence, args.min_held, args.min_rate)
     done = run(
         target=args.target, model=args.model, project_path=args.project_path, evals_path=args.evals_path,
@@ -491,6 +499,38 @@ def _run(args: argparse.Namespace) -> int:
     ):
         return 2
     return done.exit_code
+
+
+def estimate(args: argparse.Namespace) -> str:
+    """How many agent runs `whitney run` would make with these options, and what they are likely to cost, calling no model.
+
+    The runs are counted from the tasks a run would build, so every variant
+    and trigger test is in. No credential or harness is needed. A log in
+    --log-dir that can't be read is passed over: the estimate is only advice.
+
+    Raises:
+        CannotRun: the evals aren't valid or don't fit the project, as for a run.
+    """
+
+    def found(problems: Iterable[Problem] = (), warnings: Iterable[Problem | str] = ()) -> None:
+        _print_findings(ValidationResult(problems=list(problems), warnings=list(warnings)), sys.stderr)
+
+    _check_paths(args.project_path, args.evals_path, args.constraints)
+    selected, _, _ = _validated(args, found)
+    samples = [len(task.dataset) for task in _tasks(selected, args, version=None)]
+    runs = args.epochs * sum(min(count, args.limit or count) for count in samples)
+    return render_estimate(runs, _earlier_logs(args), target=args.target, model=args.model, log_dir=str(args.log_dir))
+
+
+def _earlier_logs(args: argparse.Namespace) -> Iterator[object]:
+    """The logs in --log-dir of this model on this target. Each header is read first, since a whole log can be large."""
+    for info in list_eval_logs(str(args.log_dir)) if Path(args.log_dir).is_dir() else []:
+        try:
+            metadata = read_eval_log(info.name, header_only=True).eval.metadata or {}
+            if (metadata.get("target"), metadata.get("model")) == (args.target, args.model):
+                yield read_eval_log(info.name)
+        except Exception:  # whatever a damaged log raises
+            continue
 
 
 @dataclass
@@ -628,19 +668,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
         if findings is not None:
             _print_findings(ValidationResult(problems=problems, warnings=warnings), findings)
 
-    _check_target(args.target, args.execution)
-    found(warnings=thinking_warnings(args.target, args.model, args.execution, args.capture_prompt, args.thinking))
-    evals, project = Path(args.evals_path), Path(args.project_path)
-    validated = validate_evals(evals, constraints=_constraints(args))
-    found(validated.problems, validated.warnings)
-    if validated.problems:
-        raise CannotRun("the evals aren't valid; `whitney validate` lists the same problems")
-    selected, not_run, left_out = _select(validated.files, evals, args.target, args.only)
-    found(warnings=long_timeout_warnings(args.timeout, selected))
-    project_problems = validate_project(selected, project, args.target, evals_path=evals)
-    found(project_problems)
-    if project_problems:
-        raise CannotRun("the evals don't fit the project; `whitney validate` lists the same problems")
+    selected, not_run, left_out = _validated(args, found)
     init_dotenv()
     missing = missing_credential(args.target, args.execution, args.api_key_env, model=args.model)
     if missing:
@@ -654,11 +682,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     # In Docker mode the harness is the image's, not the host's, so the host has nothing to check.
     secrets = run_secrets(args.target, args.execution, args.api_key_env, base_url=args.base_url)
     version = harness_version(args.target, secrets=secrets) if args.execution == "local" else None
-    tasks = [
-        _task(eval_file.path.relative_to(evals).as_posix(), variant, args, version)
-        for eval_file in selected
-        for variant in variant_order(eval_file)
-    ]
+    tasks = _tasks(selected, args, version)
     logs, stopped, cannot_run = [], None, False
     for done, task in enumerate(tasks):
         try:
@@ -692,6 +716,37 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
         result.report_path = report_file(result.report, args.results_dir, args.model, args.target)
     except OSError as e:  # the report is still returned, and `whitney run` prints it before it says why it stopped
         result.exit_code, result.error = 2, f"couldn't write the report to {args.results_dir}: {e}"
+
+
+def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[list[EvalFile], dict[str, str], list[str]]:
+    """Check the evals and the project, handing `found` each problem and warning, and pick the eval files to run (_select).
+
+    Raises:
+        CannotRun: a problem in either, or nothing to run.
+    """
+    _check_target(args.target, args.execution)
+    found(warnings=thinking_warnings(args.target, args.model, args.execution, args.capture_prompt, args.thinking))
+    evals, project = Path(args.evals_path), Path(args.project_path)
+    validated = validate_evals(evals, constraints=_constraints(args))
+    found(validated.problems, validated.warnings)
+    if validated.problems:
+        raise CannotRun("the evals aren't valid; `whitney validate` lists the same problems")
+    selected, not_run, left_out = _select(validated.files, evals, args.target, args.only)
+    found(warnings=long_timeout_warnings(args.timeout, selected))
+    project_problems = validate_project(selected, project, args.target, evals_path=evals)
+    found(project_problems)
+    if project_problems:
+        raise CannotRun("the evals don't fit the project; `whitney validate` lists the same problems")
+    return selected, not_run, left_out
+
+
+def _tasks(selected: list[EvalFile], args: argparse.Namespace, version: str | None) -> list:
+    """The Inspect task for each selected eval file and variant, in the order they run."""
+    return [
+        _task(eval_file.path.relative_to(args.evals_path).as_posix(), variant, args, version)
+        for eval_file in selected
+        for variant in variant_order(eval_file)
+    ]
 
 
 def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> list[Problem | str]:
@@ -981,6 +1036,7 @@ def render_report(
     and on `stopped`. The report is the header (target, model, versions,
     eval files, any replaced minimum and a changed min_conclusive), one
     table per eval file, the runs that errored (report.render_errored_markdown),
+    what the runs cost (costs.render_cost_markdown),
     the IFEvalCode and Harbor tables if those ran, the
     files not run for this target and those --only left out, how to improve
     each file under test (whitney.improve, or one line naming the error if
@@ -1014,6 +1070,8 @@ def render_report(
     report = render_markdown(summary)
     errored = render_errored_markdown(core_logs)
     report += f"\n{errored}" if errored else ""
+    cost = render_cost_markdown(logs)
+    report += f"\n{cost}" if cost else ""
     if ifeval_logs:
         report += "\n" + render_ifevalcode_markdown(ifeval_logs)
     if harbor_logs:

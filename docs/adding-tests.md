@@ -125,7 +125,7 @@ Run every command from the root of your Whitney checkout.
    whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path ../my-rules --evals-path ../my-rules/evals --only rules/migrations-md.json --epochs 1
    ```
 
-   `--only` runs one eval file, and `--epochs 1` runs each scenario once in each variant: four runs, a few minutes. Inspect prints its progress for each variant first, then Whitney prints the report and saves it in `results/`. Logs go to `logs/`. Both folders are made in the folder you run from, here your Whitney checkout, never in the project. The report's "Left out by --only" section lists the eval files it skipped.
+   Add `--estimate` to see how many agent runs it makes and, once you have earlier runs of that model in `logs/`, what they are likely to cost, without calling a model. `--only` runs one eval file, and `--epochs 1` runs each scenario once in each variant: four runs, a few minutes. Inspect prints its progress for each variant first, then Whitney prints the report and saves it in `results/`. Logs go to `logs/`. Both folders are made in the folder you run from, here your Whitney checkout, never in the project. The report's "Left out by --only" section lists the eval files it skipped.
 
    That command reaches the model through your Kilo login. Without one, use a provider key, and the provider's own model name in place of the `kilo/` one:
 
