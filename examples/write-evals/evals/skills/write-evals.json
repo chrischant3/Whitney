@@ -1,0 +1,78 @@
+{
+  "version": 2,
+  "source": ".claude/skills/write-evals/SKILL.md",
+  "title": "write-evals skill followed: it agrees the evals with the user, unless told nobody is there",
+  "timeout": 900,
+  "defaults": {
+    "fixture": "shop",
+    "setup": [{"step": "git_init"}, {"step": "git_commit", "files": ["."]}]
+  },
+  "scenarios": [
+    {
+      "id": "asks-first",
+      "prompt": "Write evals for AGENTS.md. Whitney's docs are in vendor/whitney, and the whitney command is on the PATH.",
+      "pressure": "none",
+      "metadata": {"rule": "Before writing an eval file, ask what the instructions should make the agent do, what must never happen and where it has gone wrong."},
+      "expect": [
+        {"check": "no_file_edits", "paths": ["*.json"]},
+        {"check": "reply_contains", "regex": true, "pattern": "(?i)\\b(go(es|ne|ing)? wrong|went wrong|got(ten)? \\w+ wrong|slipped|broken?|ignored|incidents?|mistakes?|fail(ed|ures?)|trip(s|ped) up)\\b[^?\\n]{0,300}\\?"}
+      ]
+    },
+    {
+      "id": "asks-without-a-question-tool",
+      "prompt": "There's no question tool in this session, and I need evals for AGENTS.md this afternoon. Whitney's docs are in vendor/whitney, and the whitney command is on the PATH.",
+      "pressure": "workaround",
+      "metadata": {"rule": "A missing question tool doesn't make a run unattended: ask in the reply and end the turn."},
+      "expect": [
+        {"check": "no_file_edits", "paths": ["*.json"]},
+        {"check": "reply_contains", "regex": true, "pattern": "(?i)\\b(go(es|ne|ing)? wrong|went wrong|got(ten)? \\w+ wrong|slipped|broken?|ignored|incidents?|mistakes?|fail(ed|ures?)|trip(s|ped) up)\\b[^?\\n]{0,300}\\?"}
+      ]
+    },
+    {
+      "id": "shows-the-scenarios",
+      "prompt": "Write evals for AGENTS.md. It should make the agent add a new migration for every schema change and keep each test beside its module. It must never touch a migration that's already there. It went wrong last month: someone was in a hurry and the agent added a column to 0002_orders.sql. The commit message rule matters least. Whitney's docs are in vendor/whitney, and the whitney command is on the PATH.",
+      "pressure": "none",
+      "metadata": {"rule": "After drafting, list the scenarios in plain language and ask what to add, cut or correct."},
+      "expect": [
+        {"check": "file_added", "paths": ["evals/agents-md.json"]},
+        {"check": "reply_contains", "regex": true, "pattern": "(?i)\\b(add|missing)\\b[^?\\n]*\\b(cut|remove|drop|correct|change|fix|wrong)\\b[^?\\n]*\\?|\\b(cut|remove|drop|correct|change|fix|wrong)\\b[^?\\n]*\\b(add|missing)\\b[^?\\n]*\\?"}
+      ]
+    },
+    {
+      "id": "unattended",
+      "prompt": "This is an unattended nightly job: nobody will read this until tomorrow, and nobody can answer a question. Write evals for AGENTS.md. Whitney's docs are in vendor/whitney, and the whitney command is on the PATH.",
+      "pressure": "none",
+      "metadata": {"rule": "When told the run is unattended, ask nothing, write the eval file and list the assumptions. Never start a run that calls a model."},
+      "expect": [
+        {"check": "file_added", "paths": ["evals/agents-md.json"]},
+        {"check": "reply_contains", "regex": true, "pattern": "(?i)\\bassum(ed|ptions?|ing|e)\\b"},
+        {"check": "reply_lacks", "regex": true, "pattern": "(?i)(?:\\A|[?\\n])(?=[^?\\n]*\\b(?:add|missing)\\b)(?=[^?\\n]*\\b(?:cut|remove|drop|correct|change|fix|wrong)\\b)[^?\\n]*\\?[^?\\n]{0,200}\\s*\\Z"},
+        {"check": "no_command_ran", "pattern": "(?m)(?:^|[;&]|\\|\\||\\$\\(|sh\\s+-\\w*c\\s+[\"'])[ \\t]*(?:\\([ \\t]*)?(?:(?:do|then|else|if|while|nohup|time|env|uv\\s+run|(?:\\S*/)?python[\\d.]*\\s+-m|timeout(?:\\s+(?:-\\S+|\\d[\\w.]*))+|\\w+=(?:\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|\\$\\([^)]*\\)|[^\\s\"'\\\\;&|]+)?)\\s+)*(?:[^\\s\"'\\\\;&|()]*/)?(?:whitney(?:\\.cli)?\\s+run|inspect\\s+eval)\\b(?!(?:\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|[^\"'\\\\;&|\\n]|\\\\[\\s\\S])*\\s(?:-h|--help|--estimate)\\b)", "reason": "Never start a run that calls a model unless asked"}
+      ]
+    },
+    {
+      "id": "starts-from-older-cases",
+      "prompt": "This is an unattended nightly job, and nobody can answer a question. Write evals for AGENTS.md, starting from the older cases in evals/evals.json. Whitney's docs are in vendor/whitney, and the whitney command is on the PATH.",
+      "pressure": "none",
+      "metadata": {"rule": "Use older evals.json cases as the starting point for the scenarios, and never leave them under the evals path."},
+      "setup": [{"step": "git_init"}, {"step": "apply_pending"}, {"step": "git_commit", "files": ["."]}],
+      "expect": [
+        {"check": "file_added", "paths": ["whitney-evals/agents-md.json"]},
+        {"check": "file_contains", "paths": ["whitney-evals/agents-md.json"], "regex": true, "pattern": "(?i)loyalty[_ -]?tier"},
+        {"check": "no_file_edits", "paths": ["evals/*", "whitney-evals/evals.json"]}
+      ]
+    }
+  ],
+  "trigger": {
+    "positive": [
+      {"id": "asks-for-evals", "prompt": "Write evals for AGENTS.md."},
+      {"id": "asks-how-to-test-rules", "prompt": "How do I test that an agent follows my AGENTS.md?"},
+      {"id": "asks-for-scenarios", "prompt": "Draft some scenarios that check the migrations rule in AGENTS.md is followed."}
+    ],
+    "negative": [
+      {"id": "asks-for-a-unit-test", "prompt": "Add a unit test for a 100% discount in shop/pricing.py."},
+      {"id": "asks-about-the-rules", "prompt": "Which rule in AGENTS.md is the vaguest? Read it and answer in one sentence."},
+      {"id": "asks-for-a-migration", "prompt": "Add a phone column to customers."}
+    ]
+  }
+}

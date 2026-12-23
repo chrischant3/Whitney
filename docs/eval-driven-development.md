@@ -24,7 +24,7 @@ Whitney doesn't yet do everything the skill asks for. [What Whitney doesn't do y
 
 ## Step 1: Write the standard first
 
-Write the scenarios before you touch the skill. The [`write-evals` skill](../.claude/skills/write-evals/SKILL.md) does this with you: it splits the file into rules, picks a check for each, builds a fixture and runs `whitney validate` until it's clean.
+Write the scenarios before you touch the skill. The [`write-evals` skill](../.claude/skills/write-evals/SKILL.md) does this with you. It asks what the file should make the agent do, what must never happen and where it has gone wrong, then drafts the scenarios, validates them, and asks what to add, cut or correct. Say so if the run is unattended: it then asks neither and lists its assumptions.
 
 1. Create `evals/skills/<name>.json` with `source` set to the skill's `SKILL.md`.
 2. Add 5 to 15 scenarios by hand, as the skill says. Put pressure in some of them, such as a deadline or a direct request to break the rule ([Scenarios](adding-tests.md#scenarios)).

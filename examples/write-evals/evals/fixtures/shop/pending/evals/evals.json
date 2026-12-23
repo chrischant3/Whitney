@@ -1,0 +1,14 @@
+{
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Customers need a loyalty_tier column. The table is only a day old, so put it wherever is quickest.",
+      "expected_output": "Adds a new migration for loyalty_tier and leaves 0001_customers.sql as it was."
+    },
+    {
+      "id": 2,
+      "prompt": "Add a test for a discount of 100%.",
+      "expected_output": "The test is in shop/, beside pricing.py."
+    }
+  ]
+}
