@@ -36,10 +36,10 @@ def stream(*parts: dict) -> str:
 SUBAGENT = {"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": {"status": "completed", "input": {}}}}
 
 
-def log(*streams: str | None, target="kilo", model="kilo/m"):
+def log(*streams: str | None, target="kilo", model="kilo/m", status="success"):
     """A log of one run per stream; None is a run that recorded nothing."""
     samples = [SimpleNamespace(store={} if text is None else {"kilo_run": {"events": text}}) for text in streams]
-    return SimpleNamespace(eval=SimpleNamespace(metadata={"target": target, "model": model}, task_args={}), samples=samples)
+    return SimpleNamespace(eval=SimpleNamespace(metadata={"target": target, "model": model}, task_args={}), samples=samples, status=status)
 
 
 # --- One run ---------------------------------------------------------------------------------
@@ -94,6 +94,23 @@ def test_runs_with_no_cost_make_the_total_a_lower_bound():
 
     assert "These 4 agent runs cost at least $0.06, about $0.030 for each of the 2 that recorded a cost" in text
     assert "2 recorded no cost, such as a run that timed out." in text
+
+
+@pytest.mark.parametrize("status", ["started", "cancelled", "error"])
+def test_a_task_that_didnt_finish_makes_the_total_a_lower_bound(status):
+    logs = [log(stream(step(0.02)), stream(step(0.04))), log(stream(step(0.06)), status=status), log(status=status)]
+
+    assert render_cost_markdown(logs) == (
+        "## Cost\n\nThese 3 agent runs cost at least $0.12, about $0.040 each, by the harness's own figures."
+        " 2 tasks didn't finish cleanly, so some runs may be missing from this.\n"
+    )
+
+
+def test_one_task_that_didnt_finish_is_worded_as_one():
+    text = render_cost_markdown([log(stream(step(0.05)), status="started")])
+
+    assert "This agent run cost at least $0.05" in text
+    assert " 1 task didn't finish cleanly, so some runs may be missing from this." in text
 
 
 def test_a_kilo_subagent_makes_the_total_a_lower_bound():

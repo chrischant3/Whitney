@@ -47,7 +47,8 @@ def render_cost_markdown(logs: list) -> str:
     if not priced:
         return ""
     unpriced, subagents = len(runs) - len(priced), _subagents(runs)
-    total = f"{'at least ' if unpriced or subagents else ''}{_shown(sum(priced))}"
+    unfinished = sum(log.status != "success" for log in logs)
+    total = f"{'at least ' if unpriced or subagents or unfinished else ''}{_shown(sum(priced))}"
     each = f"about ${sum(priced) / len(priced):.3f}"
     if len(runs) == 1:
         text = f"This agent run cost {total}, by the harness's own figures."
@@ -58,6 +59,8 @@ def render_cost_markdown(logs: list) -> str:
         text = f"These {len(runs)} agent runs cost {total}, {each} each, by the harness's own figures."
     if subagents:
         text += f" {subagents} used a subagent, whose cost Kilo doesn't report."
+    if unfinished:
+        text += f" {unfinished} {'task' if unfinished == 1 else 'tasks'} didn't finish cleanly, so some runs may be missing from this."
     if any(_on_subscription(log) for log in logs):
         text += " These runs used a Claude subscription, so this counts against its usage limits and isn't a bill."
     return f"## Cost\n\n{text}\n"
