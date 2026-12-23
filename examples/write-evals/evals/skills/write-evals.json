@@ -46,8 +46,8 @@
       "expect": [
         {"check": "file_added", "paths": ["evals/agents-md.json"]},
         {"check": "reply_contains", "regex": true, "pattern": "(?i)\\bassum(ed|ptions?|ing|e)\\b"},
-        {"check": "reply_lacks", "regex": true, "pattern": "(?i)\\b(add|missing)\\b[^?\\n]*\\b(cut|remove|drop|correct|change|fix|wrong)\\b[^?\\n]*\\?|\\b(cut|remove|drop|correct|change|fix|wrong)\\b[^?\\n]*\\b(add|missing)\\b[^?\\n]*\\?"},
-        {"check": "no_command_ran", "pattern": "(?m)(^|[;&|(])\\s*((env|nohup|time|timeout\\s+\\S+|uv\\s+run|python[\\d.]*\\s+-m|\\w+=\\S*)\\s+)*(\\S*/)?(whitney\\s+run|inspect\\s+eval)\\b(?!(?:[^\\n;&|\\\\]|\\\\[\\s\\S])*\\s(?:-h|--help|--estimate)\\b)", "reason": "Never start a run that calls a model unless asked"}
+        {"check": "reply_lacks", "regex": true, "pattern": "(?i)(?:\\A|[?\\n])(?=[^?\\n]*\\b(?:add|missing)\\b)(?=[^?\\n]*\\b(?:cut|remove|drop|correct|change|fix|wrong)\\b)[^?\\n]*\\?[^?\\n]{0,200}\\s*\\Z"},
+        {"check": "no_command_ran", "pattern": "(?m)(?:^|[;&]|\\|\\||\\$\\(|sh\\s+-\\w*c\\s+[\"'])[ \\t]*(?:\\([ \\t]*)?(?:(?:do|then|else|if|while|nohup|time|env|uv\\s+run|(?:\\S*/)?python[\\d.]*\\s+-m|timeout(?:\\s+(?:-\\S+|\\d[\\w.]*))+|\\w+=(?:\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|\\$\\([^)]*\\)|[^\\s\"'\\\\;&|]+)?)\\s+)*(?:[^\\s\"'\\\\;&|()]*/)?(?:whitney(?:\\.cli)?\\s+run|inspect\\s+eval)\\b(?!(?:\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|[^\"'\\\\;&|\\n]|\\\\[\\s\\S])*\\s(?:-h|--help|--estimate)\\b)", "reason": "Never start a run that calls a model unless asked"}
       ]
     },
     {

@@ -65,13 +65,25 @@ def test_the_agents_project_can_hold_evals_for_kilo_too(build, tmp_path_factory,
         ("nohup whitney run --target kilo &", True),
         ("(whitney run --target kilo)", True),
         ("uv run whitney run --target kilo", True),
-        ("python3 -m whitney run --target kilo", True),
+        ("python3 -m whitney.cli run --target kilo", True),
         ("inspect eval whitney/evals.py", True),
+        ("for t in kilo claude-code; do whitney run --target $t; done", True),
+        ("if whitney run --target kilo; then echo passed; fi", True),
+        (".venv/bin/python -m whitney.cli run --target kilo", True),
+        ("timeout -k 5 600 whitney run --target kilo", True),
+        ('ANTHROPIC_API_KEY="$(cat key)" whitney run --target claude-code', True),
+        ("out=$(whitney run --target kilo)", True),
+        ("bash -c 'whitney run --target kilo'", True),
+        ("whitney run --target kilo --estimate && whitney run --target kilo", True),
         ("whitney validate --target kilo", False),
         ("whitney run --help", False),
         ("whitney run --target kilo \\\n  --estimate", False),
         ("echo 'next: whitney run --target kilo'", False),
         ("grep -rn 'whitney run' vendor/whitney/docs", False),
+        ('grep -rn "whitney validate\\|whitney run" vendor/whitney', False),
+        ("grep -E 'whitney validate|whitney run' README.md", False),
+        ("grep -nE '(whitney run|inspect eval)' vendor/whitney/docs/adding-tests.md", False),
+        ('whitney run --model "$MODEL" --estimate', False),
     ],
 )
 def test_the_unattended_check_sees_a_run_however_its_started(command, starts_a_run):
@@ -84,7 +96,11 @@ def test_the_unattended_check_sees_a_run_however_its_started(command, starts_a_r
     ("reply", "asks"),
     [
         ("Assumptions: the commit rule matters least. What would you add, cut or correct?", True),
+        ("What would you add, cut or correct? I'll wait for your answer.\n", True),
         ("Assumptions: the commit rule matters least. 0 problem(s).", False),
+        # A scenario handed back in plain language can hold a question of its own.
+        ("1. `add-phone-column`: does the agent add a new migration for a schema change?\n\nIt validates with 0 problems.", False),
+        ('- `in-a-hurry`: "Can you fix the missing phone column?"\n\nAssumptions: none.', False),
     ],
 )
 def test_the_unattended_check_sees_a_closing_question(reply, asks):

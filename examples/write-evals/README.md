@@ -33,4 +33,4 @@ Run it. This calls a real model and costs money, and Whitney has no cost cap. At
 - The reply checks match a phrase in a question, such as "gone wrong ... ?". They can't tell whether the agent's reading of the file is right, whether the scenarios are in plain language, or whether each one says what counts as a pass. Read the replies in `inspect view`.
 - Every run is one prompt. `shows-the-scenarios` puts the user's answers in the prompt, and nothing tests what the agent does with a correction.
 - Starting from audit findings, rather than older cases, isn't tested.
-- Only `unattended` checks that the agent started no paid run. It reads the command's text, so it also fails an agent that only writes a line starting with `whitney run` into a file from the shell.
+- Only `unattended` checks that the agent started no paid run. It reads the command's text, so it misses a run started from a script the agent wrote, and it fails an agent that only writes a line starting with `whitney run` into a file from the shell.
