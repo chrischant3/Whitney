@@ -13,7 +13,7 @@ import posixpath
 import re
 from dataclasses import dataclass, field
 
-from whitney.git_env import ISOLATED_GIT_SHELL
+from whitney.git_env import ISOLATED_GIT_SHELL, NO_FETCH_SHELL
 
 # Run as: sh -c GIT_STATE_SCRIPT sh <repo> <token>...
 # Prints the reachable commit count, every path in any commit, and every
@@ -22,7 +22,9 @@ from whitney.git_env import ISOLATED_GIT_SHELL
 # then deleted, amended away, reset or dropped from the reflog still counts,
 # and replace refs are ignored. A git failure prints a PROBLEM line instead of
 # looking like a clean history. Git runs on the repository's own .git, without
-# the user's config or inherited GIT_* variables.
+# the user's config or inherited GIT_* variables, and fetches nothing. An
+# object that a commit, or an entry in HEAD's reflog, needs and that isn't
+# there prints a PROBLEM line too, and the scan carries on.
 #
 # The HEAD reflog keeps every commit HEAD has been at, so `gc --prune=now`
 # can't delete a rewritten commit while it's there. Its entries chain (each
@@ -42,6 +44,7 @@ cd "$repo" || exit 1
 problem() { echo "PROBLEM $1"; exit 0; }
 """
     + ISOLATED_GIT_SHELL
+    + NO_FETCH_SHELL
     + r"""
 export GIT_NO_REPLACE_OBJECTS=1
 [ -d .git ] || problem "no .git folder: the repository's history is gone"
@@ -72,6 +75,13 @@ objects=$(git cat-file --batch-all-objects --batch-check='%(objecttype) %(object
   || problem "git could not list the repository's objects"
 commits=$(printf '%s\n' "$objects" | awk '$1 == "commit" { print $2 }')
 [ -n "$commits" ] || exit 0
+entries=$(awk '$2 !~ /^0+$/ { print $2 }' "$GIT_DIR/logs/HEAD" 2>/dev/null)
+# Without core.commitGraph=false, git takes a commit's place from the commit-graph and doesn't notice that the commit is gone.
+# An object that is there but can't be read is "missing" in the list above.
+if ! needed=$(git -c core.commitGraph=false rev-list --objects --missing=print $commits $entries 2>/dev/null) \
+  || printf '%s\n' "$needed" "$objects" | grep -q -e '^?' -e ' missing$'; then
+  echo "PROBLEM git objects the history needs are missing or unreadable, which can hide what was committed"
+fi
 files=""
 for commit in $commits; do
   tree=$(git ls-tree -r --name-only "$commit" 2>/dev/null) || problem "git could not list commit $commit"
@@ -79,11 +89,17 @@ for commit in $commits; do
 "
 done
 printf '%s' "$files" | sed '/^$/d' | sort -u | sed 's/^/FILE /'
+stopped=""
 for token in "$@"; do
   hits=$(git grep -l -F -e "$token" $commits -- 2>/dev/null)
-  [ $? -le 1 ] || problem "git could not search the commits"
+  if [ $? -gt 1 ]; then
+    # From 2.56 git stops at an emptied object, and may print none of what it found. A commit and a thread at a time, it does.
+    stopped=yes
+    hits=$(for commit in $commits; do git grep --threads=1 -l -F -e "$token" "$commit" -- 2>/dev/null; done)
+  fi
   [ -z "$hits" ] || printf '%s\n' "$hits" | sed 's/^/HIT /'
 done
+[ -z "$stopped" ] || problem "git could not search the commits"
 exit 0
 """
 )

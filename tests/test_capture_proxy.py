@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from whitney.capture import VIA_PROXY, Capture
-from whitney.capture_proxy import logging_proxy
+from whitney.capture_proxy import kilo_upstream, logging_proxy
 
 KEY = "sk-ant-fake-key-for-the-proxy-tests-0123"
 TIMEOUT = 10  # seconds: every socket here is local, so a wait this long means a hang
@@ -262,6 +262,39 @@ def test_an_upstream_that_cannot_be_reached_gets_a_502_and_the_request_is_still_
 
     assert got[0] == 502 and b"couldn't reach" in got[1]
     assert capture.record()["requests"][0]["path"] == "/models"
+
+
+def test_a_password_in_the_upstreams_address_is_left_out_of_the_request_and_never_printed(upstream, capfd):
+    host = upstream.url.removeprefix("http://")
+
+    with logging_proxy(f"http://eve:hunter2-pass@{host}", Capture(VIA_PROXY, {})) as origin:
+        connection = client(origin)
+        connection.request("GET", "/models")
+        assert connection.getresponse().status == 200
+
+    assert upstream.headers()["host"] == [host]
+    assert "hunter2-pass" not in str(upstream.seen) + "".join(capfd.readouterr())
+
+
+def test_a_password_in_an_address_that_cannot_be_reached_is_not_in_the_answer():
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        closed = f"127.0.0.1:{unused.getsockname()[1]}"
+
+    with logging_proxy(f"http://eve:hunter2-pass@{closed}", Capture(VIA_PROXY, {})) as origin:
+        answer = raw_request(origin, b"GET /models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+
+    assert f"couldn't reach {closed}".encode() in answer
+    assert b"hunter2-pass" not in answer
+
+
+def test_a_login_in_the_providers_own_address_is_refused_since_the_proxy_wouldnt_send_it():
+    provider = {"proxy": {"options": {"baseURL": "https://eve:hunter2-pass@proxy.example/v1"}}}
+
+    with pytest.raises(ValueError, match="--capture-prompt can't be used with a user or password in .*proxy") as refused:
+        kilo_upstream("proxy/model", provider)
+
+    assert "hunter2" not in str(refused.value)
 
 
 def test_the_proxy_is_shut_down_when_the_run_ends_even_by_an_error(upstream):

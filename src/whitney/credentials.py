@@ -91,7 +91,8 @@ def _check_base_url(base_url: str) -> None:
     parts = urlsplit(base_url)
     if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS):
         return
-    raise CredentialsError(f"KILO_BASE_URL must be an https URL (http only to localhost); got {base_url!r}")
+    got = "one with a login in it" if "@" in base_url else repr(base_url)
+    raise CredentialsError(f"KILO_BASE_URL must be an https URL (http only to localhost); got {got}")
 
 
 def _kilo_login(auth_path: Path) -> dict | None:

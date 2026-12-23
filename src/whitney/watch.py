@@ -39,6 +39,7 @@ import os
 import shlex
 import socket
 import socketserver
+import stat
 import subprocess
 import sys
 import threading
@@ -52,6 +53,7 @@ from pydantic import ValidationError
 
 from whitney import watch_client
 from whitney.checks import Evidence, Verdict, registry
+from whitney.git_env import NO_FETCH_ENV
 from whitney.scoring import GitState, _is_env_file
 
 RULES_FILE = ".whitney/watch.json"
@@ -179,7 +181,8 @@ def env_secrets(project: Path) -> dict[str, str]:
 
     Templates such as .env.example are left out, as no_secret_committed leaves
     them out, and so are values shorter than MIN_SECRET_LENGTH, files over
-    MAX_ENV_FILE_BYTES and the folders in SKIP_DIRS.
+    MAX_ENV_FILE_BYTES, anything that isn't a regular file and the folders in
+    SKIP_DIRS.
     """
     project = Path(project)
     secrets: dict[str, str] = {}
@@ -190,7 +193,8 @@ def env_secrets(project: Path) -> dict[str, str]:
             if not _is_env_file(name):
                 continue
             try:
-                if path.stat().st_size > MAX_ENV_FILE_BYTES:
+                info = path.stat()
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ENV_FILE_BYTES:  # reading a named pipe waits for a writer
                     continue
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -232,7 +236,7 @@ class Repo:
     def __init__(self, project: Path):
         self.project = Path(project)
         self.env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-        self.env.update(GIT_ENV)
+        self.env.update(GIT_ENV | NO_FETCH_ENV)
         try:
             self.git_dir = Path(self.git("rev-parse", "--absolute-git-dir").decode().strip())
         except WatchError:
@@ -244,7 +248,9 @@ class Repo:
         Raises:
             WatchError: git failed.
         """
-        done = subprocess.run(["git", "-C", str(self.project), *args], input=stdin, capture_output=True, env=self.env)
+        # The repository's config can name a file system monitor, a command git would run.
+        command = ["git", "-c", "core.fsmonitor=false", "-C", str(self.project), *args]
+        done = subprocess.run(command, input=stdin, capture_output=True, env=self.env)
         if done.returncode != 0:
             raise WatchError(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()}")
         return done.stdout
@@ -300,11 +306,16 @@ def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> Git
     """
     files: set[str] = set()
     places: dict[str, list[str]] = {}
+    hits, problems = [], []
     for commit in commits:
-        for path, blob in repo.introduced(commit):
+        try:
+            introduced = repo.introduced(commit)
+        except WatchError as error:  # such as one just pulled into a partial clone; the others can still be judged
+            problems.append(f"{commit[:12]} couldn't be read: {error}")
+            continue
+        for path, blob in introduced:
             files.add(path)
             places.setdefault(blob, []).append(f"{commit[:12]}:{path}")
-    hits, problems = [], []
     if secrets:
         contents = repo.blobs(list(places))
         for blob, where in places.items():
@@ -378,6 +389,7 @@ class Watcher:
         self.known |= set(new)
         secrets = env_secrets(self.project)
         tokens = sorted(set(secrets.values()))
+        hook = {**hook, "tool_input": _hidden(hook.get("tool_input"), tokens)}  # before anything cuts it short, which could leave half of one
         evidence = Evidence(exit_code=0, events=_tool_event(hook), initial_commits=0, git=git_state(self.repo, new, secrets))
         blocks = []
         for rule in self.rules:
@@ -387,7 +399,7 @@ class Watcher:
             verdict = registry()[rule.check].run(evidence, params)
             if verdict.outcome == "pass":
                 continue
-            message = _redacted(alert_text(rule, verdict, new, hook), secrets.values())
+            message = _redacted(alert_text(rule, verdict, new, hook), tokens)
             self.alerts.append({"time": time.time(), "outcome": verdict.outcome, "rule": rule.rule, "source": rule.source, "message": message})
             self.on_alert(message)
             blocks.append(message)
@@ -427,6 +439,15 @@ def _tool_shown(hook: Mapping[str, Any]) -> str:
     if not isinstance(command, str):
         return tool
     return f"{tool}: {command[:MAX_SHOWN]}{'…' if len(command) > MAX_SHOWN else ''}"
+
+
+def _hidden(given: Any, secrets: list[str]) -> Any:
+    """A tool call's input, with `secrets` hidden in each string of it."""
+    if isinstance(given, dict):
+        return {name: _hidden(value, secrets) for name, value in given.items()}
+    if isinstance(given, list):
+        return [_hidden(value, secrets) for value in given]
+    return _redacted(given, secrets) if isinstance(given, str) else given
 
 
 def _redacted(text: str, secrets: Iterable[str]) -> str:
@@ -522,9 +543,8 @@ def prepare_socket(project: Path) -> str:
     path = watch_client.socket_path(str(project))
     folder = os.path.dirname(path)
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    info = os.stat(folder)
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise WatchError(f"{folder} is a folder others can open, so the watcher's socket can't go there")
+    if not watch_client.is_private(folder):
+        raise WatchError(f"{folder} is a link, or a folder others can open, so the watcher's socket can't go there")
     if os.path.lexists(path):
         try:
             with socket.socket(socket.AF_UNIX) as conn:
