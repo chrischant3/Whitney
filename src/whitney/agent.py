@@ -19,7 +19,9 @@ import json
 import os
 import re
 import signal
+import subprocess
 import tempfile
+import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -777,14 +779,14 @@ async def run_process(
     except TimeoutError:
         # Killing only the agent would leave its tool commands holding the
         # output pipes, and communicate() would wait for them, past the timeout.
-        _kill_process_group(process.pid)
+        _kill_with_its_commands(process)
         await process.communicate()
         return {"exit_code": 124, "events": "", "stderr": f"{name} timed out after {timeout}s"}
     except BaseException:
         # Cancelled: Ctrl-C, an Inspect time limit, or another sample's error.
         # The agent is in its own session, so Ctrl-C never reaches it; left
         # alone it would keep running tools and calling the model.
-        _kill_process_group(process.pid)
+        _kill_with_its_commands(process)
         raise
     # A tool the agent started can outlive it, such as a build still writing
     # into the run's temporary HOME, which then can't be removed (issue #125).
@@ -796,9 +798,59 @@ async def run_process(
     }
 
 
-def _kill_process_group(pid: int) -> None:
-    with contextlib.suppress(ProcessLookupError):  # the group may exit between the timeout or cancel and the kill
-        os.killpg(pid, signal.SIGKILL)
+def _kill_with_its_commands(process: asyncio.subprocess.Process) -> None:
+    """Kill a harness, and every command below it, whichever process group each is in.
+
+    Claude Code runs each shell command in a session of its own. Once the
+    harness has gone nothing says which commands were its own, so they are
+    looked up first. One that outlived the command it was started from, such
+    as a server left in the background, can't be found.
+    """
+
+    def kill() -> None:
+        groups = [process.pid]
+        try:
+            if process.returncode is None:  # once it has ended, its pid may be another program's
+                _kill_process_group(process.pid, signal.SIGSTOP)  # so that it starts no more meanwhile
+                groups += _groups_below(process.pid)
+        finally:
+            for group in groups:
+                _kill_process_group(group)
+
+    killing = threading.Thread(target=kill)  # a second Ctrl-C interrupts the main thread only
+    try:
+        killing.start()
+        killing.join()
+    except RuntimeError:  # the machine has no thread left to give
+        kill()
+
+
+def _groups_below(pid: int) -> set[int]:
+    """The process groups of the processes that `pid` started, that those started, and so on; none if `ps` can't be run.
+
+    Every group it returns is killed, so it only ever goes down from `pid`, and leaves out Whitney's own.
+    """
+    look = ["ps", "-axo", "pid=,ppid=,pgid="]
+    try:  # in a session of its own, where Ctrl-C in the terminal doesn't end it
+        listed = subprocess.run(look, capture_output=True, text=True, start_new_session=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):  # half a list could name the wrong group
+        return set()
+    children: dict[int, list[tuple[int, int]]] = {}
+    for line in listed.splitlines():
+        child, parent, group = map(int, line.split())
+        children.setdefault(parent, []).append((child, group))
+    groups, pending = set(), [pid]
+    while pending:
+        for child, group in children.pop(pending.pop(), []):
+            pending.append(child)
+            groups.add(group)
+    return groups - {os.getpgrp()}
+
+
+def _kill_process_group(pid: int, number: int | None = None) -> None:
+    # The group may exit between the timeout or cancel and the kill. Until it is collected, macOS says PermissionError.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, number or signal.SIGKILL)  # not a default above: Windows has no SIGKILL, and imports this
 
 
 def _kilo_command(
