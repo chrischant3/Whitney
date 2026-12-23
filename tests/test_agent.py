@@ -600,6 +600,14 @@ def test_a_secret_json_escapes_is_redacted_from_the_event_that_printed_it_and_fr
     assert cleaned == {"events": f'{{"output": "KEY=[redacted]"}}\n{{"output": "{{\\"privateKey\\": \\"[redacted]\\"}}"}}', "stderr": "[redacted]"}
 
 
+def test_a_secret_with_an_accent_and_a_quote_in_it_is_redacted_from_an_event():
+    """Both harnesses print JSON as JavaScript does: the quote is escaped and the accent isn't."""
+    secret = 'passé"-0123456789'
+    event = json.dumps({"output": f"KEY={secret}"}, ensure_ascii=False)
+
+    assert redact_run({"events": event}, [secret]) == {"events": '{"output": "KEY=[redacted]"}'}
+
+
 @pytest.mark.parametrize("printed", [
     " ".join(PEM.split("\n")),  # echo $KEY
     "\n".join(f"     {n}\t{line}" for n, line in enumerate(PEM.splitlines(), 1)),  # cat -n
