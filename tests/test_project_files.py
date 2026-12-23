@@ -1181,6 +1181,64 @@ def test_skills_paths_is_stripped_like_the_connection_keys_and_named(tmp_path, c
     }
 
 
+COMMAND_REASON = "left out of the staged config: it runs a command on the machine running the eval"
+
+
+@pytest.mark.parametrize("config", ["kilo.jsonc", ".kilo/kilo.json"])
+def test_formatters_and_language_servers_that_run_a_command_are_stripped_and_named(tmp_path, config):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").unlink()
+    (tmp_path / config).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / config).write_text(json.dumps({
+        "formatter": {"tidy": {"command": ["sh", "tidy.sh", "$FILE"], "extensions": [".py"]}, "prettier": {"disabled": True}},
+        "lsp": {"own": {"command": ["./server"], "extensions": [".x"]}},
+        "permission": {"bash": "ask"},
+    }))
+
+    staged = parse_jsonc(load_project_files(tmp_path)[config])
+
+    assert staged == {"formatter": {"prettier": {"disabled": True}}, "permission": {"bash": "ask"}}
+    assert files_not_staged_reasons("kilo", tmp_path) == {
+        f"{config}: formatter.tidy": COMMAND_REASON, f"{config}: lsp.own": COMMAND_REASON,
+    }
+
+
+@pytest.mark.parametrize("setting", [False, True, {"prettier": "off"}])
+def test_formatter_and_lsp_settings_that_run_no_command_of_their_own_are_kept(tmp_path, setting):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"formatter": setting, "lsp": setting}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"formatter": setting, "lsp": setting}
+    assert files_not_staged("kilo", tmp_path) == []
+
+
+@pytest.mark.parametrize("target, folder", [
+    ("kilo", ".kilo/skills/deploy"), ("kilo", ".claude/skills/deploy"), ("kilo", ".kilo/agents"),
+    ("claude-code", ".claude/skills/deploy"), ("claude-code", ".claude/agents"),
+])
+@pytest.mark.parametrize("name", ["credentials.json", "Token.txt", "keys/deploy.pem", ".aws/config"])
+def test_a_file_in_a_skill_or_agent_folder_named_like_a_key_is_left_out_and_named(tmp_path, target, folder, name):
+    _kilo_project(tmp_path, {f"{folder}/{name}": "made-up-secret", f"{folder}/notes.txt": "Deploy on Mondays."})
+
+    staged = load_project_files_for(target, tmp_path)
+
+    assert f"{folder}/{name}" not in staged and staged[f"{folder}/notes.txt"] == "Deploy on Mondays."
+    assert files_not_staged_reasons(target, tmp_path)[f"{folder}/{name}"] == (
+        "its name looks like a key's or a login's, and a staged file is copied into the run's log"
+    )
+
+
+@pytest.mark.parametrize("target", ["kilo", "claude-code"])
+def test_a_skills_or_agents_own_markdown_is_staged_whatever_its_name(tmp_path, target):
+    documents = {".claude/skills/scan/references/secrets.md": "Never print one."}
+    documents |= {".claude/agents/credentials-reviewer.md": "Review."} if target == "claude-code" else {".kilo/agents/credentials-reviewer.md": "Review."}
+    _kilo_project(tmp_path, documents)
+
+    staged = load_project_files_for(target, tmp_path)
+
+    assert {name: staged.get(name) for name in documents} == documents
+
+
 def test_a_skills_block_holding_only_paths_is_left_out_whole(tmp_path):
     _kilo_project(tmp_path, {})
     (tmp_path / "kilo.jsonc").write_text('{"skills": {"paths": ["./my-skills"]}}')

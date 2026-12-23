@@ -58,6 +58,10 @@ MAX_BRACE_ALTERNATIVES = 1024
 EXCLUDED_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache", ".tox"}
 SAFE_ENV_FILES = {".env.example", ".env.sample", ".env.template"}
 CONNECTION_CONFIG_KEYS = {"provider", "enabled_providers", "disabled_providers", "mcp", "plugin"}
+# Kilo runs the `command` of an entry in either of these after an edit, on the machine running the eval, so
+# such an entry is stripped from the staged config, and named in the report. An entry without one is kept.
+COMMAND_CONFIG_KEYS = ("formatter", "lsp")
+COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the machine running the eval"
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
@@ -227,15 +231,17 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
 
     files_at_root = (*ROOT_INSTRUCTIONS, *config_paths, *KILO_LEGACY_RULE_FILES, KILO_MODES_FILE)
     paths = {relative for relative in files_at_root if _is_kilo_file(root, relative, evals)}
-    skill_files = set()
+    skill_files, left_out = set(), []
     folders = [f"{config_dir}/{directory}" for config_dir in KILO_CONFIG_DIRS for directory in KILO_ASSET_DIRS]
     for folder in (*folders, *KILO_SKILL_DIRS):
         found = {f"{folder}/{relative}" for relative, _ in _walk_files(root / folder, root, evals)}
-        (skill_files if folder in KILO_SKILL_FOLDERS else paths).update(found)
+        secret = {relative for relative in found if _is_secret_asset(relative)}
+        left_out += [(relative, SECRET_IMPORT_REASON) for relative in secret]
+        (skill_files if folder in KILO_SKILL_FOLDERS else paths).update(found - secret)
     for folder in (*KILO_RULE_DIRS, *KILO_WORKFLOW_DIRS):
         paths.update(_direct_md_files(root, folder, evals))
 
-    files, left_out = {}, []
+    files = {}
     for relative in sorted(paths | skill_files):
         if relative in paths:
             files[relative] = _read_text(root / relative)
@@ -262,6 +268,8 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             left_out.append((f"{relative}: {SKILLS_KEY}.{SKILL_PATHS_KEY}", SKILL_PATHS_REASON))
             if not skills:
                 del config[SKILLS_KEY]
+        for key in COMMAND_CONFIG_KEYS:
+            left_out += [(f"{relative}: {key}.{name}", COMMAND_CONFIG_REASON) for name in _strip_commands(config, key)]
         files[relative] = json.dumps(config, indent=2)
 
     for pattern in sorted(instruction_patterns):
@@ -272,6 +280,17 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
                 files[relative] = _read_text(match)
 
     return files, sorted(left_out)
+
+
+def _strip_commands(config: dict, key: str) -> list[str]:
+    """Remove each entry of `config[key]` that has a `command`, and `key` if that leaves it empty; returns their names."""
+    entries = config.get(key)
+    names = [name for name, entry in entries.items() if isinstance(entry, dict) and "command" in entry] if isinstance(entries, dict) else []
+    for name in names:
+        del entries[name]
+    if names and not entries:
+        del config[key]
+    return names
 
 
 def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None = None) -> dict[str, str]:
@@ -563,6 +582,12 @@ def _looks_secret(parts: list[str]) -> bool:
     )
 
 
+def _is_secret_asset(relative: str) -> bool:
+    """True for a file in a skill or agent folder whose name _looks_secret; its Markdown, such as references/secrets.md, never is."""
+    parts = relative.casefold().split("/")
+    return not parts[-1].endswith(".md") and _looks_secret(parts)
+
+
 def _importable_in_claude_dir(relative: str) -> bool:
     """True for a casefolded path under .claude/ that an import may stage (see IMPORTABLE_IN_CLAUDE_DIR)."""
     if relative.startswith(IMPORTABLE_IN_CLAUDE_DIR):
@@ -635,6 +660,9 @@ def _claude_code_assets(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[
             left_out.append((f"{folder}/", WHOLE_REASON))
             continue
         for relative, path in found:
+            if _is_secret_asset(relative):
+                left_out.append((f"{folder}/{relative}", SECRET_IMPORT_REASON))
+                continue
             try:
                 files[f"{folder}/{relative}"] = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
@@ -734,8 +762,10 @@ def files_renamed(target: str, project_dir: Path, staged: dict[str, str]) -> dic
 def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None = None) -> list[str]:
     """Name what the project holds for `target`'s harness that its loader leaves out, for the report.
 
-    For kilo: each file in a skill folder that isn't UTF-8 text, and each
-    config's skills.paths, named "<config>: skills.paths". For claude-code: each of
+    For kilo: each file in a skill folder that isn't UTF-8 text, each file in
+    one of its folders that is named like a key or a login, and each config's
+    skills.paths and entries that run a command, named "<config>: skills.paths"
+    and "<config>: formatter.<name>". For claude-code: each of
     CLAUDE_CODE_ROOT_FILES, .claude/CLAUDE.md and .claude/AGENTS.md that
     exists but wasn't staged (see load_claude_code_project_files), each
     `@path` import left out, named "<importing file>: @<path>" as written,
@@ -745,7 +775,8 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
     that is a symlink, or that can't be read, is named as a whole, so
     nothing it points to is listed. .claude/skills/ and .claude/agents/ are
     staged, so they're named only for what was left out: a file that isn't
-    UTF-8 text by its path, and a folder that is a symlink or can't be read.
+    UTF-8 text, or is named like a key or a login, by its path, and a folder
+    that is a symlink or can't be read.
     Outside those two folders only names are read, never contents.
 
     Args:
