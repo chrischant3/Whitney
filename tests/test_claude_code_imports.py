@@ -645,7 +645,7 @@ def test_what_the_root_rule_allows_under_a_nested_dot_claude_is_staged(tmp_path)
     "release.keystore", "app.jks", ".htpasswd", ".dockercfg", "kubeconfig", "prod.kubeconfig", "prod.tfvars",
     "terraform.tfstate", "terraform.tfstate.backup", "service-account.json", "service-account-prod.json",
     "secrets.yaml", "Secrets.YAML", "secret.txt", "api.secret", ".git-credentials", ".pgpass", "notes.gpg", "key.asc",
-    "token.txt", "github.token",
+    "token.txt", "github.token", "token.json", "client_secret_123.json", "api_key.txt", "passwords.txt",
     ".ssh/config", "sub/.aws/config", ".docker/config.json", ".gnupg/notes.md", "deploy/.kube/config", "home/.SSH/notes.md",
 ])
 def test_more_secret_looking_names_and_folders_are_named_not_staged(tmp_path, name):

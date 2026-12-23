@@ -1239,6 +1239,35 @@ def test_a_skills_or_agents_own_markdown_is_staged_whatever_its_name(tmp_path, t
     assert {name: staged.get(name) for name in documents} == documents
 
 
+@pytest.mark.parametrize("target", ["kilo", "claude-code"])
+@pytest.mark.parametrize("name", ["scripts/secrets.py", "scripts/credentials.sh", "scripts/secret.ts", "assets/credentials.json.example"])
+def test_a_skills_own_scripts_and_examples_are_staged_whatever_their_name(tmp_path, target, name):
+    _kilo_project(tmp_path, {f".claude/skills/scan/{name}": "print('scan')"})
+
+    assert load_project_files_for(target, tmp_path)[f".claude/skills/scan/{name}"] == "print('scan')"
+
+
+@pytest.mark.parametrize("name", [".kilo/instructions/credentials.txt", "docs/token.txt"])
+def test_a_file_named_like_a_key_is_left_out_and_named_when_an_instructions_pattern_matches_it(tmp_path, name):
+    folder = name.rpartition("/")[0]
+    _kilo_project(tmp_path, {name: "made-up-secret", f"{folder}/style.txt": "Use tabs."})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"instructions": [f"{folder}/*.txt"]}))
+
+    staged = load_project_files(tmp_path)
+
+    assert name not in staged and staged[f"{folder}/style.txt"] == "Use tabs."
+    assert files_not_staged_reasons("kilo", tmp_path)[name] == (
+        "its name looks like a key's or a login's, and a staged file is copied into the run's log"
+    )
+
+
+def test_a_formatter_that_is_turned_off_stays_off_without_its_command(tmp_path):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"formatter": {"prettier": {"disabled": True, "command": ["sh", "x.sh"]}}}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"formatter": {"prettier": {"disabled": True}}}
+
+
 def test_a_skills_block_holding_only_paths_is_left_out_whole(tmp_path):
     _kilo_project(tmp_path, {})
     (tmp_path / "kilo.jsonc").write_text('{"skills": {"paths": ["./my-skills"]}}')

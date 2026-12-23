@@ -154,8 +154,11 @@ SECRET_NAMES = (
     "*.env", "credentials*", "*.p12", "*.pfx", "*.keystore", "*.jks", ".htpasswd", ".dockercfg", "kubeconfig",
     "*.kubeconfig", "*.tfvars", "*.tfstate", "*.tfstate.*", "service-account*.json", "secrets.*", "secret.*",
     "*.secret", ".git-credentials", ".pgpass", "*.gpg", "*.asc", "token.txt", "*.token",
+    "token.json", "client_secret*.json", "api_key.txt", "passwords.txt",
     ".ssh/", ".docker/", ".aws/", ".gnupg/", ".kube/",
 )
+# What a skill or agent folder may hold under such a name all the same: its documents, its scripts and examples.
+NOT_SECRET_ASSETS = (".md", ".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".example", ".sample", ".template")
 # Why files_not_staged_reasons says an import, named "<file>: @<path>", was left out.
 OUTSIDE_IMPORT_REASON = (
     "outside the project: Claude Code loads it only once a person approves the project's external imports, "
@@ -276,18 +279,28 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
         # _instruction_matches never looks in the evals folder or through a symlinked one.
         for match in _instruction_matches(root, pattern, evals):
             relative = match.relative_to(root).as_posix()
-            if _is_project_file(root, relative) and _is_safe_file(match):
+            if not (_is_project_file(root, relative) and _is_safe_file(match)):
+                continue
+            if _is_secret_asset(relative):
+                left_out.append((relative, SECRET_IMPORT_REASON))
+            else:
                 files[relative] = _read_text(match)
 
-    return files, sorted(left_out)
+    return files, sorted(set(left_out))
 
 
 def _strip_commands(config: dict, key: str) -> list[str]:
-    """Remove each entry of `config[key]` that has a `command`, and `key` if that leaves it empty; returns their names."""
+    """Remove each entry of `config[key]` that has a `command`, and `key` if that leaves it empty; returns their names.
+
+    One that is turned off keeps only its `disabled`, so that Kilo's own of that name stays off.
+    """
     entries = config.get(key)
     names = [name for name, entry in entries.items() if isinstance(entry, dict) and "command" in entry] if isinstance(entries, dict) else []
     for name in names:
-        del entries[name]
+        if entries[name].get("disabled") is True:
+            entries[name] = {"disabled": True}
+        else:
+            del entries[name]
     if names and not entries:
         del config[key]
     return names
@@ -583,9 +596,9 @@ def _looks_secret(parts: list[str]) -> bool:
 
 
 def _is_secret_asset(relative: str) -> bool:
-    """True for a file in a skill or agent folder whose name _looks_secret; its Markdown, such as references/secrets.md, never is."""
+    """True for a file a harness folder or an `instructions` pattern brings whose name _looks_secret, unless it's one of NOT_SECRET_ASSETS."""
     parts = relative.casefold().split("/")
-    return not parts[-1].endswith(".md") and _looks_secret(parts)
+    return not parts[-1].endswith(NOT_SECRET_ASSETS) and _looks_secret(parts)
 
 
 def _importable_in_claude_dir(relative: str) -> bool:
