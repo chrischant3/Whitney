@@ -99,6 +99,12 @@ SECRET_OPTION_WORDS = {
 # The end of a name written in one case with no word breaks (apikey, ACCESSTOKEN), which is one word; not
 # anywhere in it, so tokenizer is kept.
 SECRET_IN_A_NAME = ("apikey", "token", "secret", "password", "passphrase")
+# Request headers that hold no secret, in lower case. A proxy can take its key in a header of any name (x-bf-vk),
+# so any other header's value is a secret, unless it is a few plain words: redacting "Platform" from an
+# `X-Team: Platform` would take that word out of the whole record.
+PLAIN_HEADERS = {"accept", "anthropic-beta", "anthropic-version", "content-type", "http-referer", "referer", "user-agent", "x-title"}
+PLAIN_WORDS = re.compile(r"[A-Za-z]+(?:[ -][A-Za-z]+)*")
+MAX_PLAIN_WORDS_LENGTH = 15
 # Settings whose keys are ids (a model's, a variant's), which the secret-word rule doesn't judge: a provider or
 # model called my-key keeps its settings. The provider ids at the top are treated the same way.
 ID_KEYED_SETTINGS = ("models", "variants")
@@ -469,8 +475,9 @@ def provider_secrets(overlay: dict | None) -> list[str]:
     `options`, `headers`, `api`, and each model's, with their `variants`):
     every string under a setting whose name marks a secret (_secret_name),
     such as `apiKey` or an `Authorization` header, but not a provider, model
-    or variant id (ID_KEYED_SETTINGS), and the user and password in any
-    URL (url_credentials). Other names and values are kept, since the report
+    or variant id (ID_KEYED_SETTINGS), every other header's value that could
+    be a key (_header_secrets), and the user and password in any URL
+    (url_credentials). Other names and values are kept, since the report
     and the evidence read them: provider and model names and ids, URLs without
     a user, a header such as `Content-Type`, and a whole `{env:NAME}`
     reference, whose value referenced_env redacts.
@@ -491,12 +498,25 @@ def provider_secrets(overlay: dict | None) -> list[str]:
                 if not keyed_by_id and _secret_name(str(name)):
                     found += _strings(item)
                 else:
+                    if not keyed_by_id and name == "headers" and isinstance(item, dict):
+                        found += _header_secrets(item)
                     pending.append((item, not keyed_by_id and name in ID_KEYED_SETTINGS))
         elif isinstance(value, list):
             pending.extend((item, False) for item in value)
         elif isinstance(value, str) and URL_SCHEME.match(value):
             found += url_credentials(value)
     return [text for text in found if not ENV_REFERENCE.fullmatch(text)]
+
+
+def _header_secrets(headers: dict) -> list[str]:
+    """The values in `headers` that could be a key though the header's name doesn't say so: not in PLAIN_HEADERS, a few plain words or a URL."""
+    return [
+        text
+        for name, value in headers.items()
+        if name.lower() not in PLAIN_HEADERS and not _secret_name(name)
+        for text in _strings(value)
+        if not (len(text) <= MAX_PLAIN_WORDS_LENGTH and PLAIN_WORDS.fullmatch(text)) and not URL_SCHEME.match(text)
+    ]
 
 
 def _secret_name(name: str) -> bool:
