@@ -70,6 +70,10 @@ def test_a_run_with_no_usable_figure_has_no_cost(text):
     assert run_cost(text) is None
 
 
+def test_a_line_that_isnt_json_doesnt_hide_the_cost_after_it():
+    assert run_cost("a warning from the harness\n" + stream(step(0.02))) == 0.02
+
+
 # --- The report's section --------------------------------------------------------------------
 
 
@@ -87,6 +91,13 @@ def test_one_run_is_worded_as_one():
 
 def test_a_cost_under_a_cent_isnt_shown_as_nothing():
     assert "cost less than $0.01," in render_cost_markdown([log(stream(step(0.004)))])
+
+
+def test_a_cost_of_exactly_a_cent_is_given_as_a_cent():
+    assert "This agent run cost $0.01, " in render_cost_markdown([log(stream(step(0.01)))])
+
+    text = render_estimate(1, [log(stream(step(0.01)))], target="kilo", model="kilo/m", log_dir="logs")
+    assert text.startswith("1 agent run, estimated at about $0.01: ")
 
 
 def test_runs_with_no_cost_make_the_total_a_lower_bound():
@@ -162,7 +173,10 @@ def test_a_claude_subscription_isnt_billed_what_the_figure_says():
     claude = log(stream(result(0.5)), target="claude-code", model="anthropic/m")
     claude.eval.metadata["model_access"] = {"api_key_env": "CLAUDE_CODE_OAUTH_TOKEN"}
 
-    assert "These runs used a Claude subscription, so this counts against its usage limits and isn't a bill." in render_cost_markdown([claude])
+    assert render_cost_markdown([claude]) == (
+        "## Cost\n\nThis agent run cost $0.50, by the harness's own figures."
+        " These runs used a Claude subscription, so this counts against its usage limits and isn't a bill.\n"
+    )
 
 
 # --- The estimate ----------------------------------------------------------------------------
@@ -187,8 +201,10 @@ def test_the_estimate_reads_only_runs_of_the_same_model_and_target():
 
     text = render_estimate(18, others, target="kilo", model="kilo/m", log_dir="logs")
 
-    assert text.startswith("18 agent runs. No cost estimate: no earlier run of kilo/m on kilo in logs recorded a cost.")
-    assert "--limit 1 --epochs 1" in text
+    assert text == (
+        "18 agent runs. No cost estimate: no earlier run of kilo/m on kilo in logs recorded a cost. "
+        "Make a small run first, with --limit 1 --epochs 1, then estimate again."
+    )
 
 
 def test_the_estimate_leaves_out_runs_with_no_cost_and_says_when_it_may_be_low():

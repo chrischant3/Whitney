@@ -604,20 +604,78 @@ def test_an_estimate_keeps_an_earlier_runs_junit_file(consumer, monkeypatch):
     assert earlier.read_text() == "<testsuites/>"
 
 
-def test_an_estimate_of_invalid_evals_exits_2(consumer, monkeypatch, capsys):
-    (consumer.evals / "team-rules-md.json").write_text("{}")
+def test_an_estimate_of_invalid_evals_exits_2_and_says_what_is_wrong(consumer, monkeypatch, capsys):
+    (consumer.evals / "team-rules-md.json").write_text(_eval_file(min_pass_rate=2))
     _no_model_calls(monkeypatch)
 
     assert cli.main([*_run_args(consumer), "--estimate"]) == 2
-    assert "the evals aren't valid" in capsys.readouterr().err
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert f"error: {consumer.evals / 'team-rules-md.json'}: min_pass_rate: " in err
+    assert err.endswith("whitney: error: the evals aren't valid; `whitney validate` lists the same problems\n")
 
 
-def test_an_estimate_skips_a_log_it_cannot_read(consumer, monkeypatch, capsys):
-    _write(consumer.root / "logs", {"2026-01-01T00-00-00-00-00_broken_abc.eval": "not a log"})
+def test_an_estimate_of_evals_that_dont_fit_the_project_exits_2_and_says_what_is_wrong(consumer, monkeypatch, capsys):
+    (consumer.project / "AGENTS.md").unlink()
+    _no_model_calls(monkeypatch)
+
+    assert cli.main([*_run_args(consumer), "--estimate"]) == 2
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert f"error: {consumer.evals / 'team-rules-md.json'}: source: 'AGENTS.md' isn't staged" in err
+    assert err.endswith("whitney: error: the evals don't fit the project; `whitney validate` lists the same problems\n")
+
+
+def test_an_estimate_checks_the_constraints_file_as_a_run_does(consumer, monkeypatch, capsys):
+    (consumer.evals / "team-rules-md.json").write_text(_eval_file(scenarios=[{"id": "a", "prompt": "Commit.", "known_gap": "E9: why"}]))
+    (consumer.root / "CONSTRAINTS.md").write_text("## Exceptions\n\n| ID |\n|---|\n| E1 | x |\n")
+    _no_model_calls(monkeypatch)
+
+    assert cli.main([*_run_args(consumer), "--constraints", "CONSTRAINTS.md", "--estimate"]) == 2
+    assert "E9 isn't a row in CONSTRAINTS.md's Exceptions table" in capsys.readouterr().err
+    assert cli.main([*_run_args(consumer), "--constraints", "missing.md", "--estimate"]) == 2
+    assert "whitney: error: --constraints missing.md isn't a file\n" in capsys.readouterr().err
+
+
+def test_an_estimate_gives_a_runs_warnings_apart_from_the_figure(consumer, monkeypatch, capsys):
+    args = _run_args(consumer, "--thinking", "--capture-prompt", "--timeout", "7200", "--estimate")
+    args[args.index("test-provider/test-model")] = "kilo/anthropic/claude-haiku-4.5"
+    _no_model_calls(monkeypatch)
+
+    assert cli.main(args) == 0
+
+    out, err = capsys.readouterr()
+    assert out.startswith("1 agent run. No cost estimate: ") and "warning" not in out
+    assert "warning: --thinking on the kilo target through the Kilo Gateway" in err
+    assert "warning: --timeout 7200 is above 3600 seconds:" in err
+    assert "--thinking without --capture-prompt" not in err
+
+
+def test_an_estimate_counts_only_the_eval_files_only_names(consumer, monkeypatch, capsys):
+    two = [{"id": i, "prompt": "Commit my work."} for i in ("a", "b")]
+    _write(consumer.evals, {"more/other-md.json": _eval_file(source="kilo.jsonc", name="other", scenarios=two)})
     _no_model_calls(monkeypatch)
 
     assert cli.main([*_run_args(consumer), "--estimate"]) == 0
-    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: ")
+    assert capsys.readouterr().out.startswith("3 agent runs. ")
+    assert cli.main([*_run_args(consumer), "--only", "other", "--estimate"]) == 0
+    assert capsys.readouterr().out.startswith("2 agent runs. ")
+
+
+def test_an_estimate_skips_a_log_it_cannot_read_and_uses_the_others(consumer, monkeypatch, home_with_blocking_git_hooks, capsys):
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, PRICED)}:/usr/bin:/bin")
+    cli.main(_run_args(consumer))
+    for year, modified in (("1999", 0), ("2999", 2**31)):  # one either side of the good log, whichever way Inspect lists them
+        broken = consumer.root / "logs" / f"{year}-01-01T00-00-00-00-00_broken_abc.eval"
+        broken.write_text("not a log")
+        os.utime(broken, (modified, modified))
+    capsys.readouterr()
+    _no_model_calls(monkeypatch)
+
+    assert cli.main([*_run_args(consumer), "--estimate"]) == 0
+    assert capsys.readouterr().out.startswith("1 agent run, estimated at about $0.02: 1 earlier run ")
 
 
 def test_the_run_defaults(consumer, recorded):
