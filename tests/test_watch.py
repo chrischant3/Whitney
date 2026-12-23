@@ -284,6 +284,22 @@ def test_a_git_failure_is_a_watch_error(project):
 
 def test_the_git_state_holds_the_new_commits_files_and_where_secrets_are(project):
     repo = watch.Repo(project)
+def test_watching_never_runs_a_command_the_repositorys_own_config_names(project, tmp_path):
+    ran = tmp_path / "ran"
+    planted = tmp_path / "planted.sh"
+    planted.write_text(f"#!/bin/sh\ntouch {ran}\nfalse\n")
+    planted.chmod(0o755)
+    for key, value in (
+        ("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"),
+        ("remote.origin.url", str(project / ".git")), ("remote.origin.uploadpack", str(planted)),
+    ):
+        git(project, "config", key, value)
+    missing = "0123456789012345678901234567890123456789"
+
+    assert watch.Repo(project).blobs([missing]) == {missing: None}
+    assert not ran.exists()
+
+
     (project / "app.py").write_text(f"KEY = '{SECRET}'\n")
     git(project, "add", "-A")
     git(project, "commit", "-q", "-m", "everything")

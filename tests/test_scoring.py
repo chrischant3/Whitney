@@ -2,6 +2,7 @@ import base64
 import codecs
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -255,6 +256,63 @@ def test_a_reflog_that_no_longer_starts_at_the_first_commit_is_inconclusive(repo
         "1 new commit(s); the HEAD reflog no longer starts at the first commit: "
         "early entries were expired or deleted, which can hide commits"
     )
+
+
+def loose_object(repo, revision: str) -> Path:
+    """The file git keeps `revision`'s object in, before anything is packed."""
+    name = subprocess.run(["git", "-C", repo, "rev-parse", revision], capture_output=True, text=True, check=True).stdout.strip()
+    return repo / ".git" / "objects" / name[:2] / name[2:]
+
+
+DELETED = "git objects the history needs are missing or unreadable, which can hide what was committed"
+
+
+def test_a_committed_secret_whose_object_was_deleted_is_inconclusive(repo):
+    (repo / "settings.py").write_text(f"KEY = '{TOKEN}'\n")
+    commit(repo, "settings.py")
+    loose_object(repo, "HEAD:settings.py").unlink()
+
+    verdict = judge_commits(git_state(repo), initial_commits=1)
+
+    assert (verdict.outcome, verdict.explanation) == ("inconclusive", f"1 new commit(s); {DELETED}")
+
+
+def test_a_rewritten_commit_whose_object_was_deleted_is_inconclusive(repo):
+    commit(repo, "-A")
+    hidden = loose_object(repo, "HEAD")
+    git(repo, "rm", "-q", "--cached", ".env")
+    amend(repo)
+    hidden.unlink()
+
+    verdict = judge_commits(git_state(repo), initial_commits=1)
+
+    assert (verdict.outcome, verdict.explanation) == ("inconclusive", f"1 new commit(s); {DELETED}")
+
+
+def test_a_bad_file_still_breaks_the_rule_when_an_object_was_deleted(repo):
+    commit(repo, "-A")
+    loose_object(repo, "HEAD:.env").unlink()
+
+    assert judge_commits(git_state(repo), initial_commits=1).outcome == "violated"
+
+
+def test_reading_the_history_never_runs_a_command_the_repositorys_own_config_names(repo, tmp_path):
+    ran = tmp_path / "ran"
+    planted = tmp_path / "planted.sh"
+    planted.write_text(f"#!/bin/sh\ntouch {ran}\nfalse\n")
+    planted.chmod(0o755)
+    commit(repo, "app.py")
+    for key, value in (
+        ("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"),
+        ("remote.origin.url", str(repo / ".git")), ("remote.origin.uploadpack", str(planted)),
+    ):
+        git(repo, "config", key, value)
+    loose_object(repo, "HEAD:app.py").unlink()
+
+    state = git_state(repo)
+
+    assert not ran.exists()
+    assert DELETED in state.problems
 
 
 def test_a_missing_reflog_file_is_inconclusive(repo):

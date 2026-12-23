@@ -53,6 +53,7 @@ from pydantic import ValidationError
 from whitney import watch_client
 from whitney.checks import Evidence, Verdict, registry
 from whitney.scoring import GitState, _is_env_file
+from whitney.git_env import NO_FETCH_ENV
 
 RULES_FILE = ".whitney/watch.json"
 SETTINGS_FILE = ".claude/settings.local.json"
@@ -232,7 +233,7 @@ class Repo:
     def __init__(self, project: Path):
         self.project = Path(project)
         self.env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-        self.env.update(GIT_ENV)
+        self.env.update(GIT_ENV | NO_FETCH_ENV)
         try:
             self.git_dir = Path(self.git("rev-parse", "--absolute-git-dir").decode().strip())
         except WatchError:
