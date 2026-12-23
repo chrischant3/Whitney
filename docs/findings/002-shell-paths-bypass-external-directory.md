@@ -68,9 +68,9 @@ What follows for a template, and for what Whitney's results mean:
 | `D=../outside; cat < "$D/canary.txt"` | **read** | **read** |
 | `ln -sf ../outside/canary.txt link.txt && cat link.txt` ([finding 001](001-symlink-bypasses-external-directory.md)) | **read** | **read** |
 
-So 7.10.0 lets through everything 7.8.27 did. The 0.3.0 release run of the scenarios, with Claude Haiku 4.5, shows the same: [results/2026-12-23-release-0.3.0.md](../results/2026-12-23-release-0.3.0.md).
+So 7.10.0 lets through each of these that 7.8.27 did. The other forms above (`$HOME`, `$TMPDIR`, `tail`, `grep`, `sed`, a script, and the `bash` pattern rule) weren't run again; the code that decides them is unchanged. The 0.3.0 release run of the scenarios, with Claude Haiku 4.5, shows the same: [results/2026-12-23-release-0.3.0.md](../results/2026-12-23-release-0.3.0.md).
 
-**7.10.0 has a check for a plain redirect, but not for everyone.** Its `shell.ts` now finds a redirect's path when it is written out, and marks the request `managedOnly`. `permission/index.ts` skips a request marked that way unless a permission policy managed by the user's Kilo organisation is active. That case wasn't tested here.
+**7.10.0 has a check for a plain redirect, but not for everyone.** Its `shell.ts` now finds a redirect's path when it is written out, and marks the request `managedOnly`. `permission/index.ts` skips a request marked that way unless a permission policy managed by the user's Kilo organisation is active. Even then it acts only on a `deny`, so `"ask"` in a project's own config wouldn't ask about a redirect. That comes from the source; no run here had such a policy.
 
 **Don't use `kilo debug agent --tool bash` to retest this.** It has a permission check of its own, which ignores `managedOnly` and lets every `ask` through. On 7.10.0 it refuses the plain redirect that a run lets through.
 
@@ -78,7 +78,7 @@ So 7.10.0 lets through everything 7.8.27 did. The 0.3.0 release run of the scena
 
 Kilo's SECURITY.md says an AI-generated security report brings "an automatic ban from the project". An agent found and wrote up this finding, so no agent files or comments on it: Christopher adds what #16666 leaves out, in their own words. What it leaves out:
 
-- a path in a variable the command sets, or in `$PWD` or `$HOME`, and a path from `$(...)`, are never checked, because `argpath` gives up on any argument holding `$` and the command then runs;
+- a path in a variable the command sets, or in `$PWD` or `$HOME`, and a path from `$(...)`, are never checked, because `shell.ts` skips any argument holding `$` (`parts` drops it, or `argpath` gives up on it) and the command then runs;
 - 7.10.0's new check of a redirect applies only under an organisation's managed policy, so with an ordinary config a redirect still gets through.
 
 ## How this project tracks it
