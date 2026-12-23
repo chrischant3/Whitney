@@ -120,7 +120,7 @@ Read from `kilo debug config --pure`, keys `command` and `agent`:
 
 ### `skills.paths`
 
-With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in `kilo.jsonc`, `kilo debug skill --pure` listed the skill in `./my-skills/`. The outside folder's skill wasn't listed in this run, but the key can name any folder on the machine. **What Whitney does:** the Kilo loader strips `skills.paths` from each staged config, as it strips the connection keys, and the report's "Not Staged" table names it as `<config>: skills.paths`.
+With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in `kilo.jsonc`, `kilo debug skill --pure` listed the skill in `./my-skills/`. The outside folder's skill wasn't listed in this run, but the key can name any folder on the machine. **What Whitney does:** the Kilo loader strips `skills.paths` from each staged config, as it strips the connection keys, and the report's "Not Staged" table names it as `<config>: skills.paths`. Each `formatter` or `lsp` entry with a `command` is stripped and named too, since Kilo would run it.
 
 ### Skill folders
 
@@ -258,7 +258,7 @@ Claude Code 2.1.322 offers the skills in the project's `.claude/skills/` and the
 - An agent is a `.md` file anywhere under `.claude/agents/`, offered under the `name` in its frontmatter. A file with no `name` isn't offered.
 - With `.claude/skills/` or `.claude/agents/` in the folder above the project, their skills and agents are offered only when the project isn't a git repository.
 
-**What Whitney does:** the `claude-code` loader copies both folders. Validation refuses an agent under test whose `name` isn't its file's name. A scenario whose setup has no `git_init` runs in a project that isn't a repository, so `check_no_inherited_instructions` refuses a Claude Code run with `.claude/skills/` or `.claude/agents/` above such a project.
+**What Whitney does:** the `claude-code` loader copies both folders, without a file that is named like a key or a login (Markdown, scripts and examples aside). Validation refuses an agent under test whose `name` isn't its file's name. A scenario whose setup has no `git_init` runs in a project that isn't a repository, so `check_no_inherited_instructions` refuses a Claude Code run with `.claude/skills/` or `.claude/agents/` above such a project.
 
 ## What each target stages, side by side
 
