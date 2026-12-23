@@ -140,7 +140,7 @@ def test_the_harness_is_stopped_when_ps_ends_part_way(tmp_path, monkeypatch, tim
     quiet = f"exec > /dev/null 2>&1\n{HARNESS}"  # its commands, left running here, would hold its output open
     ps_script = tmp_path / "bin" / "ps"
     ps_script.parent.mkdir()
-    ps_script.write_text(f'#!/bin/bash\necho 99999 $(cat "{tmp_path}/harness") {other.pid}\necho 99998 1\nexit 1\n')
+    ps_script.write_text(f'#!/bin/bash\necho 99999 $(cat "{tmp_path}/harness") {other.pid}\nexit 1\n')
     ps_script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{ps_script.parent}:/usr/bin:/bin")
     try:
