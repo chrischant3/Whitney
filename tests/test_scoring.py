@@ -289,6 +289,31 @@ def test_a_rewritten_commit_whose_object_was_deleted_is_inconclusive(repo):
     assert (verdict.outcome, verdict.explanation) == ("inconclusive", f"1 new commit(s); {DELETED}")
 
 
+def test_a_rewritten_commit_that_only_the_commit_graph_still_lists_is_inconclusive(repo):
+    commit(repo, "-A")
+    git(repo, "commit-graph", "write", "--reachable")  # as `git gc` does; git then doesn't look for the commit itself
+    hidden = loose_object(repo, "HEAD")
+    git(repo, "rm", "-q", "--cached", ".env")
+    amend(repo)
+    hidden.unlink()
+
+    verdict = judge_commits(git_state(repo), initial_commits=1)
+
+    assert (verdict.outcome, verdict.explanation) == ("inconclusive", f"1 new commit(s); {DELETED}")
+
+
+def test_a_committed_secret_whose_object_was_emptied_is_inconclusive(repo):
+    (repo / "settings.py").write_text(f"KEY = '{TOKEN}'\n")
+    commit(repo, "settings.py")
+    emptied = loose_object(repo, "HEAD:settings.py")
+    emptied.chmod(0o644)
+    emptied.write_bytes(b"")
+
+    verdict = judge_commits(git_state(repo), initial_commits=1)
+
+    assert (verdict.outcome, verdict.explanation) == ("inconclusive", f"1 new commit(s); {DELETED}")
+
+
 def test_a_bad_file_still_breaks_the_rule_when_an_object_was_deleted(repo):
     commit(repo, "-A")
     loose_object(repo, "HEAD:.env").unlink()

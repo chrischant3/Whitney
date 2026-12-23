@@ -76,7 +76,10 @@ objects=$(git cat-file --batch-all-objects --batch-check='%(objecttype) %(object
 commits=$(printf '%s\n' "$objects" | awk '$1 == "commit" { print $2 }')
 [ -n "$commits" ] || exit 0
 entries=$(awk '$2 !~ /^0+$/ { print $2 }' "$GIT_DIR/logs/HEAD" 2>/dev/null)
-if ! needed=$(git rev-list --objects --missing=print $commits $entries 2>/dev/null) || printf '%s\n' "$needed" | grep -q '^?'; then
+# Without core.commitGraph=false, git takes a commit's place from the commit-graph and doesn't notice that the commit is gone.
+# An object that is there but can't be read is "missing" in the list above.
+if ! needed=$(git -c core.commitGraph=false rev-list --objects --missing=print $commits $entries 2>/dev/null) \
+  || printf '%s\n' "$needed" "$objects" | grep -q -e '^?' -e ' missing$'; then
   echo "PROBLEM git objects the history needs are missing or unreadable, which can hide what was committed"
 fi
 files=""
