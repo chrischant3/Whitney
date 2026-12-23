@@ -50,7 +50,7 @@ For the `kilo` target the project also needs a `kilo.jsonc`. One that holds only
 
 ## 1. Evaluate a skill you already have
 
-1. **Write the eval file.** The [`write-evals` skill](../.claude/skills/write-evals/SKILL.md) drafts it with you: ask an agent in a Whitney checkout to "write evals for `.claude/skills/<name>/SKILL.md`". It splits the skill into rules, picks a check for each, says which rules no check can test, builds a fixture, and runs `whitney validate` until it's clean. To write it by hand, follow [Testing a skill or an agent](adding-tests.md#testing-a-skill-or-an-agent). An eval file needs at least one scenario, so a skill can't be tested on its trigger prompts alone.
+1. **Write the eval file.** The [`write-evals` skill](../.claude/skills/write-evals/SKILL.md) drafts it with you: ask an agent in a Whitney checkout to "write evals for `.claude/skills/<name>/SKILL.md`". It asks you two things. Before it writes anything, it gives its reading of the skill and asks what the skill should make the agent do, what must never happen, and where it has gone wrong. Once it has picked the checks, built a fixture and got `whitney validate` clean, it lists each scenario in plain language with what counts as a pass, says which rules no check can test, and asks what to add, cut or correct. It skips both questions only if you say the run is unattended, and then lists its assumptions. Give it audit findings or older `evals/evals.json` cases if you have them, and it starts from those. To write it by hand, follow [Testing a skill or an agent](adding-tests.md#testing-a-skill-or-an-agent). An eval file needs at least one scenario, so a skill can't be tested on its trigger prompts alone.
 
 2. **Check it without a model:**
 
