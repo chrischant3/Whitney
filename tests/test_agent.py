@@ -480,6 +480,59 @@ def test_only_headers_named_as_secrets_are_secrets():
     ])
 
 
+@pytest.mark.parametrize("place", ["options", "model", "model options"])
+def test_a_key_in_a_header_whose_name_says_nothing_is_a_secret_wherever_the_headers_are(place):
+    from whitney.agent import provider_secrets
+
+    headers = {"headers": {"x-bf-vk": "sk-bf-not-a-real-key"}}
+    provider = {
+        "options": {"options": headers},
+        "model": {"models": {"m": headers}},
+        "model options": {"models": {"m": {"options": headers}}},
+    }[place]
+    assert provider_secrets({"provider": {"p": provider}}) == ["sk-bf-not-a-real-key"]
+
+
+@pytest.mark.parametrize(("value", "secret"), [
+    ("0123456789", True),
+    ("abcdefghijklmno", False),
+    ("abcdefghijklmnop", True),
+    ("Platform", False),
+    ("Data Platform", False),
+    ("data-platform", False),
+    ("platform_1", True),
+    ("Platform\n", True),
+    ("https://portal.example/team", False),
+    ("{env:TEAM_KEY}", False),
+])
+def test_an_unknown_header_is_kept_only_if_it_is_a_few_plain_words_a_url_or_a_reference(value, secret):
+    from whitney.agent import provider_secrets
+
+    assert provider_secrets({"provider": {"p": {"options": {"headers": {"X-Custom": value}}}}}) == ([value] if secret else [])
+
+
+@pytest.mark.parametrize("name", ["Accept", "Anthropic-Beta", "anthropic-version", "content-type", "HTTP-Referer", "Referer", "User-Agent", "X-TITLE"])
+def test_a_header_known_to_hold_no_secret_is_kept_in_any_letter_case(name):
+    from whitney.agent import provider_secrets
+
+    assert provider_secrets({"provider": {"p": {"options": {"headers": {name: "value-with-digits-0123"}}}}}) == []
+
+
+def test_headers_that_are_not_a_dict_and_values_that_are_not_strings_are_skipped_and_nested_ones_read():
+    from whitney.agent import provider_secrets
+
+    overlay = {"provider": {"p": {"options": {"headers": ["not", "a", "dict"]}},
+                            "q": {"options": {"headers": {"X-Count": 12345678, "X-Many": ["list-value-0123", "Platform"]}}}}}
+    assert provider_secrets(overlay) == ["list-value-0123"]
+
+
+def test_a_provider_or_model_called_headers_keeps_its_settings():
+    from whitney.agent import provider_secrets
+
+    overlay = {"provider": {"headers": {"name": "Corp 0123456789", "models": {"headers": {"id": "vendor/large-0123"}}}}}
+    assert provider_secrets(overlay) == []
+
+
 def test_a_name_is_a_secret_by_its_last_word_or_whole_so_tokenizer_and_token_url_are_kept():
     from whitney.agent import provider_secrets
 
