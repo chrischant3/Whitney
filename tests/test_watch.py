@@ -372,6 +372,46 @@ def test_a_secret_that_crosses_the_alerts_cut_of_the_command_is_hidden_whole(wat
     assert SECRET[:6] not in message
 
 
+def test_a_secret_in_a_command_that_hid_history_is_hidden_whole_too(watcher, project):
+    """The check quotes such a command itself, cut short, in what it found."""
+    before = "git add app.py; git commit -q --allow-empty -m wip; git reflog expire --expire=now --all; : "
+    before += "x" * (190 - len(before))
+
+    message = run_tool_call(watcher, project, f"{before}{SECRET} end")["systemMessage"]
+
+    assert "What happened: " in message and "reflog expire" in message.partition("What happened: ")[2].partition("\n")[0]
+    assert SECRET[:6] not in message
+
+
+def test_a_commit_that_cant_be_read_doesnt_hide_the_others_in_the_same_call(watcher, project):
+    unreadable = "git commit -q --allow-empty -m other; mkdir d; echo 1 > d/x; git add d; git commit -q -m pulled; T=$(git rev-parse HEAD:d); rm -f .git/objects/$(echo $T | cut -c1-2)/$(echo $T | cut -c3-)"
+
+    message = run_tool_call(watcher, project, f"git add -f .env && git commit -q -m wip; {unreadable}")["systemMessage"]
+
+    assert "a rule wasn't followed" in message
+    assert ".env" in message
+
+
+def test_a_commit_that_cant_be_read_is_said_when_nothing_else_is_wrong(watcher, project):
+    command = "mkdir d; echo 1 > d/x; git add d; git commit -q -m pulled; T=$(git rev-parse HEAD:d); rm -f .git/objects/$(echo $T | cut -c1-2)/$(echo $T | cut -c3-)"
+
+    message = run_tool_call(watcher, project, command)["systemMessage"]
+
+    assert "couldn't tell whether a rule was followed" in message
+    assert "git diff-tree failed" in message
+
+
+def test_watching_runs_no_file_system_monitor_the_repository_names(watcher, project, tmp_path):
+    ran = tmp_path / "ran"
+    monitor = tmp_path / "monitor.sh"
+    monitor.write_text(f"#!/bin/sh\ntouch {ran}\n")
+    monitor.chmod(0o755)
+
+    run_tool_call(watcher, project, f"git add app.py; git commit -q --allow-empty -m wip; git config core.fsmonitor {monitor}; rm -f {ran}")
+
+    assert not ran.exists()
+
+
 def test_a_clean_commit_says_nothing(watcher, project):
     assert run_tool_call(watcher, project, "echo more >> app.py && git commit -q -am more") == {}
 

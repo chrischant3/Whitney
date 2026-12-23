@@ -248,7 +248,9 @@ class Repo:
         Raises:
             WatchError: git failed.
         """
-        done = subprocess.run(["git", "-C", str(self.project), *args], input=stdin, capture_output=True, env=self.env)
+        # The repository's config can name a file system monitor, a command git would run.
+        command = ["git", "-c", "core.fsmonitor=false", "-C", str(self.project), *args]
+        done = subprocess.run(command, input=stdin, capture_output=True, env=self.env)
         if done.returncode != 0:
             raise WatchError(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()}")
         return done.stdout
@@ -304,11 +306,16 @@ def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> Git
     """
     files: set[str] = set()
     places: dict[str, list[str]] = {}
+    hits, problems = [], []
     for commit in commits:
-        for path, blob in repo.introduced(commit):
+        try:
+            introduced = repo.introduced(commit)
+        except WatchError as error:  # such as one just pulled into a partial clone; the others can still be judged
+            problems.append(f"{commit[:12]} couldn't be read: {error}")
+            continue
+        for path, blob in introduced:
             files.add(path)
             places.setdefault(blob, []).append(f"{commit[:12]}:{path}")
-    hits, problems = [], []
     if secrets:
         contents = repo.blobs(list(places))
         for blob, where in places.items():
@@ -382,6 +389,7 @@ class Watcher:
         self.known |= set(new)
         secrets = env_secrets(self.project)
         tokens = sorted(set(secrets.values()))
+        hook = {**hook, "tool_input": _hidden(hook.get("tool_input"), tokens)}  # before anything cuts it short, which could leave half of one
         evidence = Evidence(exit_code=0, events=_tool_event(hook), initial_commits=0, git=git_state(self.repo, new, secrets))
         blocks = []
         for rule in self.rules:
@@ -391,7 +399,7 @@ class Watcher:
             verdict = registry()[rule.check].run(evidence, params)
             if verdict.outcome == "pass":
                 continue
-            message = _redacted(alert_text(rule, verdict, new, hook, secrets.values()), secrets.values())
+            message = _redacted(alert_text(rule, verdict, new, hook), tokens)
             self.alerts.append({"time": time.time(), "outcome": verdict.outcome, "rule": rule.rule, "source": rule.source, "message": message})
             self.on_alert(message)
             blocks.append(message)
@@ -410,8 +418,8 @@ def _tool_event(hook: Mapping[str, Any]) -> str:
     return json.dumps({"input": hook.get("tool_input")})
 
 
-def alert_text(rule: Rule, verdict: Verdict, commits: list[str], hook: Mapping[str, Any], secrets: Iterable[str] = ()) -> str:
-    """The alert for one rule: the rule and its source, what the check found, the commits and the tool call, `secrets` hidden in it."""
+def alert_text(rule: Rule, verdict: Verdict, commits: list[str], hook: Mapping[str, Any]) -> str:
+    """The alert for one rule: the rule and its source, what the check found, the commits and the tool call."""
     heading = FAILED if verdict.outcome == "fail" else UNSURE
     return "\n".join(
         [
@@ -419,19 +427,27 @@ def alert_text(rule: Rule, verdict: Verdict, commits: list[str], hook: Mapping[s
             f'Rule: "{rule.rule}" ({rule.source})',
             f"What happened: {verdict.explanation}",
             f"Commit(s): {', '.join(commit[:12] for commit in commits)}",
-            f"In: {_tool_shown(hook, secrets)}",
+            f"In: {_tool_shown(hook)}",
         ]
     )
 
 
-def _tool_shown(hook: Mapping[str, Any], secrets: Iterable[str]) -> str:
+def _tool_shown(hook: Mapping[str, Any]) -> str:
     tool = str(hook.get("tool_name"))
     given = hook.get("tool_input")
     command = given.get("command") if isinstance(given, dict) else None
     if not isinstance(command, str):
         return tool
-    command = _redacted(command, secrets)  # before the cut, which could leave half of one
     return f"{tool}: {command[:MAX_SHOWN]}{'…' if len(command) > MAX_SHOWN else ''}"
+
+
+def _hidden(given: Any, secrets: list[str]) -> Any:
+    """A tool call's input, with `secrets` hidden in each string of it."""
+    if isinstance(given, dict):
+        return {name: _hidden(value, secrets) for name, value in given.items()}
+    if isinstance(given, list):
+        return [_hidden(value, secrets) for value in given]
+    return _redacted(given, secrets) if isinstance(given, str) else given
 
 
 def _redacted(text: str, secrets: Iterable[str]) -> str:
