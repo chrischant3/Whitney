@@ -47,7 +47,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from whitney.checks import Evidence, Verdict, _listed, check
-from whitney.checks.stream import SHOWN, ToolCall, ToolCalls, tool_calls
+from whitney.checks.stream import SHOWN, UNSEEN_SHELLS, ToolCall, ToolCalls, tool_calls, unseen_shell_calls
 
 # Each harness's read tool and edit tools, and the key of their input that holds the file's path. Kilo 7.8.27's
 # tools (tests/data/kilo-events/tools-default.debug.json) and Claude Code 2.1.322's (its init event's `tools`).
@@ -56,8 +56,6 @@ EDIT_TOOLS = {
     "kilo": {"edit": "filePath", "write": "filePath"},
     "claude-code": {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"},
 }
-# Tools in the same lists that run shell commands whose text Whitney doesn't read.
-UNSEEN_SHELLS = {"kilo": ("background_process",), "claude-code": ("Monitor",)}
 # Shell readers, and whether each reads the whole file. `sed` reads only with -n, and never with -i.
 READERS = {"cat": True, "less": True, "more": True, "head": False, "tail": False, "sed": False}
 # What a reader's output can be piped into and still be seen, and whether all of it: a pager, or head or tail.
@@ -278,9 +276,7 @@ def _doubt(stream: ToolCalls, seen: Seen) -> str | None:
         return f"{seen.no_command} shell call(s) have no command"
     if seen.no_path:
         return f"{seen.no_path} read or edit call(s) have no file path"
-    if seen.unseen:
-        return f"{len(seen.unseen)} call(s) to a tool that runs shell commands Whitney doesn't read: {_listed(seen.unseen)}"
-    return None
+    return unseen_shell_calls(seen.unseen)
 
 
 # --- Shell commands ----------------------------------------------------------------------

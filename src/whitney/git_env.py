@@ -26,6 +26,11 @@ ISOLATED_GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "agent@example.invalid",
 }
 
+# For Whitney's own reads of a repository an agent has worked in: git never fetches an object that's missing,
+# which would run whatever the repository's own config names for its remote. A git older than 2.45 doesn't
+# know GIT_NO_LAZY_FETCH, so no protocol is allowed either.
+NO_FETCH_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+
 # For shell scripts that run with the caller's environment, as Inspect's local
 # sandbox runs setup and scorer commands: unset every inherited GIT_* variable,
 # then export ISOLATED_GIT_ENV.
@@ -33,6 +38,7 @@ ISOLATED_GIT_SHELL = (
     "for name in $(env | sed -n 's/^\\(GIT_[A-Za-z0-9_]*\\)=.*/\\1/p'); do unset \"$name\"; done\n"
     + "".join(f"export {name}={shlex.quote(value)}\n" for name, value in ISOLATED_GIT_ENV.items())
 )
+NO_FETCH_SHELL = "".join(f"export {name}={shlex.quote(value)}\n" for name, value in NO_FETCH_ENV.items())
 
 
 def isolated_git_env(project_dir: Path) -> dict[str, str]:

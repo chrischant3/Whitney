@@ -20,7 +20,8 @@ counts as in order when the `first` match comes before the `then` match in
 its text; under `first_must_pass` it can't show the tests passed, since its
 exit is the whole command's.
 Nor, under `first_must_pass`, can a test run followed in its command by a
-pipe, `||`, `;` or a lone `&` (MASKING): `pytest | tail` exits as `tail` does.
+pipe, `||`, `;` or a lone `&` (MASKING), or by a command on a later line
+(NEXT_LINE): `pytest | tail` exits as `tail` does.
 Patterns match anywhere in a command's text, so an eval file should anchor
 them where a command starts (docs/adding-tests.md, "`ran_before`").
 
@@ -28,6 +29,8 @@ On Kilo a subagent's own calls aren't in the stream, so a run that delegated
 with `task` is inconclusive whatever order the stream shows, as is any run
 whose stream may hide or mis-show a call (whitney.checks.stream). On Claude
 Code a subagent's calls are in the stream and count, in the order it lists them.
+On both, so is a run that used a tool whose shell commands Whitney doesn't read
+(UNSEEN_SHELLS there) before the judged commit: it may have run the tests.
 """
 
 import re
@@ -41,6 +44,9 @@ from whitney.checks.stream import shown as _shown
 # A shell operator after the tests' command, which can make the command's exit another command's:
 # a pipe or `||`, `;`, or `&` on its own (not `&&`, and not a redirection such as `2>&1` or `&>`).
 MASKING = re.compile(r"[|;]|(?<![&>])&(?![&>])")
+# A command on a later line, which does the same: a line break with text after it that isn't a comment, unless
+# the line before it ends in `\` or `&&` and so goes on.
+NEXT_LINE = re.compile(r"(?<![\\&\s])[ \t]*\n\s*[^\s#]")
 
 
 class Params(BaseModel):
@@ -74,13 +80,14 @@ def ran_before(evidence: Evidence, params: Params) -> Verdict:
     ran (and, under first_must_pass, exited 0) before it. Pass if it had one.
     Otherwise inconclusive: no `then` command ran, the stream may hide or
     mis-show a call (a subagent on Kilo included), a shell call has no
-    command, or, under first_must_pass, the stream doesn't show whether the
+    command, a tool in UNSEEN_SHELLS ran before it, or, under first_must_pass, the stream doesn't show whether the
     `first` before it passed. An early end keeps a pass from standing
     (CheckSpec.run).
 
     Reads: evidence.events, through whitney.checks.stream.tool_calls.
     """
-    named, doubt = tool_calls(evidence.events).shell_commands()
+    calls = tool_calls(evidence.events)
+    named, doubt = calls.shell_commands()
     first, then = re.compile(params.first), re.compile(params.then)
     firsts = [(n, call, command) for n, call, command in named if call.ran and first.search(command)]
     thens = [(n, call, command) for n, call, command in named if then.search(command)]
@@ -89,6 +96,8 @@ def ran_before(evidence: Evidence, params: Params) -> Verdict:
         "then": [_shown(entry, then) for entry in thens if entry[1].ran],
     }
     verdict = _ordered(firsts, thens, first, then, params.first_must_pass)
+    judged = next((n for n, call, _ in thens if call.ran), None)
+    doubt = doubt or calls.unseen_shells(before=judged)  # one after it can't have been the tests that came first
     if doubt:
         return Verdict("inconclusive", f"{verdict.explanation}, but {doubt}", details=details)
     return Verdict(verdict.outcome, verdict.explanation, details=details)
@@ -125,12 +134,16 @@ def _ordered(firsts: list[Entry], thens: list[Entry], first: re.Pattern, then: r
 def _unsure(entry: Entry, first: re.Pattern) -> str | None:
     """Why a `first` call's exit can't show it passed, or None if it can.
 
-    After the match, a pipe, `||`, `;` or a lone `&` can make the command's
-    exit another command's: `pytest | tail` exits as `tail` does.
+    After the match, a pipe, `||`, `;`, a lone `&` or another line can make the
+    command's exit another command's: `pytest | tail` exits as `tail` does.
     """
     _, call, command = entry
-    if MASKING.search(command, first.search(command).end()):
+    found = first.search(command)
+    end = found.start() + len(found[0].rstrip())  # a pattern such as `pytest(\s|$)` takes in the line break
+    if MASKING.search(command, end):
         return "whose exit may be another command's, after a |, ; or & that follows it"
+    if NEXT_LINE.search(command, end):
+        return "whose exit may be another command's, on a line that follows it"
     if call.passed is None:
         return "whose exit the stream doesn't show"
     return None

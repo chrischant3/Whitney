@@ -115,6 +115,22 @@ def test_the_report_names_each_run_that_errored_and_its_log(errored_run):
     assert "scenario `one`" not in section
 
 
+@pytest.mark.parametrize("status, error, said", [
+    ("cancelled", "CancelledError('Cancelled via cancel scope 11c by <Task cancelling>')", "interrupted before it finished"),
+    ("cancelled", "OSError(28, 'No space left on device')", "OSError(28, 'No space left on device')"),
+    ("error", "CancelledError()", "CancelledError()"),  # nobody stopped the run, so it needs looking into
+])
+def test_a_run_that_was_interrupted_is_said_to_be_so(errored_run, status, error, said):
+    [log] = errored_run.logs
+    log.status = status
+    [boom] = [sample for sample in log.samples if sample.error]
+    boom.error.message = error
+
+    report, _ = _report([log], errored_run.evals)
+
+    assert f"scenario `boom`, epoch 1: {said} (log: `{log.location}`)\n" in report
+
+
 def test_a_variant_with_no_runs_recorded_is_named_with_its_log(errored_run):
     [log] = errored_run.logs
     log.samples = []

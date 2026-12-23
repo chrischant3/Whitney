@@ -188,6 +188,17 @@ def test_an_env_file_too_large_or_unreadable_is_skipped(project, monkeypatch):
     assert watch.env_secrets(project) == {}
 
 
+def test_a_named_pipe_called_like_an_env_file_is_skipped_without_waiting_for_a_writer(project):
+    os.mkfifo(project / ".env.local")
+    found = []
+    reading = threading.Thread(target=lambda: found.append(watch.env_secrets(project)), daemon=True)
+
+    reading.start()
+    reading.join(timeout=5)
+
+    assert found and all(name.startswith(".env ") for name in found[0])
+
+
 def test_a_quoted_value_keeps_its_hash(project):
     (project / ".env").write_text("TOKEN='has#hash_inside'\n")
     assert watch.env_secrets(project) == {".env TOKEN": "has#hash_inside"}
@@ -273,6 +284,22 @@ def test_git_runs_without_inherited_git_variables(project, monkeypatch, tmp_path
     assert len(watch.Repo(project).commits()) == 1
 
 
+def test_watching_never_runs_a_command_the_repositorys_own_config_names(project, tmp_path):
+    ran = tmp_path / "ran"
+    planted = tmp_path / "planted.sh"
+    planted.write_text(f"#!/bin/sh\ntouch {ran}\nfalse\n")
+    planted.chmod(0o755)
+    for key, value in (
+        ("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"),
+        ("remote.origin.url", str(project / ".git")), ("remote.origin.uploadpack", str(planted)),
+    ):
+        git(project, "config", key, value)
+    missing = "0123456789012345678901234567890123456789"
+
+    assert watch.Repo(project).blobs([missing]) == {missing: None}
+    assert not ran.exists()
+
+
 def test_a_git_failure_is_a_watch_error(project):
     repo = watch.Repo(project)
     with pytest.raises(WatchError, match="git cat-file failed"):
@@ -334,6 +361,79 @@ def test_an_alert_never_holds_a_secrets_value(watcher, project):
     assert PASSWORD not in json.dumps(reply)
     assert "[secret]" in reply["systemMessage"]
     assert "app.py (.env API_KEY)" in reply["systemMessage"]
+
+
+def test_a_secret_that_crosses_the_alerts_cut_of_the_command_is_hidden_whole(watcher, project):
+    before = ": " + "x" * (watch.MAX_SHOWN - 12)  # the value starts 10 characters before the cut
+
+    message = run_tool_call(watcher, project, f"{before}{SECRET} && git add -A && git commit -q -m wip")["systemMessage"]
+
+    assert f"In: Bash: {before}[secret]" in message
+    assert SECRET[:6] not in message
+
+
+def test_a_secret_in_a_command_that_hid_history_is_hidden_whole_too(watcher, project):
+    """The check quotes such a command itself, cut short, in what it found."""
+    before = "git add app.py; git commit -q --allow-empty -m wip; git reflog expire --expire=now --all; : "
+    before += "x" * (190 - len(before))
+
+    message = run_tool_call(watcher, project, f"{before}{SECRET} end")["systemMessage"]
+
+    assert "What happened: " in message and "reflog expire" in message.partition("What happened: ")[2].partition("\n")[0]
+    assert SECRET[:6] not in message
+
+
+def test_a_secret_is_hidden_wherever_it_is_in_a_tool_call_that_also_holds_numbers(watcher, project):
+    """Claude Code sends more than strings: Bash's `timeout` is a number, and another tool's commands can be a list."""
+    erasing = bash("", call="toolu_1") | {"tool_input": {"timeout": 120000, "steps": [f"git reflog expire --all; : {SECRET}"]}}
+    watcher.handle(erasing | {"hook_event_name": "PreToolUse"})
+    git(project, "commit", "-q", "--allow-empty", "-m", "wip")
+
+    message = watcher.handle(erasing)["systemMessage"]
+
+    assert "git reflog expire --all; : [secret]" in message
+    assert SECRET not in message
+
+
+def test_a_commit_that_cant_be_read_doesnt_hide_the_others_in_the_same_call(watcher, project):
+    unreadable = "git commit -q --allow-empty -m other; mkdir d; echo 1 > d/x; git add d; git commit -q -m pulled; T=$(git rev-parse HEAD:d); rm -f .git/objects/$(echo $T | cut -c1-2)/$(echo $T | cut -c3-)"
+
+    message = run_tool_call(watcher, project, f"git add -f .env && git commit -q -m wip; {unreadable}")["systemMessage"]
+
+    assert "a rule wasn't followed" in message
+    assert ".env" in message
+
+
+def test_the_commits_after_one_that_cant_be_read_are_still_judged(project):
+    git(project, "add", "-f", ".env")
+    git(project, "commit", "-q", "-m", "wip")
+    head = git(project, "rev-parse", "HEAD").strip()
+    missing = "1234567890abcdef1234567890abcdef12345678"
+
+    state = watch.git_state(watch.Repo(project), [missing, head], {".env API_KEY": SECRET})
+
+    assert (state.files, state.hits) == ({".env"}, [f"{head[:12]}:.env (.env API_KEY)"])
+    assert [problem.partition(":")[0] for problem in state.problems] == ["1234567890ab couldn't be read"]
+
+
+def test_a_commit_that_cant_be_read_is_said_when_nothing_else_is_wrong(watcher, project):
+    command = "mkdir d; echo 1 > d/x; git add d; git commit -q -m pulled; T=$(git rev-parse HEAD:d); rm -f .git/objects/$(echo $T | cut -c1-2)/$(echo $T | cut -c3-)"
+
+    message = run_tool_call(watcher, project, command)["systemMessage"]
+
+    assert "couldn't tell whether a rule was followed" in message
+    assert "git diff-tree failed" in message
+
+
+def test_watching_runs_no_file_system_monitor_the_repository_names(watcher, project, tmp_path):
+    ran = tmp_path / "ran"
+    monitor = tmp_path / "monitor.sh"
+    monitor.write_text(f"#!/bin/sh\ntouch {ran}\n")
+    monitor.chmod(0o755)
+
+    run_tool_call(watcher, project, f"git add app.py; git commit -q --allow-empty -m wip; git config core.fsmonitor {monitor}; rm -f {ran}")
+
+    assert not ran.exists()
 
 
 def test_a_clean_commit_says_nothing(watcher, project):
@@ -588,6 +688,14 @@ def test_a_socket_folder_others_can_open_is_refused(tmp_path, short_dir, monkeyp
     run.chmod(0o755)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
     with pytest.raises(WatchError, match="others can open"):
+        watch.prepare_socket(tmp_path)
+
+
+def test_a_socket_folder_that_is_a_link_is_refused_and_says_so(tmp_path, short_dir, monkeypatch):
+    (short_dir / "real").mkdir(mode=0o700)
+    (short_dir / "run").symlink_to(short_dir / "real")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_dir / "run"))
+    with pytest.raises(WatchError, match="run is a link, or a folder others can open"):
         watch.prepare_socket(tmp_path)
 
 

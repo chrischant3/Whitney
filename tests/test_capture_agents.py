@@ -175,7 +175,7 @@ def test_a_claude_code_run_without_capture_or_thinking_starts_no_proxy_and_recor
 
     assert set(harness.stored[RUN_STORE_KEY]) == TODAY_CLAUDE_FIELDS
     assert seen(harness)["base"] is None
-    assert json.loads(args(harness)[args(harness).index("--settings") + 1]) == {"permissions": {"allow": ["Bash"]}}
+    assert json.loads(args(harness)[args(harness).index("--settings") + 1]) == {"permissions": {"allow": ["Bash"]}, "disableAllHooks": True}
     assert harness.upstream.seen == []
 
 
@@ -233,7 +233,7 @@ def test_claude_code_with_thinking_is_told_to_show_it_and_states_what_it_was_tol
     run(claude_code(model="anthropic/claude-haiku-4-5", harness_permissions={"allow": ["Bash"]}, thinking=True))
 
     settings = json.loads(args(harness)[args(harness).index("--settings") + 1])
-    assert settings == {"permissions": {"allow": ["Bash"]}, "showThinkingSummaries": True}
+    assert settings == {"permissions": {"allow": ["Bash"]}, "disableAllHooks": True, "showThinkingSummaries": True}
     assert harness.stored[RUN_STORE_KEY]["thinking"] == {
         "set": '--settings {"showThinkingSummaries": true}', "sent": LEVEL_NOT_RECORDED, "text": "in the events",
     }

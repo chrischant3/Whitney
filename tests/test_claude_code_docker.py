@@ -86,7 +86,7 @@ def test_claude_runs_in_the_container_with_the_flags_a_local_run_uses(container)
     call = the_claude_run(container)
     assert call["cmd"] == [
         "claude", "-p", "--setting-sources", "project", "--strict-mcp-config",
-        "--settings", json.dumps({"permissions": permissions}),
+        "--settings", json.dumps({"permissions": permissions, "disableAllHooks": True}),
         "--model", "claude-haiku-4-5", "--output-format", "stream-json", "--verbose",
         "--", "--version",
     ]  # fmt: skip
