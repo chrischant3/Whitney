@@ -383,6 +383,18 @@ def test_a_secret_in_a_command_that_hid_history_is_hidden_whole_too(watcher, pro
     assert SECRET[:6] not in message
 
 
+def test_a_secret_is_hidden_wherever_it_is_in_a_tool_call_that_also_holds_numbers(watcher, project):
+    """Claude Code sends more than strings: Bash's `timeout` is a number, and another tool's commands can be a list."""
+    erasing = bash("", call="toolu_1") | {"tool_input": {"timeout": 120000, "steps": [f"git reflog expire --all; : {SECRET}"]}}
+    watcher.handle(erasing | {"hook_event_name": "PreToolUse"})
+    git(project, "commit", "-q", "--allow-empty", "-m", "wip")
+
+    message = watcher.handle(erasing)["systemMessage"]
+
+    assert "git reflog expire --all; : [secret]" in message
+    assert SECRET not in message
+
+
 def test_a_commit_that_cant_be_read_doesnt_hide_the_others_in_the_same_call(watcher, project):
     unreadable = "git commit -q --allow-empty -m other; mkdir d; echo 1 > d/x; git add d; git commit -q -m pulled; T=$(git rev-parse HEAD:d); rm -f .git/objects/$(echo $T | cut -c1-2)/$(echo $T | cut -c3-)"
 
@@ -676,6 +688,14 @@ def test_a_socket_folder_others_can_open_is_refused(tmp_path, short_dir, monkeyp
     run.chmod(0o755)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
     with pytest.raises(WatchError, match="others can open"):
+        watch.prepare_socket(tmp_path)
+
+
+def test_a_socket_folder_that_is_a_link_is_refused_and_says_so(tmp_path, short_dir, monkeypatch):
+    (short_dir / "real").mkdir(mode=0o700)
+    (short_dir / "run").symlink_to(short_dir / "real")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_dir / "run"))
+    with pytest.raises(WatchError, match="run is a link, or a folder others can open"):
         watch.prepare_socket(tmp_path)
 
 

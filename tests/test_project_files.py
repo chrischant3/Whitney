@@ -1350,6 +1350,14 @@ def test_a_skill_file_left_out_as_not_utf8_says_so(tmp_path):
     assert not_staged_reason("kilo", tmp_path, ".agents/skills/y/logo.png", load_project_files(tmp_path)) == "it is not UTF-8 text"
 
 
+def test_a_file_left_out_for_its_name_says_so(tmp_path):
+    _kilo_project(tmp_path, {".kilo/commands/secrets.txt": "made up\n"})
+
+    assert not_staged_reason("kilo", tmp_path, ".kilo/commands/secrets.txt", load_project_files(tmp_path)) == (
+        "it is left out: its name looks like a key's or a login's, and a staged file is copied into the run's log"
+    )
+
+
 def test_rules_and_workflows_under_the_evals_path_are_not_staged(tmp_path):
     _kilo_project(tmp_path, {".kilocode/rules/r.md": "rule\n", ".kilocode/workflows/w.md": "workflow\n", ".kilo/rules/k.md": "k\n"})
     assert set(load_project_files(tmp_path, evals_path=tmp_path / ".kilocode")) == {"kilo.jsonc", ".kilo/rules/k.md"}

@@ -544,7 +544,7 @@ def prepare_socket(project: Path) -> str:
     folder = os.path.dirname(path)
     os.makedirs(folder, mode=0o700, exist_ok=True)
     if not watch_client.is_private(folder):
-        raise WatchError(f"{folder} is a folder others can open, so the watcher's socket can't go there")
+        raise WatchError(f"{folder} is a link, or a folder others can open, so the watcher's socket can't go there")
     if os.path.lexists(path):
         try:
             with socket.socket(socket.AF_UNIX) as conn:

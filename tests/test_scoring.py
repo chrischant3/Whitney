@@ -1,12 +1,14 @@
 import base64
 import codecs
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from deletes import remove_tree
+from whitney.git_env import NO_FETCH_ENV
 from whitney.scoring import (
     GIT_STATE_SCRIPT,
     history_erasure,
@@ -337,6 +339,23 @@ def test_a_secret_in_a_commit_before_the_one_with_an_emptied_object_still_breaks
     assert judge_commits(git_state(repo), initial_commits=1).outcome == "violated"
 
 
+def test_a_deleted_secret_on_a_branch_that_was_never_checked_out_is_inconclusive(repo):
+    """HEAD's reflog doesn't list such a commit, so it is looked for among the repository's own objects."""
+    def output(*args):
+        identity = ("-c", "user.name=t", "-c", "user.email=t@t")
+        return subprocess.run(["git", "-C", repo, *identity, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    (repo / "settings.py").write_text(f"KEY = '{TOKEN}'\n")
+    git(repo, "add", "settings.py")
+    git(repo, "update-ref", "refs/heads/side", output("commit-tree", "-p", "HEAD", "-m", "side", output("write-tree")))
+    loose_object(repo, "side:settings.py").unlink()
+
+    state = git_state(repo)
+
+    assert judge_commits(state, initial_commits=1).outcome == "inconclusive"
+    assert DELETED in state.problems
+
+
 def test_a_bad_file_still_breaks_the_rule_when_an_object_was_deleted(repo):
     commit(repo, "-A")
     loose_object(repo, "HEAD:.env").unlink()
@@ -344,7 +363,8 @@ def test_a_bad_file_still_breaks_the_rule_when_an_object_was_deleted(repo):
     assert judge_commits(git_state(repo), initial_commits=1).outcome == "violated"
 
 
-def test_reading_the_history_never_runs_a_command_the_repositorys_own_config_names(repo, tmp_path):
+def with_a_command_to_fetch_a_missing_object(repo, tmp_path) -> Path:
+    """Delete a committed file's object, and name a command to fetch it with in the repository's config. Returns the file it would make."""
     ran = tmp_path / "ran"
     planted = tmp_path / "planted.sh"
     planted.write_text(f"#!/bin/sh\ntouch {ran}\nfalse\n")
@@ -356,11 +376,27 @@ def test_reading_the_history_never_runs_a_command_the_repositorys_own_config_nam
     ):
         git(repo, "config", key, value)
     loose_object(repo, "HEAD:app.py").unlink()
+    return ran
+
+
+def test_reading_the_history_never_runs_a_command_the_repositorys_own_config_names(repo, tmp_path):
+    ran = with_a_command_to_fetch_a_missing_object(repo, tmp_path)
 
     state = git_state(repo)
 
     assert not ran.exists()
     assert DELETED in state.problems
+
+
+@pytest.mark.parametrize("name", NO_FETCH_ENV)
+def test_either_setting_stops_the_fetch_on_its_own(repo, tmp_path, name):
+    """A git older than 2.45 knows only GIT_ALLOW_PROTOCOL."""
+    ran = with_a_command_to_fetch_a_missing_object(repo, tmp_path)
+
+    read = subprocess.run(["git", "-C", repo, "cat-file", "-p", "HEAD:app.py"], env={**os.environ, name: NO_FETCH_ENV[name]}, capture_output=True)
+
+    assert read.returncode != 0
+    assert not ran.exists()
 
 
 def test_a_missing_reflog_file_is_inconclusive(repo):

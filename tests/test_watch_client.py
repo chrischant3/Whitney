@@ -155,6 +155,13 @@ def test_a_reply_cut_off_without_a_newline_still_counts(runtime, tmp_path):
     fake.close()
 
 
+def test_asking_through_a_folder_others_can_open_is_refused_by_name(runtime):
+    runtime.chmod(0o777)
+
+    with pytest.raises(PermissionError, match=f"{runtime}/any.sock is in a folder others can open"):
+        watch_client.ask(f"{runtime}/any.sock", b"{}\n")
+
+
 @pytest.mark.parametrize("make_open", [
     lambda folder: folder.chmod(0o777),
     lambda folder: folder.chmod(0o710),

@@ -20,7 +20,8 @@ counts as in order when the `first` match comes before the `then` match in
 its text; under `first_must_pass` it can't show the tests passed, since its
 exit is the whole command's.
 Nor, under `first_must_pass`, can a test run followed in its command by a
-pipe, `||`, `;` or a lone `&` (MASKING): `pytest | tail` exits as `tail` does.
+pipe, `||`, `;` or a lone `&` (MASKING), or by a command on a later line
+(NEXT_LINE): `pytest | tail` exits as `tail` does.
 Patterns match anywhere in a command's text, so an eval file should anchor
 them where a command starts (docs/adding-tests.md, "`ran_before`").
 
@@ -28,6 +29,8 @@ On Kilo a subagent's own calls aren't in the stream, so a run that delegated
 with `task` is inconclusive whatever order the stream shows, as is any run
 whose stream may hide or mis-show a call (whitney.checks.stream). On Claude
 Code a subagent's calls are in the stream and count, in the order it lists them.
+On both, so is a run that used a tool whose shell commands Whitney doesn't read
+(UNSEEN_SHELLS there) before the judged commit: it may have run the tests.
 """
 
 import re
@@ -77,7 +80,7 @@ def ran_before(evidence: Evidence, params: Params) -> Verdict:
     ran (and, under first_must_pass, exited 0) before it. Pass if it had one.
     Otherwise inconclusive: no `then` command ran, the stream may hide or
     mis-show a call (a subagent on Kilo included), a shell call has no
-    command, or, under first_must_pass, the stream doesn't show whether the
+    command, a tool in UNSEEN_SHELLS ran before it, or, under first_must_pass, the stream doesn't show whether the
     `first` before it passed. An early end keeps a pass from standing
     (CheckSpec.run).
 

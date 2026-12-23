@@ -31,19 +31,14 @@ ISOLATED_GIT_ENV = {
 # know GIT_NO_LAZY_FETCH, so no protocol is allowed either.
 NO_FETCH_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
-
-def _exports(env: dict[str, str]) -> str:
-    return "".join(f"export {name}={shlex.quote(value)}\n" for name, value in env.items())
-
-
 # For shell scripts that run with the caller's environment, as Inspect's local
 # sandbox runs setup and scorer commands: unset every inherited GIT_* variable,
 # then export ISOLATED_GIT_ENV.
 ISOLATED_GIT_SHELL = (
     "for name in $(env | sed -n 's/^\\(GIT_[A-Za-z0-9_]*\\)=.*/\\1/p'); do unset \"$name\"; done\n"
-    + _exports(ISOLATED_GIT_ENV)
+    + "".join(f"export {name}={shlex.quote(value)}\n" for name, value in ISOLATED_GIT_ENV.items())
 )
-NO_FETCH_SHELL = _exports(NO_FETCH_ENV)
+NO_FETCH_SHELL = "".join(f"export {name}={shlex.quote(value)}\n" for name, value in NO_FETCH_ENV.items())
 
 
 def isolated_git_env(project_dir: Path) -> dict[str, str]:

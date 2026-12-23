@@ -147,8 +147,9 @@ CLAUDE_CONFIG_FILES = (".mcp.json",)
 CLAUDE_PLUGIN_DIR = ".claude-plugin"
 # Names a file holding a key or login usually has, beyond the .env files _is_safe_file keeps out; one ending
 # in "/" is a folder, anywhere in the path. Real Claude Code would send such an import, but a staged file is
-# copied into the run's log, so it's left out. It is a backstop, not a guarantee: a secret under any other
-# name is still staged, so keep secrets out of the files an instruction file imports.
+# copied into the run's log, so it's left out; so is such a file in a harness folder, or one a Kilo
+# `instructions` pattern matches (see _is_secret_asset). It is a backstop, not a guarantee: a secret under
+# any other name is still staged, so keep secrets out of those files.
 SECRET_NAMES = (
     "*.pem", "*.key", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".envrc",
     "*.env", "credentials*", "*.p12", "*.pfx", "*.keystore", "*.jks", ".htpasswd", ".dockercfg", "kubeconfig",
@@ -318,7 +319,8 @@ def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None
     symlink is never followed. Every file under .claude/skills/ and
     .claude/agents/ (CLAUDE_CODE_ASSET_DIRS) is staged by the same rules,
     with .env files and the excluded folders left out as for Kilo; one that
-    isn't UTF-8 is left out and named. files_not_staged names what was left
+    isn't UTF-8, or whose name looks like a key's or a login's, is left out
+    and named. files_not_staged names what was left
     out, and files_renamed a file whose name differs only in case. No Kilo
     config is needed, and a project with skills or agents needs no
     instruction file.
@@ -663,7 +665,7 @@ def _claude_code_assets(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[
 
     A folder that is a symlink, or under one, holds nothing to stage, and
     files_not_staged names it. One that can't be read is left out whole and
-    named, as is a file that isn't UTF-8.
+    named, as is a file that isn't UTF-8 or is named like a key or a login.
     """
     files, left_out = {}, []
     for folder in CLAUDE_CODE_ASSET_DIRS:
@@ -823,8 +825,8 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
 
     Returns:
         {name: short reason} for every name files_not_staged lists except a
-        last "and N more". The reasons are NOT_UTF8_REASON and
-        SKILL_PATHS_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
+        last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON,
+        SECRET_IMPORT_REASON and COMMAND_CONFIG_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
         UNSAFE_REASON, REST_REASON, WHOLE_REASON, NOT_UTF8_REASON, OUTSIDE_IMPORT_REASON,
         ABSOLUTE_IMPORT_REASON, ENV_IMPORT_REASON, CONFIG_IMPORT_REASON, GIT_IMPORT_REASON, SECRET_IMPORT_REASON and
         LARGE_IMPORT_REASON for claude-code.
@@ -890,7 +892,7 @@ def not_staged_reason(
         )
     left_out = dict(_load_kilo(root, evals_path)[1])
     if relative in left_out:
-        return f"it is {left_out[relative]}"
+        return f"it is {'' if left_out[relative] == NOT_UTF8_REASON else 'left out: '}{left_out[relative]}"
     if any(path.is_relative_to(folder) for folder in (*KILO_RULE_DIRS, *KILO_WORKFLOW_DIRS)):
         return "Kilo reads only the .md files directly in the rules and workflows folders"
     return (

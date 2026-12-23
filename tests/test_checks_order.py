@@ -423,6 +423,10 @@ def test_a_redirection_an_and_or_a_separator_before_the_tests_masks_nothing(plai
     assert outcome(kilo((plain, 0), (COMMIT, 0)), MUST_PASS)[0] == "pass"
 
 
+def test_a_separator_just_before_a_short_test_command_masks_nothing():
+    assert outcome(kilo(("cd tests; pytest", 0), (COMMIT, 0)), MUST_PASS | {"first": "pytest"})[0] == "pass"
+
+
 @pytest.mark.parametrize("masked", [
     f"{TESTS}\ntrue", f"{TESTS} -q \n\n  git status", f"cd tests\n{TESTS}\necho done", f"{TESTS} \\\n  -q\necho done",
     f"{TESTS}\n# then\ntrue",
