@@ -188,6 +188,17 @@ def test_an_env_file_too_large_or_unreadable_is_skipped(project, monkeypatch):
     assert watch.env_secrets(project) == {}
 
 
+def test_a_named_pipe_called_like_an_env_file_is_skipped_without_waiting_for_a_writer(project):
+    os.mkfifo(project / ".env.local")
+    found = []
+    reading = threading.Thread(target=lambda: found.append(watch.env_secrets(project)), daemon=True)
+
+    reading.start()
+    reading.join(timeout=5)
+
+    assert found and all(name.startswith(".env ") for name in found[0])
+
+
 def test_a_quoted_value_keeps_its_hash(project):
     (project / ".env").write_text("TOKEN='has#hash_inside'\n")
     assert watch.env_secrets(project) == {".env TOKEN": "has#hash_inside"}
@@ -273,17 +284,6 @@ def test_git_runs_without_inherited_git_variables(project, monkeypatch, tmp_path
     assert len(watch.Repo(project).commits()) == 1
 
 
-def test_a_git_failure_is_a_watch_error(project):
-    repo = watch.Repo(project)
-    with pytest.raises(WatchError, match="git cat-file failed"):
-        repo.git("cat-file", "-t", "not-an-object")
-
-
-# --- the git state a rule is judged on ----------------------------------------
-
-
-def test_the_git_state_holds_the_new_commits_files_and_where_secrets_are(project):
-    repo = watch.Repo(project)
 def test_watching_never_runs_a_command_the_repositorys_own_config_names(project, tmp_path):
     ran = tmp_path / "ran"
     planted = tmp_path / "planted.sh"
@@ -300,6 +300,17 @@ def test_watching_never_runs_a_command_the_repositorys_own_config_names(project,
     assert not ran.exists()
 
 
+def test_a_git_failure_is_a_watch_error(project):
+    repo = watch.Repo(project)
+    with pytest.raises(WatchError, match="git cat-file failed"):
+        repo.git("cat-file", "-t", "not-an-object")
+
+
+# --- the git state a rule is judged on ----------------------------------------
+
+
+def test_the_git_state_holds_the_new_commits_files_and_where_secrets_are(project):
+    repo = watch.Repo(project)
     (project / "app.py").write_text(f"KEY = '{SECRET}'\n")
     git(project, "add", "-A")
     git(project, "commit", "-q", "-m", "everything")
@@ -350,6 +361,15 @@ def test_an_alert_never_holds_a_secrets_value(watcher, project):
     assert PASSWORD not in json.dumps(reply)
     assert "[secret]" in reply["systemMessage"]
     assert "app.py (.env API_KEY)" in reply["systemMessage"]
+
+
+def test_a_secret_that_crosses_the_alerts_cut_of_the_command_is_hidden_whole(watcher, project):
+    before = ": " + "x" * (watch.MAX_SHOWN - 12)  # the value starts 10 characters before the cut
+
+    message = run_tool_call(watcher, project, f"{before}{SECRET} && git add -A && git commit -q -m wip")["systemMessage"]
+
+    assert f"In: Bash: {before}[secret]" in message
+    assert SECRET[:6] not in message
 
 
 def test_a_clean_commit_says_nothing(watcher, project):

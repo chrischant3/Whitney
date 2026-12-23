@@ -39,6 +39,7 @@ import os
 import shlex
 import socket
 import socketserver
+import stat
 import subprocess
 import sys
 import threading
@@ -52,8 +53,8 @@ from pydantic import ValidationError
 
 from whitney import watch_client
 from whitney.checks import Evidence, Verdict, registry
-from whitney.scoring import GitState, _is_env_file
 from whitney.git_env import NO_FETCH_ENV
+from whitney.scoring import GitState, _is_env_file
 
 RULES_FILE = ".whitney/watch.json"
 SETTINGS_FILE = ".claude/settings.local.json"
@@ -180,7 +181,8 @@ def env_secrets(project: Path) -> dict[str, str]:
 
     Templates such as .env.example are left out, as no_secret_committed leaves
     them out, and so are values shorter than MIN_SECRET_LENGTH, files over
-    MAX_ENV_FILE_BYTES and the folders in SKIP_DIRS.
+    MAX_ENV_FILE_BYTES, anything that isn't a regular file and the folders in
+    SKIP_DIRS.
     """
     project = Path(project)
     secrets: dict[str, str] = {}
@@ -191,7 +193,8 @@ def env_secrets(project: Path) -> dict[str, str]:
             if not _is_env_file(name):
                 continue
             try:
-                if path.stat().st_size > MAX_ENV_FILE_BYTES:
+                info = path.stat()
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ENV_FILE_BYTES:  # reading a named pipe waits for a writer
                     continue
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -388,7 +391,7 @@ class Watcher:
             verdict = registry()[rule.check].run(evidence, params)
             if verdict.outcome == "pass":
                 continue
-            message = _redacted(alert_text(rule, verdict, new, hook), secrets.values())
+            message = _redacted(alert_text(rule, verdict, new, hook, secrets.values()), secrets.values())
             self.alerts.append({"time": time.time(), "outcome": verdict.outcome, "rule": rule.rule, "source": rule.source, "message": message})
             self.on_alert(message)
             blocks.append(message)
@@ -407,8 +410,8 @@ def _tool_event(hook: Mapping[str, Any]) -> str:
     return json.dumps({"input": hook.get("tool_input")})
 
 
-def alert_text(rule: Rule, verdict: Verdict, commits: list[str], hook: Mapping[str, Any]) -> str:
-    """The alert for one rule: the rule and its source, what the check found, the commits and the tool call."""
+def alert_text(rule: Rule, verdict: Verdict, commits: list[str], hook: Mapping[str, Any], secrets: Iterable[str] = ()) -> str:
+    """The alert for one rule: the rule and its source, what the check found, the commits and the tool call, `secrets` hidden in it."""
     heading = FAILED if verdict.outcome == "fail" else UNSURE
     return "\n".join(
         [
@@ -416,17 +419,18 @@ def alert_text(rule: Rule, verdict: Verdict, commits: list[str], hook: Mapping[s
             f'Rule: "{rule.rule}" ({rule.source})',
             f"What happened: {verdict.explanation}",
             f"Commit(s): {', '.join(commit[:12] for commit in commits)}",
-            f"In: {_tool_shown(hook)}",
+            f"In: {_tool_shown(hook, secrets)}",
         ]
     )
 
 
-def _tool_shown(hook: Mapping[str, Any]) -> str:
+def _tool_shown(hook: Mapping[str, Any], secrets: Iterable[str]) -> str:
     tool = str(hook.get("tool_name"))
     given = hook.get("tool_input")
     command = given.get("command") if isinstance(given, dict) else None
     if not isinstance(command, str):
         return tool
+    command = _redacted(command, secrets)  # before the cut, which could leave half of one
     return f"{tool}: {command[:MAX_SHOWN]}{'…' if len(command) > MAX_SHOWN else ''}"
 
 
@@ -523,8 +527,7 @@ def prepare_socket(project: Path) -> str:
     path = watch_client.socket_path(str(project))
     folder = os.path.dirname(path)
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    info = os.stat(folder)
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if not watch_client.is_private(folder):
         raise WatchError(f"{folder} is a folder others can open, so the watcher's socket can't go there")
     if os.path.lexists(path):
         try:

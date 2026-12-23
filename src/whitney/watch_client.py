@@ -57,6 +57,16 @@ def socket_path(project: str) -> str:
     return os.path.join("/tmp", f"whitney-{os.getuid()}", name)
 
 
+def is_private(folder: str) -> bool:
+    """Whether `folder` is a real folder of this user's that nobody else can open.
+
+    In a /tmp that users share, another user can make this user's folder
+    first, and listen in it for the tool calls the hook sends.
+    """
+    info = os.lstat(folder)
+    return os.path.isdir(folder) and not os.path.islink(folder) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+
+
 def trimmed(value):
     """`value` with every string in it cut to MAX_STRING characters."""
     if isinstance(value, str):
@@ -77,9 +87,11 @@ def ask(path: str, line: bytes, timeout: float = TIMEOUT) -> dict:
     """Send `line` to the watcher at `path` and return its reply.
 
     Raises:
-        OSError: no watcher answered in time.
+        OSError: no watcher answered in time, or its folder isn't private to this user.
         ValueError: the reply wasn't a JSON object.
     """
+    if not is_private(os.path.dirname(path)):
+        raise PermissionError(f"{path} is in a folder others can open")
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(timeout)
         conn.connect(path)

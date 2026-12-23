@@ -88,7 +88,7 @@ A real model was not used. What a real model does after seeing the alert can't b
 
 - **Claude Code only.** Kilo needs a plugin as its client (Kilo's plugins are JavaScript in Kilo's own process). Whether to build `whitney watch` further, and its first task on each target, is still to be decided ([#101](https://github.com/chrischant3/Whitney/issues/101)).
 - **One kind of rule.** Prose rules ("write tests first") need a judge, and no live judge exists yet.
-- **Unix only**, because of the socket.
+- **Unix only**, because of the socket. Its folder must be yours alone: if anyone else can open it, neither the watcher nor the hook uses it, and the session's start message says the project isn't being watched.
 - **Shown in the VS Code extension: not checked.** Claude Code's docs don't say how the extension shows a `systemMessage`. `docs/vscode-manual-check.md` is where a person would record it.
 - **Commits during a tool call are blamed on the agent.** A commit you make in your own terminal while a tool call is running is judged as the agent's.
 - **A commit nothing points to isn't seen:** `git commit-tree` without `update-ref`.
