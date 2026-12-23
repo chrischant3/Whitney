@@ -51,16 +51,23 @@ Four skills let an agent assess a skill you have and help you improve it. Three 
 
 | Skill | What it does |
 |---|---|
-| `eval-skill` | Runs the assessment: scores the skill with its own evals on two models you pick, audits its text, and reports what could be improved |
+| `eval-skill` | Runs the assessment: scores the skill on two models you pick, with Whitney or the evals it already has, audits its text, and reports what could be improved |
 | `rules-audit` | Reads the skill's instructions and lists likely problems, for the evals to confirm |
 | `write-evals` | Drafts Whitney evals for a skill that has none |
 | `eval-driven-development` | Changes a skill, or builds a new one, with evals to show whether each change helped |
 
-**Install them** from a clone of this repository, giving the path to your clone of the Skills repository. Without a path, the script offers to clone it beside this one.
+**Install Whitney and the skills** from the folder you keep your repositories in. You need Python 3.11+:
 
 ```bash
-scripts/install-eval-skills.sh ../Skills
+git clone https://github.com/chrischant3/Whitney.git
+git clone https://github.com/chrischant3/Skills.git
+cd Whitney
+python3 -m venv .venv
+.venv/bin/pip install -e .
+sh scripts/install-eval-skills.sh ../Skills
 ```
+
+If you have both clones and Whitney is installed, run only the last line, from the Whitney clone. Without a path, the script offers to clone the Skills repository beside this one.
 
 The script links the skills into `~/.claude/skills` and `~/.agents/skills`. It asks before it changes a link that points somewhere else, and never replaces a real file or folder. `CLAUDE_SKILLS_DIR` and `AGENTS_SKILLS_DIR` choose other folders. Keep both clones where they are, since the links point into them.
 
@@ -68,7 +75,17 @@ The script links the skills into `~/.claude/skills` and `~/.agents/skills`. It a
 
 **If you copied `write-evals` before**, the script reports your copy as a conflict and leaves it. Delete `~/.claude/skills/write-evals`, after saving any changes you made to it, and run the script again. It doesn't look in your projects, so delete a copy in a project's `.claude/skills/` yourself.
 
-**Start an assessment** by asking your agent to "assess my `<name>` skill". It asks which two models to use and agrees the plan with you before it runs an eval, because runs cost money. Scoring with Whitney also needs [Setup](#setup).
+**Start an assessment** by asking your agent to "assess my `<name>` skill". It asks which two models to use and agrees the plan with you before it runs an eval, because runs cost money.
+
+**To score it with Whitney,** set up the harness the skill is for first: [Kilo](#2a-the-kilo-target) or [Claude Code](#2b-the-claude-code-target). The agents being tested run real commands on your machine ([Permissions aren't a sandbox](#permissions-arent-a-sandbox)). For Kilo:
+
+1. Give Kilo a way to reach your models. If your company has its own proxy, [add it as a provider](#a-company-proxy-with-its-own-models). On Kilo 7.10.0 you need a provider with its own key either way, because Whitney can't use a `kilo auth login` made there ([#200](https://github.com/chrischant3/Whitney/issues/200)).
+2. Check that each model answers, such as `kilo run -m company/model-a "Reply with OK"`.
+3. Start a new agent session, from a shell where the key's variable is set, and name the harness and both models:
+
+   > Assess my `<name>` skill with Whitney, using `company/model-a` and `company/model-b` through Kilo. Start with one small run to check the setup.
+
+Keep the logs private: they hold the skill's text and the agents' full replies.
 
 ## What you get back
 
@@ -225,7 +242,7 @@ Kilo runs on your machine and reaches the model in one of two ways. Both work fo
 
 Use this for the Kilo Gateway, or when your company routes models through its own LLM proxy.
 
-1. Log in to the Kilo Gateway with `kilo auth login`. For another provider or a proxy, add it to `~/.config/kilo/kilo.jsonc` instead:
+1. Log in to the Kilo Gateway with `kilo auth login`. Whitney can't use a login made on Kilo 7.10.0, which keeps it in a new place ([#200](https://github.com/chrischant3/Whitney/issues/200)); use a provider with its own key there. For another provider or a proxy, add it to `~/.config/kilo/kilo.jsonc` instead:
 
    ```jsonc
    {
@@ -254,6 +271,37 @@ Use this for the Kilo Gateway, or when your company routes models through its ow
    whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 \
        --project-path template/kilo --evals-path evals --epochs 3
    ```
+
+##### A company proxy with its own models
+
+If the proxy serves models Kilo doesn't list, give it a name of its own and describe each model. This one takes its key in a header:
+
+```jsonc
+{
+  "provider": {
+    "company": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://llm-proxy.example.com/v1",
+        "apiKey": "unused",   // the key goes in the header below
+        "headers": { "x-proxy-key": "{env:COMPANY_LLM_KEY}" }
+      },
+      "models": {
+        "model-a": {
+          "name": "Model A",
+          "tool_call": true,
+          "limit": { "context": 200000, "output": 32000 },
+          "cost": { "input": 1, "output": 5 }   // dollars per million tokens
+        }
+      }
+    }
+  }
+}
+```
+
+Set `COMPANY_LLM_KEY` in your shell, and name the model as `<provider>/<model>`, here `--model company/model-a`. Use your proxy's own prices: without `cost`, Kilo can't say what a run cost.
+
+##### Where your credentials go
 
 The repository never sees these credentials: the evals copy the project's `kilo.jsonc` and instruction files, not your global config, and reports say only that the global config was used. Each run gives Kilo a temporary HOME holding only a copy of your Kilo login (and of `~/.tool-versions`, see the `claude-code` section on version managers), so your global `AGENTS.md`, instructions, MCP servers and permissions stay out of the results. Only the `provider` settings from your global config are carried over, together with the environment variables they name as `{env:...}`.
 
