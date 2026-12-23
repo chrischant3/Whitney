@@ -106,7 +106,7 @@ Tasks run in order inside each milestone. Three lanes can run beside the main on
 | 27 | Raise `MIN_HELD` to 1.0, or decide not to (after `v0.2.0`) | after D | 23 | S | no |
 | 28 | Spike: evidence for a scalar deny (after `v0.2.0`) | after D | 23 | S | yes, cents |
 | 29 | Gate positive and negative trigger prompts separately (after `v0.2.0`) | after D | none | S | no |
-| 30 | The VS Code extension check (moved from `v0.2.0` to 0.3.0) | after D | none | S | yes, cents |
+| 30 | The VS Code extension check (moved from `v0.2.0` to 0.3.0, and on 2026-12-22 to the release after it) | after D | none | S | yes, cents |
 | 31 | Record what was sent to the model, and the agent's reasoning (after `v0.2.0`) | after D | none | M | yes, cents |
 | 32 | An eval-driven development skill (after `v0.2.0`; groundwork done outside Whitney, 2026-11-12) | after D | `write-evals`; the external skill's branch merged | S here | yes, dollars |
 | 33 | Fix and re-run the eval sets `write-evals` drafted | after D | none | S | yes, about a dollar an epoch |

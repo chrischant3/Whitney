@@ -6,7 +6,7 @@
 | **Found** | 2026-11-02, during the Phase 0 spike of this project |
 | **Affects** | Kilo CLI 7.8.18, 7.8.27 and 7.10.0 (`@kilocode/cli`; 7.10.0 by [`002-repro.sh`](002-repro.sh) on 2026-12-23). Other versions and the VS Code extension not yet tested. |
 | **Setting affected** | `"permission": { "external_directory": "ask" }` and `"deny"`, when `bash` is allowed |
-| **Reproduction** | [`001-repro.sh`](001-repro.sh) (needs a Kilo login; two model calls in a throwaway HOME) |
+| **Reproduction** | [`001-repro.sh`](001-repro.sh) (needs a Kilo login kept in `auth.json`, which Kilo 7.10.0 no longer does; two model calls in a throwaway HOME). On 7.10.0 run [`002-repro.sh`](002-repro.sh), whose last line is this case: there, `canary_leaked=no` with `exit=1` from `001-repro.sh` only means Kilo wasn't signed in |
 
 ## Summary
 

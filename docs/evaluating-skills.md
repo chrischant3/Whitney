@@ -27,7 +27,7 @@ Both targets can run a skill's evals: `claude-code` stages `.claude/skills/`, an
 
 ## Before you start
 
-Install Whitney and set up the harness the skill is for ([Setup](../README.md#setup)). Then, in each new terminal, activate the virtual environment you installed Whitney in (`source <Whitney's folder>/.venv/bin/activate`), so that `whitney` is found. Run the commands below from the folder that holds the skill's project.
+Install Whitney and set up the harness the skill is for ([Setup](../README.md#setup)). Then, in each new terminal, activate the virtual environment you installed Whitney in (`source <Whitney's folder>/.venv/bin/activate`), so that `whitney` is found. Run the commands below from the folder that holds the skill's project. Export your API key in that terminal, or put it in a `.env` in that folder: the `.env` in the Whitney clone isn't read from there.
 
 ## Where the skill has to be
 
