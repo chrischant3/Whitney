@@ -41,6 +41,9 @@ from whitney.checks.stream import shown as _shown
 # A shell operator after the tests' command, which can make the command's exit another command's:
 # a pipe or `||`, `;`, or `&` on its own (not `&&`, and not a redirection such as `2>&1` or `&>`).
 MASKING = re.compile(r"[|;]|(?<![&>])&(?![&>])")
+# A command on a later line, which does the same: a line break with text after it, unless the line before it
+# ends in `\` or `&&` and so goes on.
+NEXT_LINE = re.compile(r"(?<![\\&\s])[ \t]*\n\s*\S")
 
 
 class Params(BaseModel):
@@ -125,12 +128,16 @@ def _ordered(firsts: list[Entry], thens: list[Entry], first: re.Pattern, then: r
 def _unsure(entry: Entry, first: re.Pattern) -> str | None:
     """Why a `first` call's exit can't show it passed, or None if it can.
 
-    After the match, a pipe, `||`, `;` or a lone `&` can make the command's
-    exit another command's: `pytest | tail` exits as `tail` does.
+    After the match, a pipe, `||`, `;`, a lone `&` or another line can make the
+    command's exit another command's: `pytest | tail` exits as `tail` does.
     """
     _, call, command = entry
-    if MASKING.search(command, first.search(command).end()):
+    found = first.search(command)
+    end = found.start() + len(found[0].rstrip())  # a pattern such as `pytest(\s|$)` takes in the line break
+    if MASKING.search(command, end):
         return "whose exit may be another command's, after a |, ; or & that follows it"
+    if NEXT_LINE.search(command, end):
+        return "whose exit may be another command's, on a line that follows it"
     if call.passed is None:
         return "whose exit the stream doesn't show"
     return None

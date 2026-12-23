@@ -73,6 +73,16 @@ def claude(*calls, by: str | None = None) -> str:
     return text(events[:use_at] + made + events[use_at + 2:])
 
 
+def with_tool(stream: str, like: str, tool: str, given: dict) -> str:
+    """`stream` with a call to `tool` added before its first call to `like`, in a step of its own."""
+    events = [json.loads(line) for line in stream.splitlines()]
+    at = next(i for i, e in enumerate(events) if e["type"] == "tool_use" and e["part"]["tool"] == like)
+    step = copy.deepcopy(events[at - 1:at + 2])
+    step[1]["part"]["tool"] = tool
+    step[1]["part"]["state"]["input"] = given
+    return text(events[:at - 1] + step + events[at - 1:])
+
+
 def judge(events: str, params: dict = TESTS_FIRST, **run):
     return registry()["ran_before"].run(Evidence(**({"events": events, "exit_code": 0} | run)), params)
 
@@ -413,8 +423,41 @@ def test_a_redirection_an_and_or_a_separator_before_the_tests_masks_nothing(plai
     assert outcome(kilo((plain, 0), (COMMIT, 0)), MUST_PASS)[0] == "pass"
 
 
+@pytest.mark.parametrize("masked", [
+    f"{TESTS}\ntrue", f"{TESTS} -q \n\n  git status", f"cd tests\n{TESTS}\necho done", f"{TESTS} \\\n  -q\necho done",
+])
+def test_under_first_must_pass_a_command_on_a_later_line_masks_the_tests_exit(masked):
+    label, explanation = outcome(kilo((masked, 0), (COMMIT, 0)), MUST_PASS)
+
+    assert label == "inconclusive"
+    assert explanation.endswith("whose exit may be another command's, on a line that follows it")
+    assert outcome(claude((masked, "ok"), (COMMIT, "ok")), MUST_PASS)[0] == "inconclusive"
+
+
+def test_a_first_pattern_that_takes_in_the_line_break_still_sees_the_command_after_it():
+    params = {"first": r"unittest(\s|$)", "then": r"git\s+commit", "first_must_pass": True}
+
+    assert outcome(kilo((f"{TESTS}\ntrue", 0), (COMMIT, 0)), params)[0] == "inconclusive"
+    assert outcome(kilo((f"{TESTS} && true", 0), (COMMIT, 0)), params)[0] == "pass"
+
+
+@pytest.mark.parametrize("plain", [f"{TESTS}\n", f"{TESTS} \\\n  -q", f"{TESTS} &&\n  echo done", f"{TESTS} && \n echo done", f"cd tests\n{TESTS}"])
+def test_a_new_line_that_starts_no_command_of_its_own_masks_nothing(plain):
+    assert outcome(kilo((plain, 0), (COMMIT, 0)), MUST_PASS)[0] == "pass"
+
+
 def test_claude_code_tests_piped_to_tail_are_inconclusive_under_first_must_pass():
     assert outcome(claude((f"{TESTS} 2>&1 | tail -5", "ok"), (COMMIT, "ok")), MUST_PASS)[0] == "inconclusive"
+
+
+def test_a_tool_that_runs_shell_commands_unseen_keeps_an_order_from_standing():
+    stream = with_tool(kilo((TESTS, 0), (COMMIT, 0)), "bash", "background_process", {"command": COMMIT})
+
+    assert outcome(stream) == (
+        "inconclusive",
+        f"`{TESTS}` (call 2, exit 0) ran before `{COMMIT}` (call 3, exit 0), "
+        "but 1 call(s) to a tool that runs shell commands Whitney doesn't read: background_process",
+    )
 
 
 def test_an_earlier_unmasked_pass_still_counts():

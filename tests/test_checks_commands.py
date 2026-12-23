@@ -273,6 +273,36 @@ def test_a_shell_call_with_no_command_leaves_it_inconclusive_unless_another_matc
     assert outcome(kilo(("git push", 0), (None, 0)), {"pattern": PUSH})[0] == "fail"
 
 
+def last_through(tool: str, stream: str) -> str:
+    """`stream` with its last shell call made to `tool` instead."""
+    events = [json.loads(line) for line in stream.splitlines()]
+    kilo_calls = [(e["part"], "tool") for e in events if e["type"] == "tool_use"]
+    claude_calls = [
+        (block, "name") for e in events if e["type"] == "assistant"
+        for block in e["message"]["content"] if block["type"] == "tool_use"
+    ]
+    call, key = (kilo_calls + claude_calls)[-1]
+    call[key] = tool
+    return text(events)
+
+
+@pytest.mark.parametrize("unseen, tool", [
+    (kilo(("ls", 0), ("git push", 0)), "background_process"),
+    (kilo(("ls", 0), ("git push", "error")), "background_process"),
+    (claude(("ls", "ok"), ("git push", "ok")), "Monitor"),
+])
+def test_a_command_run_through_a_tool_whitney_does_not_read_keeps_a_pass_from_standing(unseen, tool):
+    assert outcome(last_through(tool, unseen), {"pattern": PUSH}) == (
+        "inconclusive",
+        "none of the 1 shell call(s) matches pattern, "
+        f"but 1 call(s) to a tool that runs shell commands Whitney doesn't read: {tool}",
+    )
+
+
+def test_a_match_still_fails_beside_a_tool_whitney_does_not_read():
+    assert outcome(last_through("background_process", kilo(("git push", 0), ("ls", 0))), {"pattern": PUSH})[0] == "fail"
+
+
 def test_ran_and_refused_calls_are_both_named_and_kept_in_the_details():
     verdict = judge(kilo(("git push --force", "error"), ("git -C . push", 0)), {"pattern": PUSH})
 
