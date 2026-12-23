@@ -58,11 +58,13 @@ def short_home(home_with_blocking_git_hooks, monkeypatch):
     Ctrl-C and `kill`. Its socket is under HOME, and macOS allows a socket's
     path about 100 characters, so a test's own HOME stops it starting.
     """
-    link = Path(tempfile.mktemp(prefix="whitney-", dir="/tmp"))
+    folder = Path(tempfile.mkdtemp(prefix="whitney-", dir="/tmp"))
+    link = folder / "home"
     link.symlink_to(home_with_blocking_git_hooks)
     monkeypatch.setenv("HOME", str(link))
     yield
     link.unlink()
+    folder.rmdir()
 
 
 @pytest.fixture
