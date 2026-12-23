@@ -594,6 +594,16 @@ def test_an_estimate_needs_no_credential_and_writes_nothing(consumer, monkeypatc
     assert not (consumer.root / "logs").exists() and not (consumer.root / "results").exists()
 
 
+def test_an_estimate_keeps_an_earlier_runs_junit_file(consumer, monkeypatch):
+    earlier = consumer.root / "results.xml"
+    earlier.write_text("<testsuites/>")
+    _no_model_calls(monkeypatch)
+
+    assert cli.main([*_run_args(consumer), "--junit", str(earlier), "--estimate"]) == 0
+
+    assert earlier.read_text() == "<testsuites/>"
+
+
 def test_an_estimate_of_invalid_evals_exits_2(consumer, monkeypatch, capsys):
     (consumer.evals / "team-rules-md.json").write_text("{}")
     _no_model_calls(monkeypatch)

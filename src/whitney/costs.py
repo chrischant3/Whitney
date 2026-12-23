@@ -69,7 +69,8 @@ def render_estimate(runs: int, logs: Iterable, *, target: str, model: str, log_d
     With no earlier run to go by there is no estimate, and the text says how to get one.
     """
     count = f"{runs} agent {'run' if runs == 1 else 'runs'}"
-    earlier = [run for log in logs if _ran(log) == (target, model) for run in _runs(log) if run.usd is not None]
+    matching = [run for log in logs if _ran(log) == (target, model) for run in _runs(log)]
+    earlier = [run for run in matching if run.usd is not None]
     if not earlier:
         return (
             f"{count}. No cost estimate: no earlier run of {model} on {target} in {log_dir} recorded a cost. "
@@ -80,8 +81,12 @@ def render_estimate(runs: int, logs: Iterable, *, target: str, model: str, log_d
         f"{count}, estimated at {_about(runs * average)}: {len(earlier)} earlier {'run' if len(earlier) == 1 else 'runs'} "
         f"of {model} on {target} in {log_dir} averaged ${average:.3f} each."
     )
-    subagents = _subagents(earlier)
-    return f"{text} It may be low: {subagents} of them used a subagent, whose cost Kilo doesn't report." if subagents else text
+    missing = []
+    if subagents := _subagents(earlier):
+        missing.append(f"{subagents} of them used a subagent, whose cost Kilo doesn't report")
+    if unpriced := len(matching) - len(earlier):
+        missing.append(f"{unpriced} more recorded no cost, such as a run that timed out")
+    return f"{text} It may be low: {', and '.join(missing)}." if missing else text
 
 
 def _runs(log: object) -> Iterator[RunCost]:
@@ -89,7 +94,14 @@ def _runs(log: object) -> Iterator[RunCost]:
         run = (getattr(sample, "store", None) or {}).get(RUN_STORE_KEY)
         events = run.get("events") if isinstance(run, dict) else None
         events = events if isinstance(events, str) else ""
-        yield RunCost(run_cost(events), any(e.get("type") == "tool_use" and _part(e).get("tool") == "task" for e in _events(events)))
+        yield RunCost(run_cost(events), any(_ran_subagent(event) for event in _events(events)))
+
+
+def _ran_subagent(event: dict) -> bool:
+    """Whether `event` is a Kilo subagent that ran. One the permissions refused has a status of `error`, and cost nothing."""
+    part = _part(event)
+    state = part.get("state")
+    return event.get("type") == "tool_use" and part.get("tool") == "task" and isinstance(state, dict) and state.get("status") == "completed"
 
 
 def _subagents(runs: list[RunCost]) -> int:

@@ -103,6 +103,20 @@ def test_a_kilo_subagent_makes_the_total_a_lower_bound():
     assert "1 used a subagent, whose cost Kilo doesn't report." in text
 
 
+def test_a_subagent_kilo_refused_to_start_costs_nothing_extra():
+    text = render_cost_markdown([log(events("kilo", "task-deny"))])
+
+    assert text.startswith("## Cost\n\nThis agent run cost ")
+    assert "at least" not in text and "subagent" not in text
+
+
+@pytest.mark.parametrize("state", [None, "completed", {}], ids=repr)
+def test_a_subagent_call_with_no_readable_status_isnt_counted(state):
+    call = {"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": state}}
+
+    assert "subagent" not in render_cost_markdown([log(stream(call, step(0.02)))])
+
+
 @pytest.mark.parametrize("logs", [[], [log(None, "")]], ids=["no runs", "no run recorded a cost"])
 def test_with_no_figure_at_all_there_is_no_section(logs):
     assert render_cost_markdown(logs) == ""
@@ -147,7 +161,18 @@ def test_the_estimate_leaves_out_runs_with_no_cost_and_says_when_it_may_be_low()
     text = render_estimate(10, earlier, target="kilo", model="kilo/m", log_dir="logs")
 
     assert "estimated at about $0.30: 2 earlier runs" in text
-    assert "It may be low: 1 of them used a subagent, whose cost Kilo doesn't report." in text
+    assert text.endswith(
+        " It may be low: 1 of them used a subagent, whose cost Kilo doesn't report,"
+        " and 1 more recorded no cost, such as a run that timed out."
+    )
+
+
+def test_the_estimate_counts_only_runs_of_the_same_model_among_those_with_no_cost():
+    logs = [log(stream(step(0.02)), None, ""), log(None, model="kilo/other")]
+
+    text = render_estimate(10, logs, target="kilo", model="kilo/m", log_dir="logs")
+
+    assert text.endswith("averaged $0.020 each. It may be low: 2 more recorded no cost, such as a run that timed out.")
 
 
 # --- A log Inspect really wrote --------------------------------------------------------------

@@ -250,7 +250,8 @@ def _check_args(args: argparse.Namespace) -> None:
         SystemExit: through the subcommand's parser, for a bad option value.
         CannotRun: a `whitney report` folder that isn't one, or a --junit path that can't be written (_clear_junit).
     """
-    _clear_junit(getattr(args, "junit", None))  # only run and report have --junit
+    if not getattr(args, "estimate", False):  # an estimate writes no file, so it leaves an earlier run's alone
+        _clear_junit(getattr(args, "junit", None))  # only run and report have --junit
     if args.command == "report":
         args.min_rate = min_rates(args.parser, args.min_rate)
         if not Path(args.logs).is_dir():

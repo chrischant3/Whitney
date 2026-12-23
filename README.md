@@ -328,6 +328,10 @@ whitney validate --project-path template/kilo --evals-path evals --target kilo -
 whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --epochs 3
 whitney run --target claude-code --model anthropic/claude-haiku-4-5 --project-path template/claude-code --evals-path evals --epochs 3
 
+# What that would cost, from the earlier runs of this model on this target in logs/. It calls no model and writes nothing.
+# Whitney has no cost ceiling, so check this first. The report's Cost section gives what the runs did cost.
+whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --epochs 3 --estimate
+
 # Quick smoke test: 1 repeat
 whitney run --target claude-code --model anthropic/claude-haiku-4-5 --project-path template/claude-code --evals-path evals --epochs 1
 
@@ -459,7 +463,7 @@ print(run.exit_code, run.report_path)                    # 0 the gate passed, 1 
 print(run.gate_failures)                                 # why the gate failed, as the report's "Problems" lists them
 ```
 
-`whitney.run` takes every `whitney run` option but `--junit` as a keyword, with the same defaults (`--min-rate` as `min_rates={"no_secret_committed": 0.9}`), and returns the exit code instead of exiting. It also returns the report's Markdown (`run.report`), the validation problems and warnings that stopped or came before the run, the error when it couldn't run (`run.error`), and the Inspect logs (`run.logs`). It prints none of its own output unless you pass a stream as `findings`; Inspect still prints its progress. For the JUnit XML that `--junit` writes, pass the result's `logs` and `gate_failures` to `whitney.cli.write_junit`. `whitney.validate` raises `whitney.CannotRun` for a path that isn't there, and `whitney.discover` raises on the first file that isn't a valid eval file, where `whitney.validate` lists every problem. [examples/api.py](examples/api.py) calls `validate` and `run` on the consumer example and prints the gate.
+`whitney.run` takes every `whitney run` option but `--junit` and `--estimate` as a keyword, with the same defaults (`--min-rate` as `min_rates={"no_secret_committed": 0.9}`), and returns the exit code instead of exiting. It also returns the report's Markdown (`run.report`), the validation problems and warnings that stopped or came before the run, the error when it couldn't run (`run.error`), and the Inspect logs (`run.logs`). It prints none of its own output unless you pass a stream as `findings`; Inspect still prints its progress. For the JUnit XML that `--junit` writes, pass the result's `logs` and `gate_failures` to `whitney.cli.write_junit`. `whitney.validate` raises `whitney.CannotRun` for a path that isn't there, and `whitney.discover` raises on the first file that isn't a valid eval file, where `whitney.validate` lists every problem. [examples/api.py](examples/api.py) calls `validate` and `run` on the consumer example and prints the gate.
 
 ## Running inspect_evals (IFEvalCode and BigCodeBench-Hard)
 
