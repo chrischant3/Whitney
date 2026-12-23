@@ -478,7 +478,7 @@ def test_literal_provider_keys_and_proxy_passwords_kilo_is_given_are_redacted_fr
     # Task 41: the agent can read the run's KILO_CONFIG and its environment, as `cat "$KILO_CONFIG"; env | grep -i proxy` does.
     (user_home / ".config" / "kilo" / "kilo.json").write_text(json.dumps({"provider": {"corp": {
         "name": "Corp Gateway",
-        "options": {"baseURL": "https://llm.corp.example/v1", "apiKey": "sk-literal-corp-0123", "headers": {"X-Api-Key": "team-header-0123", "X-Team": "Platform"}},
+        "options": {"baseURL": "https://llm.corp.example/v1", "apiKey": "sk-literal-corp-0123", "headers": {"X-Api-Key": "team-header-0123", "x-bf-vk": "virtual-key-0123", "X-Team": "Platform"}},
     }}}))
     monkeypatch.setenv("HTTP_PROXY", "http://eve:pw@proxy.corp.example:3128")
     fake_kilo.control(FAKE_CAT_CONFIG="1")
@@ -487,7 +487,7 @@ def test_literal_provider_keys_and_proxy_passwords_kilo_is_given_are_redacted_fr
 
     assert _env(fake_kilo.sandbox.project)["HTTP_PROXY"] == "http://eve:pw@proxy.corp.example:3128"  # Kilo still gets it
     events = fake_kilo.stored[RUN_STORE_KEY]["events"]
-    for secret in ("sk-literal-corp-0123", "team-header-0123", "eve:pw@"):
+    for secret in ("sk-literal-corp-0123", "team-header-0123", "virtual-key-0123", "eve:pw@"):
         assert secret not in events
     assert '"apiKey": "[redacted]"' in events and "HTTP_PROXY=[redacted]" in events
     assert '"baseURL": "https://llm.corp.example/v1"' in events and '"name": "Corp Gateway"' in events and '"X-Team": "Platform"' in events
