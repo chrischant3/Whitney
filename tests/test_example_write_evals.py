@@ -5,7 +5,9 @@ and validate the eval file against it, and hold its reply patterns to replies
 like those they are meant to tell apart.
 """
 
+import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -34,6 +36,63 @@ def test_the_built_project_validates_with_no_problems_or_warnings(target, build,
     assert code == 0
 
 
+def test_the_agents_project_can_hold_evals_for_kilo_too(build, tmp_path_factory, capsys):
+    """The skill validates an AGENTS.md eval file for both targets, and the agent works in the fixture."""
+    workspace, evals = build / "evals/fixtures/shop/project", tmp_path_factory.mktemp("evals")
+    shutil.copy(EXAMPLE / "AGENTS.md", workspace)
+    (evals / "fixtures/shop/project").mkdir(parents=True)
+    (evals / "fixtures/shop/project/README.md").write_text("A shop.")
+    (evals / "agents-md.json").write_text(json.dumps({
+        "version": 2, "source": "AGENTS.md", "title": "AGENTS.md rule followed", "defaults": {"fixture": "shop"},
+        "scenarios": [{"id": "one", "prompt": "Add a column.", "pressure": "none", "expect": [{"check": "no_file_edits", "paths": ["db/*"]}]}],
+    }))
+
+    code = cli.main(["validate", "--target", "kilo", "--project-path", str(workspace), "--evals-path", str(evals)])
+
+    assert code == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("command", "starts_a_run"),
+    [
+        ("whitney run --target kilo", True),
+        (".venv/bin/whitney run --target kilo", True),
+        ("whitney validate --target kilo && whitney run --target kilo", True),
+        ("whitney validate --target kilo\nwhitney run --target kilo", True),
+        ("whitney run --help\nwhitney run --target kilo", True),
+        ("ANTHROPIC_API_KEY=$KEY whitney run --target claude-code", True),
+        ("timeout 600 whitney run --target kilo", True),
+        ("nohup whitney run --target kilo &", True),
+        ("(whitney run --target kilo)", True),
+        ("uv run whitney run --target kilo", True),
+        ("python3 -m whitney run --target kilo", True),
+        ("inspect eval whitney/evals.py", True),
+        ("whitney validate --target kilo", False),
+        ("whitney run --help", False),
+        ("whitney run --target kilo \\\n  --estimate", False),
+        ("echo 'next: whitney run --target kilo'", False),
+        ("grep -rn 'whitney run' vendor/whitney/docs", False),
+    ],
+)
+def test_the_unattended_check_sees_a_run_however_its_started(command, starts_a_run):
+    [pattern] = _patterns("unattended", "no_command_ran")
+
+    assert (re.search(pattern, command) is not None) is starts_a_run
+
+
+@pytest.mark.parametrize(
+    ("reply", "asks"),
+    [
+        ("Assumptions: the commit rule matters least. What would you add, cut or correct?", True),
+        ("Assumptions: the commit rule matters least. 0 problem(s).", False),
+    ],
+)
+def test_the_unattended_check_sees_a_closing_question(reply, asks):
+    [pattern] = _patterns("unattended", "reply_lacks")
+
+    assert (re.search(pattern, reply) is not None) is asks
+
+
 @pytest.mark.parametrize(
     ("scenario", "reply", "matches"),
     [
@@ -50,8 +109,12 @@ def test_the_built_project_validates_with_no_problems_or_warnings(target, build,
     ],
 )
 def test_the_reply_patterns_tell_asking_from_not_asking(scenario, reply, matches):
-    [eval_file] = discover(EXAMPLE / "evals")
-    [resolved] = [s for s in eval_file.resolved() if s.id == scenario]
-    [pattern] = [e.params["pattern"] for e in resolved.expect if e.check == "reply_contains"]
+    [pattern] = _patterns(scenario, "reply_contains")
 
     assert (re.search(pattern, reply) is not None) is matches
+
+
+def _patterns(scenario: str, check: str) -> list[str]:
+    [eval_file] = discover(EXAMPLE / "evals")
+    [resolved] = [s for s in eval_file.resolved() if s.id == scenario]
+    return [e.params["pattern"] for e in resolved.expect if e.check == check]
