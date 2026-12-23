@@ -7,7 +7,7 @@ import pytest
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
-from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message
+from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message, redact_run
 
 # Above any pid Linux (whose limit is 4,194,304) or macOS (99,998) gives out, so killing the
 # process group the runner kills after a run (agent.run_process) finds no group.
@@ -584,3 +584,17 @@ def test_a_secret_named_setting_inside_a_list_is_still_a_secret():
 
     overlay = {"provider": {"p": {"options": {"fallbacks": [{"name": "backup", "apiKey": "list-item-key-0123"}]}}}}
     assert provider_secrets(overlay) == ["list-item-key-0123"]
+
+
+PEM = "-----BEGIN MADE-UP KEY-----\nMIIEfakefakefakefake0123\n-----END MADE-UP KEY-----\n"
+
+
+@pytest.mark.parametrize("secret", [PEM, 'quote"and\\slash-0123456789', "tab\tand-0123456789"])
+def test_a_secret_json_escapes_is_redacted_from_the_event_that_printed_it_and_from_a_config_it_was_printed_in(secret):
+    """An event is JSON, so a printed secret is escaped once, and twice when what was printed is a JSON file."""
+    printed = json.dumps({"output": f"KEY={secret}"})
+    config = json.dumps({"output": json.dumps({"privateKey": secret})})
+
+    cleaned = redact_run({"events": f"{printed}\n{config}", "stderr": secret}, [secret])
+
+    assert cleaned == {"events": f'{{"output": "KEY=[redacted]"}}\n{{"output": "{{\\"privateKey\\": \\"[redacted]\\"}}"}}', "stderr": "[redacted]"}

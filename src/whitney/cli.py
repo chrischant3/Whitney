@@ -55,7 +55,7 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 from inspect_ai._util.dotenv import init_dotenv
 
 from whitney import claude_code, targets, watch
-from whitney.agent import redact
+from whitney.agent import redact, url_credentials
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
@@ -777,8 +777,15 @@ def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str |
     """scenario_eval's task for one eval file and variant; a task it refuses to build stops the run.
 
     Raises:
-        CannotRun: scenario_eval's ValueError, such as an option the harness can't use.
+        CannotRun: scenario_eval's ValueError, such as an option the harness
+            can't use, or a base URL with a user or password in it: the log
+            holds each task's arguments, and the report names the URL.
     """
+    if args.base_url and url_credentials(args.base_url):
+        raise CannotRun(
+            "--base-url can't have a user or password in it, because every run's log and the report name it. "
+            "Put the address in your global Kilo config's provider settings instead"
+        )
     try:
         return scenario_eval(
             eval_file, variant, evals_path=args.evals_path, target=args.target, model=args.model,

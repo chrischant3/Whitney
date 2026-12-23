@@ -564,10 +564,21 @@ def proxy_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
 
 
 def redact(text: str, secrets: list[str]) -> str:
-    """`text` with each secret of at least MIN_SECRET_LENGTH characters replaced by REDACTED."""
-    for secret in sorted({s for s in secrets if len(s) >= MIN_SECRET_LENGTH}, key=len, reverse=True):
+    """`text` with each secret of at least MIN_SECRET_LENGTH characters replaced by REDACTED, as written or JSON-escaped.
+
+    An event is JSON text, so a line break, quote or backslash in a secret is
+    escaped in it: once, or twice where the tool printed a JSON file.
+    """
+    written = {s for s in secrets if len(s) >= MIN_SECRET_LENGTH}
+    escaped = {_json_escaped(s) for s in written}
+    for secret in sorted(written | escaped | {_json_escaped(s) for s in escaped}, key=len, reverse=True):
         text = text.replace(secret, REDACTED)
     return text
+
+
+def _json_escaped(text: str) -> str:
+    """`text` as it stands between the quotes of a JSON string."""
+    return json.dumps(text, ensure_ascii=False)[1:-1]
 
 
 def redact_run(run: dict, secrets: list[str]) -> dict:

@@ -1127,6 +1127,24 @@ def test_the_base_url_reaches_the_task_and_claude_code_refuses_one(consumer, mon
     assert "whitney: error: base_url applies to the kilo target only\n" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("login", ["eve:hunter2-pass", "token-0123456"])
+def test_a_base_url_with_a_login_in_it_is_refused_without_repeating_it_and_nothing_runs(consumer, recorded, capsys, login):
+    assert cli.main(_run_args(consumer, "--base-url", f"https://{login}@proxy.example/v1")) == 2
+
+    said = capsys.readouterr()
+    assert (
+        "whitney: error: --base-url can't have a user or password in it, because every run's log and the report name it. "
+        "Put the address in your global Kilo config's provider settings instead\n"
+    ) in said.err
+    assert login not in said.out + said.err
+    assert recorded.calls == []
+
+
+def test_a_base_url_with_an_at_sign_after_its_host_has_no_login(consumer, recorded):
+    assert cli.main(_run_args(consumer, "--base-url", "https://proxy.example/team@eu/v1")) == 0
+    assert recorded.calls[0][0].metadata["model_access"]["base_url"] == "https://proxy.example/team@eu/v1"
+
+
 def test_every_tasks_logs_reach_the_report(consumer, monkeypatch):
     (consumer.evals / "team-rules-md.json").write_text(_eval_file(variants={"no_rules": {"role": "baseline", "remove": ["AGENTS.md"]}}))
     statuses = iter(["error", "success"])
