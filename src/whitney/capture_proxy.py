@@ -258,10 +258,13 @@ def kilo_upstream(model: str, global_provider: Mapping[str, dict]) -> str:
     upstream, so capture doesn't change where the run's calls go.
 
     Raises:
-        ValueError: neither has one for the provider.
+        ValueError: neither has one for the provider, or the config's has a
+            login in it, which the proxy wouldn't send.
     """
     provider = model.partition("/")[0]
     configured = ((global_provider.get(provider) or {}).get("options") or {}).get("baseURL")
+    if configured and "@" in urllib.parse.urlsplit(configured).netloc:
+        raise ValueError(f"--capture-prompt can't be used with a user or password in the baseURL your global Kilo config sets for {provider}")
     if configured:
         return configured
     if provider not in UPSTREAMS:

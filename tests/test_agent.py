@@ -598,3 +598,21 @@ def test_a_secret_json_escapes_is_redacted_from_the_event_that_printed_it_and_fr
     cleaned = redact_run({"events": f"{printed}\n{config}", "stderr": secret}, [secret])
 
     assert cleaned == {"events": f'{{"output": "KEY=[redacted]"}}\n{{"output": "{{\\"privateKey\\": \\"[redacted]\\"}}"}}', "stderr": "[redacted]"}
+
+
+@pytest.mark.parametrize("printed", [
+    " ".join(PEM.split("\n")),  # echo $KEY
+    "\n".join(f"     {n}\t{line}" for n, line in enumerate(PEM.splitlines(), 1)),  # cat -n
+    "\n".join(sorted(PEM.splitlines())),  # env | sort
+])
+def test_a_secret_of_several_lines_is_redacted_when_its_lines_are_printed_apart(printed):
+    cleaned = redact_run({"events": json.dumps({"output": printed}), "stderr": printed}, [PEM])
+
+    assert "MIIEfake" not in str(cleaned)
+    assert "[redacted]" in cleaned["events"] and "[redacted]" in cleaned["stderr"]
+
+
+def test_the_short_lines_of_a_secret_dont_redact_ordinary_words():
+    assert redact_run({"stderr": "type: account, version: 1"}, ["type: account\nversion: 1\nkey: made-up-0123456789"]) == {
+        "stderr": "type: account, version: 1",
+    }

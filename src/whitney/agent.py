@@ -90,6 +90,7 @@ USERS_OWN = {".claude/CLAUDE.md": "the file if it isn't your own Claude Code mem
     folder: f"the folder if it isn't your own {folder.split('/')[1]}" for folder in (*KILO_SKILL_DIRS, *CLAUDE_CODE_ASSET_DIRS)
 }
 MIN_SECRET_LENGTH = 8  # shorter values would redact ordinary words
+MIN_SECRET_LINE = 16  # and so would a shorter line of a secret of several lines
 # The last word of a setting's name (apiKey, auth_token, X-Api-Key, Authorization) that marks its value as a
 # secret. The last word, so tokenUrl and sessionId are kept; a URL among them is still read for a password.
 SECRET_OPTION_WORDS = {
@@ -555,6 +556,12 @@ def url_credentials(url: str) -> list[str]:
     return list(dict.fromkeys([f"{userinfo}@", authority, url])) if userinfo else []
 
 
+def may_hold_login(url: str) -> bool:
+    """Whether `url` has a `user:pass@` part, or one that an unencoded `/`, `?` or `#` in the password cuts short."""
+    authority = URL_AUTHORITY.match(url).group(1)
+    return "@" in authority or ("@" in url and re.search(r":(?!\d*$)[^:\]]*$", authority) is not None)
+
+
 def proxy_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
     """The credentials in the proxy variables (PROXY_VARIABLES) a local run passes Kilo, which the agent's shell can print.
 
@@ -567,9 +574,12 @@ def redact(text: str, secrets: list[str]) -> str:
     """`text` with each secret of at least MIN_SECRET_LENGTH characters replaced by REDACTED, as written or JSON-escaped.
 
     An event is JSON text, so a line break, quote or backslash in a secret is
-    escaped in it: once, or twice where the tool printed a JSON file.
+    escaped in it: once, or twice where the tool printed a JSON file. Each
+    long line of a secret of several is replaced on its own too, since a
+    tool such as `cat -n` or `sort` prints the lines apart.
     """
-    written = {s for s in secrets if len(s) >= MIN_SECRET_LENGTH}
+    lines = {line.strip() for s in secrets for line in s.splitlines()}
+    written = {s for s in secrets if len(s) >= MIN_SECRET_LENGTH} | {line for line in lines if len(line) >= MIN_SECRET_LINE}
     escaped = {_json_escaped(s) for s in written}
     for secret in sorted(written | escaped | {_json_escaped(s) for s in escaped}, key=len, reverse=True):
         text = text.replace(secret, REDACTED)

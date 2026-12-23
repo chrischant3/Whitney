@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from whitney.capture import VIA_PROXY, Capture
-from whitney.capture_proxy import logging_proxy
+from whitney.capture_proxy import kilo_upstream, logging_proxy
 
 KEY = "sk-ant-fake-key-for-the-proxy-tests-0123"
 TIMEOUT = 10  # seconds: every socket here is local, so a wait this long means a hang
@@ -286,6 +286,15 @@ def test_a_password_in_an_address_that_cannot_be_reached_is_not_in_the_answer():
 
     assert f"couldn't reach {closed}".encode() in answer
     assert b"hunter2-pass" not in answer
+
+
+def test_a_login_in_the_providers_own_address_is_refused_since_the_proxy_wouldnt_send_it():
+    provider = {"proxy": {"options": {"baseURL": "https://eve:hunter2-pass@proxy.example/v1"}}}
+
+    with pytest.raises(ValueError, match="--capture-prompt can't be used with a user or password in .*proxy") as refused:
+        kilo_upstream("proxy/model", provider)
+
+    assert "hunter2" not in str(refused.value)
 
 
 def test_the_proxy_is_shut_down_when_the_run_ends_even_by_an_error(upstream):

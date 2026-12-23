@@ -91,6 +91,15 @@ def test_a_base_url_without_https_is_refused(tmp_path, base_url):
         resolve_gateway_credentials({"KILO_API_KEY": "k", "KILO_BASE_URL": base_url}, tmp_path / "none.json", now=NOW)
 
 
+def test_a_refused_base_urls_login_isnt_repeated(tmp_path):
+    env = {"KILO_API_KEY": "k", "KILO_BASE_URL": "http://eve:hunter2-pass@gw.example/api"}
+
+    with pytest.raises(CredentialsError, match="got one with a login in it") as refused:
+        resolve_gateway_credentials(env, tmp_path / "none.json", now=NOW)
+
+    assert "hunter2" not in str(refused.value)
+
+
 @pytest.mark.parametrize("base_url", ["http://localhost:8080/v1", "http://127.0.0.1:4000", "http://[::1]:9000"])
 def test_plain_http_is_allowed_to_a_local_proxy(tmp_path, base_url):
     creds = resolve_gateway_credentials({"KILO_API_KEY": "k", "KILO_BASE_URL": base_url}, tmp_path / "none.json", now=NOW)

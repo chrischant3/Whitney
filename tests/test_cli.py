@@ -1127,7 +1127,9 @@ def test_the_base_url_reaches_the_task_and_claude_code_refuses_one(consumer, mon
     assert "whitney: error: base_url applies to the kilo target only\n" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("login", ["eve:hunter2-pass", "token-0123456"])
+@pytest.mark.parametrize("login", [
+    "eve:hunter2-pass", "token-0123456", "eve:hunter2/pass", "eve:hunter2#pass", "eve:hunter2?pass",  # the last three should be %-encoded
+])
 def test_a_base_url_with_a_login_in_it_is_refused_without_repeating_it_and_nothing_runs(consumer, recorded, capsys, login):
     assert cli.main(_run_args(consumer, "--base-url", f"https://{login}@proxy.example/v1")) == 2
 
@@ -1140,9 +1142,12 @@ def test_a_base_url_with_a_login_in_it_is_refused_without_repeating_it_and_nothi
     assert recorded.calls == []
 
 
-def test_a_base_url_with_an_at_sign_after_its_host_has_no_login(consumer, recorded):
-    assert cli.main(_run_args(consumer, "--base-url", "https://proxy.example/team@eu/v1")) == 0
-    assert recorded.calls[0][0].metadata["model_access"]["base_url"] == "https://proxy.example/team@eu/v1"
+@pytest.mark.parametrize("url", [
+    "https://proxy.example/team@eu/v1", "https://proxy.example:8443/team@eu/v1", "http://[::1]:8443/team@eu", "http://[::1]/team@eu",
+])
+def test_a_base_url_with_an_at_sign_after_its_host_has_no_login(consumer, recorded, url):
+    assert cli.main(_run_args(consumer, "--base-url", url)) == 0
+    assert recorded.calls[0][0].metadata["model_access"]["base_url"] == url
 
 
 def test_every_tasks_logs_reach_the_report(consumer, monkeypatch):
