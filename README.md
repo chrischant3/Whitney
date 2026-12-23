@@ -301,7 +301,13 @@ If the proxy serves models Kilo doesn't list, give it a name of its own and desc
 }
 ```
 
-Set `COMPANY_LLM_KEY` in your shell, and name the model as `<provider>/<model>`, here `--model company/model-a`. Use your proxy's own prices. Without `cost`, Kilo can't say what a run cost. Without `cache_read` and `cache_write` it counts cached tokens as free, so its costs come out too low. `kilo models company --verbose` shows the prices it uses.
+Set `COMPANY_LLM_KEY` in your shell, and name the model as `<provider>/<model>`, here `--model company/model-a`. Use your proxy's own prices. Without `cost`, Kilo can't say what a run cost. Without `cache_read` and `cache_write` it counts cached tokens as free, so its costs come out too low. This shows the prices it uses:
+
+```bash
+kilo models company --verbose | grep -E '^company/|"(input|output|read|write)": [0-9]'
+```
+
+Keep the filter: without it, Kilo prints any `headers` you give a model of its own, with the key filled in.
 
 ##### Where your credentials go
 
