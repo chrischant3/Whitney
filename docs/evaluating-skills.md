@@ -36,12 +36,13 @@ Whitney reads a skill from a **project path**: a folder laid out as the harness 
 ```bash
 rm -rf .whitney/project
 mkdir -p .whitney/project/.claude/skills
-cp -R my-skill .whitney/project/.claude/skills/
+cp -RL my-skill .whitney/project/.claude/skills/
 rm -rf .whitney/project/.claude/skills/my-skill/evals .whitney/project/.claude/skills/my-skill/tests
 ```
 
-Then pass `--project-path .whitney/project`, and add `.whitney/` to `.gitignore`. Two rules:
+Then pass `--project-path .whitney/project`, and add `.whitney/` to `.gitignore`. Three rules:
 
+- **Keep the `-L`.** An installed skill is often a link, as `scripts/install-eval-skills.sh` makes it. Without `-L` the copy is a link too, and the last line deletes the real skill's `evals/` and `tests/`.
 - **Leave out the skill's own `evals/` and `tests/`.** Whitney stages a skill's whole folder into every run, so another tool's eval cases and expected answers would sit in front of the agent.
 - **Keep Whitney's eval files out of the skill's folder too**, for the same reason. Put them in a folder of their own, such as `whitney-evals/skills/my-skill.json`. If `evals/` at the root already holds another runner's cases, as it does for `claude plugin eval`, don't share it: every `*.json` under the evals path, outside `fixtures/`, must be a Whitney eval file.
 

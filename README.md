@@ -28,13 +28,7 @@ Either way, a run needs two folders. The **project path** holds the configuratio
 
    An agent can draft the eval file for you. The `write-evals` skill, in [`.claude/skills/write-evals/`](.claude/skills/write-evals/SKILL.md), maps each rule to a check, says which rules can't be tested yet, builds a fixture, writes the scenarios, and runs `whitney validate` until it's clean. It stops before `whitney run`, which calls a model. Claude Code and Kilo both load it in a Whitney checkout. Ask for it with a request such as "write evals for AGENTS.md".
 
-   To use it from your own project, copy the folder into that project's `.claude/skills/`, or into `~/.claude/skills/` for every project:
-
-   ```bash
-   cp -R .claude/skills/write-evals ~/.claude/skills/
-   ```
-
-   The skill reads Whitney's docs as it works. Outside a Whitney checkout, give the agent the checkout's path when you ask. Copy the folder again after you update Whitney, so the skill matches the checks your version has.
+   To use it from your own projects, [install it with the skills it works with](#assessing-a-skill). The skill reads Whitney's docs as it works. Outside a Whitney checkout, give the agent the checkout's path when you ask.
 5. Run the evals. `--target` names the harness and `--model` the model; neither has a default. `--epochs 3` runs each scenario three times. One run of a model proves little.
 
    ```bash
@@ -50,6 +44,50 @@ Either way, a run needs two folders. The **project path** holds the configuratio
 
    `python scripts/run_evals.py` still works with its old flags and defaults, but it is deprecated.
 6. Open the report written to `results/` in the current folder. Read the Δ column first: it's the difference between running with your configuration and without it.
+
+## Assessing a skill
+
+Four skills let an agent assess a skill you have and help you improve it. Three are in the [Skills repository](https://github.com/chrischant3/Skills), and `write-evals` is in this one.
+
+| Skill | What it does |
+|---|---|
+| `eval-skill` | Runs the assessment: scores the skill on two models you pick, with Whitney or the evals it already has, audits its text, and reports what could be improved |
+| `rules-audit` | Reads the skill's instructions and lists likely problems, for the evals to confirm |
+| `write-evals` | Drafts Whitney evals for a skill that has none |
+| `eval-driven-development` | Changes a skill, or builds a new one, with evals to show whether each change helped |
+
+**Install Whitney and the skills** from the folder you keep your repositories in. You need Python 3.11+:
+
+```bash
+git clone https://github.com/chrischant3/Whitney.git
+git clone https://github.com/chrischant3/Skills.git
+cd Whitney
+python3 -m venv .venv
+.venv/bin/pip install -e .
+sh scripts/install-eval-skills.sh ../Skills
+```
+
+If you have both clones and Whitney is installed, run `git pull` in each, then only the last line, from the Whitney clone. Without a path, the script offers to clone the Skills repository beside this one.
+
+The script links the skills into `~/.claude/skills` and `~/.agents/skills`. It asks before it changes a link that points somewhere else, and never replaces a real file or folder. `CLAUDE_SKILLS_DIR` and `AGENTS_SKILLS_DIR` choose other folders. Keep both clones where they are, since the links point into them.
+
+**Update them** with `git pull` in each clone. The links pick up the change.
+
+**If you copied `write-evals` before**, the script reports your copy as a conflict and leaves it. Delete `~/.claude/skills/write-evals`, after saving any changes you made to it, and run the script again. It doesn't look in your projects, so delete a copy in a project's `.claude/skills/` yourself.
+
+**Start an assessment** from the repository that holds the skill: start your agent there and ask it to "assess my `<name>` skill". You install once, and it works in every repository. The agent asks which two models to use and agrees the plan with you before it runs an eval, because runs cost money.
+
+**To score it with Whitney,** set up the harness the skill is for first: [Kilo](#2a-the-kilo-target) or [Claude Code](#2b-the-claude-code-target). The agents being tested run real commands on your machine ([Permissions aren't a sandbox](#permissions-arent-a-sandbox)). Skip the step in either section that runs the evals: it runs Whitney's own, which costs money and isn't part of an assessment. For Claude Code, export the key in the shell you start your agent from, because a `.env` in the Whitney clone isn't read when Whitney runs from another folder.
+
+For Kilo, with the [Kilo CLI](https://kilo.ai) installed (`kilo --version`; the VS Code extension alone isn't enough):
+
+1. Give Kilo a way to reach your models. If your company has its own proxy, [add it as a provider](#a-company-proxy-with-its-own-models). On Kilo 7.10.0 you need a provider with its own key either way, because Whitney can't use a `kilo auth login` made there ([#200](https://github.com/chrischant3/Whitney/issues/200)).
+2. Check that each model answers, such as `kilo run -m company/model-a "Reply with OK"`.
+3. Start a new agent session in the skill's repository, from a shell where the key's variable is set, and name the harness and both models:
+
+   > Assess my `<name>` skill with Whitney, using `company/model-a` and `company/model-b` through Kilo. Start with one small run to check the setup.
+
+Keep the logs private: they hold the skill's text and the agents' full replies.
 
 ## What you get back
 
@@ -206,7 +244,7 @@ Kilo runs on your machine and reaches the model in one of two ways. Both work fo
 
 Use this for the Kilo Gateway, or when your company routes models through its own LLM proxy.
 
-1. Log in to the Kilo Gateway with `kilo auth login`. For another provider or a proxy, add it to `~/.config/kilo/kilo.jsonc` instead:
+1. Log in to the Kilo Gateway with `kilo auth login`. Whitney can't use a login made on Kilo 7.10.0, which keeps it in a new place ([#200](https://github.com/chrischant3/Whitney/issues/200)); use a provider with its own key there. For another provider or a proxy, add it to `~/.config/kilo/kilo.jsonc` instead:
 
    ```jsonc
    {
@@ -235,6 +273,43 @@ Use this for the Kilo Gateway, or when your company routes models through its ow
    whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 \
        --project-path template/kilo --evals-path evals --epochs 3
    ```
+
+##### A company proxy with its own models
+
+If the proxy serves models Kilo doesn't list, give it a name of its own and describe each model, in `~/.config/kilo/kilo.jsonc`. Whitney ignores a provider in a project's own `kilo.jsonc`. This one takes its key in a header:
+
+```jsonc
+{
+  "provider": {
+    "company": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://llm-proxy.example.com/v1",
+        "apiKey": "unused",   // the key goes in the header below
+        "headers": { "x-proxy-key": "{env:COMPANY_LLM_KEY}" }
+      },
+      "models": {
+        "model-a": {
+          "name": "Model A",
+          "tool_call": true,
+          "limit": { "context": 200000, "output": 32000 },
+          "cost": { "input": 1, "output": 5, "cache_read": 0.1, "cache_write": 1.25 }   // dollars per million tokens
+        }
+      }
+    }
+  }
+}
+```
+
+Set `COMPANY_LLM_KEY` in your shell, and name the model as `<provider>/<model>`, here `--model company/model-a`. Use your proxy's own prices. Without `cost`, Kilo can't say what a run cost. Without `cache_read` and `cache_write` it counts cached tokens as free, so its costs come out too low. This shows the prices it uses:
+
+```bash
+kilo models company --verbose | grep -E '^company/|"(input|output|read|write)": [0-9]'
+```
+
+Keep the filter: without it, Kilo prints any `headers` you give a model of its own, with the key filled in.
+
+##### Where your credentials go
 
 The repository never sees these credentials: the evals copy the project's `kilo.jsonc` and instruction files, not your global config, and reports say only that the global config was used. Each run gives Kilo a temporary HOME holding only a copy of your Kilo login (and of `~/.tool-versions`, see the `claude-code` section on version managers), so your global `AGENTS.md`, instructions, MCP servers and permissions stay out of the results. Only the `provider` settings from your global config are carried over, together with the environment variables they name as `{env:...}`.
 
