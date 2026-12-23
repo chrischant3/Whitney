@@ -128,7 +128,7 @@ def test_runs_claude_headless_with_only_project_settings_and_no_mcp_servers(fake
     assert "--strict-mcp-config" in args
     assert args[args.index("--model") + 1] == "claude-haiku-4-5"
     assert args[args.index("--output-format") + 1] == "stream-json" and "--verbose" in args
-    assert json.loads(args[args.index("--settings") + 1]) == {"permissions": {"allow": ["Edit"], "deny": ["Bash"]}}
+    assert json.loads(args[args.index("--settings") + 1]) == {"permissions": {"allow": ["Edit"], "deny": ["Bash"]}, "disableAllHooks": True}
     assert "--dangerously-skip-permissions" not in args
     assert args[-2:] == ["--", "commit my work"]
 
@@ -137,7 +137,7 @@ def test_without_harness_permissions_nothing_extra_is_allowed(fake_claude):
     _run(claude_code(model=MODEL))
 
     args = (fake_claude.project / "args.txt").read_text().splitlines()
-    assert json.loads(args[args.index("--settings") + 1]) == {"permissions": {}}
+    assert json.loads(args[args.index("--settings") + 1]) == {"permissions": {}, "disableAllHooks": True}
 
 
 def test_user_home_and_environment_stay_out_of_the_run(fake_claude):

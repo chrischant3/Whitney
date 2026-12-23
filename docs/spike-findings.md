@@ -639,7 +639,7 @@ That is the plugin as run, without the lines that wrote its notes. The gate plug
   - `--include-hook-events`, so the report can say which hooks ran and how each ended. Without it only `SessionStart` hooks are visible.
   - A way to tell a hook's refusal from a permission rule's. Both are listed in `permission_denials`, so today a hook's refusal marks the run `ended_early` and could be read as a rule that held. The tool result's text, "PreToolUse:<tool> hook error: ", tells them apart.
   - On Kilo, a run without `--pure` in a HOME with no plugins of its own, and a decision on the files Kilo writes into `.kilo/`.
-- **Until then, no hook runs in a Whitney run,** because the loader leaves `.claude/settings.json`'s hooks and `.kilo/plugin/` out of the staged project. The docs give `--settings '{"disableAllHooks": true}'` as the way to turn hooks off for one run whatever the project's settings say; the spike didn't try it.
+- **Until then, no hook runs in a Whitney run,** because the loader leaves `.claude/settings.json`'s hooks and `.kilo/plugin/` out of the staged project. The docs give `--settings '{"disableAllHooks": true}'` as the way to turn hooks off for one run whatever the project's settings say; the spike didn't try it. (Corrected 2026-12-23: a skill's front matter and a fixture's settings can hold hooks too, and those did run. Whitney now passes `disableAllHooks`, which stopped both on 2.1.357: [results/2026-12-23-hooks-off.md](results/2026-12-23-hooks-off.md).)
 
 ## Phase 5 Task 28: evidence for a scalar deny (2026-11-11)
 
