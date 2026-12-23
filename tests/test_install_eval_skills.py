@@ -358,3 +358,21 @@ def test_an_ordinary_checkout_gets_no_worktree_warning(machine):
     commit_all(machine.checkout)
 
     assert "worktree" not in machine.install(machine.clone).stderr
+
+
+def test_the_guides_steps_for_building_a_project_leave_a_linked_skill_whole(tmp_path):
+    """This script installs skills as links. The guide copies a skill, then deletes evals/ and tests/ from the copy."""
+    real, work = tmp_path / "clone" / "my-skill", tmp_path / "work"
+    make_skill(real)
+    for folder in ("evals", "tests"):
+        (real / folder).mkdir()
+        (real / folder / "kept.txt").write_text("kept", encoding="utf-8")
+    work.mkdir()
+    (work / "my-skill").symlink_to(real)
+    guide = (REPO / "docs" / "evaluating-skills.md").read_text(encoding="utf-8")
+    [steps] = [block.split("```")[0] for block in guide.split("```bash\n") if block.startswith("rm -rf .whitney/project\n")]
+
+    subprocess.run(["sh", "-euc", steps], cwd=work, check=True)
+
+    assert (real / "evals" / "kept.txt").exists() and (real / "tests" / "kept.txt").exists()
+    assert sorted(p.name for p in (work / ".whitney/project/.claude/skills/my-skill").iterdir()) == ["SKILL.md"]
