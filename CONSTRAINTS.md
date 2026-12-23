@@ -88,7 +88,8 @@ segfaults. The 12 survivors are equivalent mutants that no test can tell
 apart: a codec name's case (`"utf-8"` and `"UTF-8"`), `bytes.decode()`'s
 default, two no-op defaults in `agent._append_final_message`, and
 `PWD=str(None)` for Claude Code, which the shell replaces with the real
-folder. Earlier baselines: 77.4% coverage and 57.7% mutation score, then
+folder (not equivalent after all: behind a link the real folder has another
+name, and since 2026-12-23 a test kills it). Earlier baselines: 77.4% coverage and 57.7% mutation score, then
 92.6% and 88.4% (2026-11-02).
 
 Project coverage measured 99.36% on 2026-11-06, after Phase 5 Tasks 1 to 9, and recorded as 99.3%. The mutation score that day was 99.4%, below the recorded 99.6% but within its 0.5-point drift; every survivor is killed or listed below, and the fall comes from more equivalent mutants in new code, so the recorded figure stays.
@@ -138,9 +139,7 @@ in the old ones now survive under new names: `targets.check_target(target, None)
 and `(target, )` in `cli._check_target`, and `_check_target(args.target, None)`
 in `cli._run_steps`, since `check_target` refuses by target and base URL and
 never reads the execution mode; the same in `cli.validate`, which passes
-`"local"` (`None`, `"XXlocalXX"`, `"LOCAL"`); `missing_package(None, ...)` and
-`(..., None)` in `_run_steps`, which only a Docker run of claude-code reaches;
-`improvement_report(..., None)` and without `records` in `cli.render_report`
+`"local"` (`None`, `"XXlocalXX"`, `"LOCAL"`); `improvement_report(..., None)` and without `records` in `cli.render_report`
 (the old `write_report`), whose default reads the same records again; and the
 codec name's case in `cli.report_file`. Not equivalent, and left as they were
 in the old `_validate`: `skill_copy_warnings(..., evals_path=None)` and without
@@ -184,10 +183,8 @@ was. In `validation.frontmatter_value`: `enumerate(..., 2)` (the frontmatter the
 holds its closing `---`, which matches no key and continues no value) and `maxsplit`
 removed or set to 2 (only the first piece is used). `'XXaeiouXX'` in `validation._a`,
 which differs only for a permission starting with "X", and permission names are
-lowercase. `tasks._sandbox_config`'s default target (two), compared only with
-`"claude-code"`. And `or True` on `target == "kilo"` in `tasks._scenario_task`:
-`plan.left_out` is non-empty only for Kilo's `bash` or `edit` permissions, which
-validation refuses on `claude-code`.
+lowercase. And `tasks._sandbox_config`'s default target (two), compared only with
+`"claude-code"`.
 Later plan Task 66 (`whitney watch`, 2026-11-15) adds 17. The codec name's case
 and `encoding=None` in `load_rules`, `rule_missing`, `env_secrets`, `_settings` and
 `_write_json` (twelve: `env_secrets` and `_write_json` each also without `encoding`), which read and write the same bytes under the UTF-8 locale every run
@@ -201,16 +198,13 @@ either way, from the handler itself for `None`, and from the watcher, which says
 nothing to an event with no name, for `{}`. And
 `len(reply) <= MAX_REPLY` in `watch_client.ask`, which reads at most one more chunk
 from a reply already at the cap, and refuses it the same way.
-Later plan Task 51 (2026-11-13) adds eight in `checks.reads`. In `_ordered`,
+Later plan Task 51 (2026-11-13) adds six in `checks.reads`. In `_ordered`,
 `<=` for `<` in `before` and `partial` and `>=` for `>` in `after`: they compare
 a read's call number with the judged edit's, and a read and an edit are never
 the same call. `Simple.program` returning `"XXXX"` for `""` when every word
 was an assignment, keyword or wrapper: no reader or writer has that name.
-`set(token) < SEPARATOR_CHARACTERS` for `<=` in `_simple_commands`: equal only
-for a token holding all of `;&|()`, which no shell command is. `opens = None`
-for `False` there, and `scripted = None` for `False` in `_sed_files`, read only
-as truth values. `"XXefXX"` for `"ef"` in `_sed_files`: it adds only `X`, and
-sed has no short option ending in `X`.
+`opens = None` for `False` in `_simple_commands`, and `scripted = None` for
+`False` in `_sed_files`, read only as truth values.
 None of these depends on the platform.
 Issue #126 (the claude-code key check, 2026-12-18) adds two in
 `claude_code.key_refused`: the header names `"X-API-KEY"` and `"ANTHROPIC-VERSION"`
@@ -237,6 +231,16 @@ in place of `0` for a reflog with no copy, which slices from the start and reads
 as false all the same; and `enumerate(log, )` counting from 0, which moves the
 slice back one entry onto the copy's own `Branch: copied` line, which never
 counts as a commit.
+What a run costs (issue #95, 2026-12-23) adds 10. `header_only=True` as `None`,
+`False` or left out in `cli._earlier_logs` and `cli._saved_logs` (six): the whole
+log holds the same metadata and tags as its header, and takes longer to read.
+`getattr(args, "estimate", None)` for `False` in `_check_args`, read only as a truth
+value. In `costs`: `value >= 0` for `> 0` in `_dollars`, since a cost of 0 and an
+unusable one both count as 0.0; a missing event stream read as `"XXXX"` in `_runs`, as
+with the other missing streams above; and `getattr(log.eval, "metadata")` without its
+default in `_on_subscription`, since every log Inspect reads has the field.
+A run that Ctrl-C stops (issue #206, 2026-12-23) adds one: `_print(done.report, None)`
+in `cli._run`, since `print` takes `None` for standard output.
 
 ## Not covered, on purpose
 

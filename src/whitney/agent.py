@@ -832,7 +832,7 @@ def _groups_below(pid: int) -> set[int]:
     """
     look = ["ps", "-axo", "pid=,ppid=,pgid="]
     try:  # in a session of its own, where Ctrl-C in the terminal doesn't end it
-        listed = subprocess.run(look, capture_output=True, text=True, start_new_session=True, check=True).stdout
+        listed = subprocess.run(look, capture_output=True, start_new_session=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):  # half a list could name the wrong group
         return set()
     children: dict[int, list[tuple[int, int]]] = {}
