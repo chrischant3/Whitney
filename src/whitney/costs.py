@@ -98,10 +98,15 @@ def _runs(log: object) -> Iterator[RunCost]:
 
 
 def _ran_subagent(event: dict) -> bool:
-    """Whether `event` is a Kilo subagent that ran. One the permissions refused has a status of `error`, and cost nothing."""
+    """Whether `event` is a Kilo subagent that ran, so has a cost Kilo doesn't give.
+
+    One the permissions refused has the status `error` and cost nothing. One
+    cut off part way has that status too, but is marked as interrupted.
+    """
     part = _part(event)
-    state = part.get("state")
-    return event.get("type") == "tool_use" and part.get("tool") == "task" and isinstance(state, dict) and state.get("status") == "completed"
+    state = _dict(part.get("state"))
+    ran = state.get("status") == "completed" or _dict(state.get("metadata")).get("interrupted") is True
+    return event.get("type") == "tool_use" and part.get("tool") == "task" and ran
 
 
 def _subagents(runs: list[RunCost]) -> int:
@@ -129,8 +134,11 @@ def _events(events: str) -> Iterator[dict]:
 
 
 def _part(event: dict) -> dict:
-    part = event.get("part")
-    return part if isinstance(part, dict) else {}
+    return _dict(event.get("part"))
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _dollars(value: object) -> float:

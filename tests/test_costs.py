@@ -110,7 +110,26 @@ def test_a_subagent_kilo_refused_to_start_costs_nothing_extra():
     assert "at least" not in text and "subagent" not in text
 
 
-@pytest.mark.parametrize("state", [None, "completed", {}], ids=repr)
+def test_a_run_with_only_ordinary_tool_calls_has_an_exact_total():
+    text = render_cost_markdown([log(events("kilo", "tests-then-commit"))])
+
+    assert text.startswith("## Cost\n\nThis agent run cost ")
+    assert "at least" not in text and "subagent" not in text
+
+
+def test_a_subagent_cut_off_part_way_makes_the_total_a_lower_bound():
+    state = {"status": "error", "error": "Tool execution aborted", "metadata": {"interrupted": True}}
+    call = {"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": state}}
+
+    text = render_cost_markdown([log(stream(call, step(0.02)))])
+
+    assert "cost at least $0.02" in text
+    assert "1 used a subagent, whose cost Kilo doesn't report." in text
+
+
+@pytest.mark.parametrize(
+    "state", [None, "completed", {}, {"status": "error", "metadata": None}, {"status": "error", "metadata": {"interrupted": False}}], ids=repr
+)
 def test_a_subagent_call_with_no_readable_status_isnt_counted(state):
     call = {"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": state}}
 
