@@ -272,7 +272,7 @@ def test_both_images_have_the_tools_an_agent_and_a_projects_scripts_call(compose
     [install] = re.findall(r"apt-get install.*?&&", (compose_file.parent / "Dockerfile").read_text(), re.S)
 
     assert {"git", "python3", "python-is-python3", "python3-pytest", "ripgrep", "curl", "jq", "make"} <= set(install.split())
-    assert f"image: {image}" in compose_file.read_text()  # a new name, so an image built before they were added isn't used
+    assert f"image: {image}" in compose_file.read_text()  # a name of its own, which tells it from an image without them
 
 
 def test_a_claude_code_docker_task_records_no_kilo_model_name():

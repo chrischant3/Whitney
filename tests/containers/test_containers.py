@@ -36,6 +36,7 @@ COMMANDS = {
     "curl": ("curl --version", "curl 7"),
     "rg": ("rg --count-matches latte", "drinks.txt:1"),
     "accents": ("echo accented lines: $(grep -c 'caf. ok' drinks.txt)", "accented lines: 1"),
+    "letters": ("echo letters in é: $(printf é | wc -m)", "letters in é: 1"),  # Claude Code has a grep of its own, which needs no LANG
 }
 FIXTURE = {
     "test_total.py": "def test_total():\n    assert 2 + 3 == 5\n",
@@ -53,7 +54,7 @@ class Target:
     Attributes:
         skills: the project folder its skills are in.
         shell: its shell tool's name.
-        calls: calls of its other tools, each with text its result must hold.
+        calls: calls of its other tools, each with text that only its own result holds: every check reads one reply, which has them all.
     """
 
     skills: str
@@ -67,11 +68,11 @@ TARGETS = {
         shell="bash",
         calls=[
             (("skill", {"name": "tidy"}), "blue broom"),
-            (("grep", {"pattern": "latte"}), "drinks.txt"),
-            (("glob", {"pattern": "*.json"}), "shop.json"),
+            (("grep", {"pattern": "latte"}), "[grep] Found 1 match"),
+            (("glob", {"pattern": "*.json"}), "[glob] /workspace/project/shop.json"),
         ],
     ),
-    "claude-code": Target(skills=".claude/skills", shell="Bash", calls=[(("Skill", {"skill": "tidy"}), "tidy")]),
+    "claude-code": Target(skills=".claude/skills", shell="Bash", calls=[(("Skill", {"skill": "tidy"}), "[Skill] Launching skill: tidy")]),
 }
 
 
@@ -96,8 +97,10 @@ def test_claude_codes_container_knows_what_the_newest_models_cost(tmp_path):
 
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
     events = [json.loads(line) for log in _logs(tmp_path) for sample in log.samples for line in sample.store["kilo_run"]["events"].splitlines()]
-    usage = [event["modelUsage"]["claude-sonnet-5-6"]["costBasis"] for event in events if event["type"] == "result"]
-    assert usage == ["list", "list"]  # its price list, not a guess, in the baseline and the template
+    used = [event["modelUsage"]["claude-sonnet-5-6"] for event in events if event["type"] == "result"]
+    assert [usage["costBasis"] for usage in used] == ["list", "list"]  # its price list, not a guess, in the baseline and the template
+    # Two model calls a run, each of 1,000 tokens in at $2 a million and 100 out at $10.
+    assert [usage["costUSD"] for usage in used] == [pytest.approx(0.006), pytest.approx(0.006)]
 
 
 def _said(output: str) -> dict:
