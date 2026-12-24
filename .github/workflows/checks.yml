@@ -108,7 +108,9 @@ jobs:
   mutation:
     name: "check.py task: mutation shard ${{ matrix.shard }}/4"
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # A stack's top pull request mutates every function changed below it: shards took up to 42 minutes on
+    # 2026-12-24 (#161), and a shard that is stopped fails the pull request without judging it.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
