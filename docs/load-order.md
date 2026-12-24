@@ -120,7 +120,7 @@ Read from `kilo debug config --pure`, keys `command` and `agent`:
 
 ### `skills.paths`
 
-With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in `kilo.jsonc`, `kilo debug skill --pure` listed the skill in `./my-skills/`. The outside folder's skill wasn't listed in this run, but the key can name any folder on the machine. **What Whitney does:** the Kilo loader strips `skills.paths` from each staged config, as it strips the connection keys, and the report's "Not Staged" table names it as `<config>: skills.paths`.
+With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in `kilo.jsonc`, `kilo debug skill --pure` listed the skill in `./my-skills/`. The outside folder's skill wasn't listed in this run, but the key can name any folder on the machine. **What Whitney does:** the Kilo loader strips `skills.paths` from each staged config, as it strips the connection keys, and the report's "Not Staged" table names it as `<config>: skills.paths`. Each `formatter` or `lsp` entry with a `command` is stripped and named too, since Kilo would run it.
 
 ### Skill folders
 
@@ -236,7 +236,7 @@ Neither the docs nor a run settle these, so the loader assumes, and may differ f
 | anything under `.git/` | never staged |
 | a `CLAUDE.local.md` anywhere in the project | personal and not committed |
 | a `.env` file (but `.env.example`, `.env.sample`, `.env.template`) | never staged |
-| a name that looks like a key's or a login's: `*.pem`, `*.key`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `.npmrc`, `.pypirc`, `.netrc`, `.envrc`, `*.env`, `credentials*`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, `.htpasswd`, `.dockercfg`, `kubeconfig`, `*.kubeconfig`, `*.tfvars`, `*.tfstate`, `*.tfstate.*`, `service-account*.json`, `secrets.*`, `secret.*`, `*.secret`, `.git-credentials`, `.pgpass`, `*.gpg`, `*.asc`, `token.txt`, `*.token`, or anything under a `.ssh/`, `.docker/`, `.aws/`, `.gnupg/` or `.kube/` folder anywhere in the path (any case) | **differs from Claude Code**, which would send it: a staged file is copied into the run's log. The list is a backstop, not a guarantee: a secret under any other name is copied, so keep secrets out of files an instruction file imports |
+| a name that looks like a key's or a login's: `*.pem`, `*.key`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `.npmrc`, `.pypirc`, `.netrc`, `.envrc`, `*.env`, `credentials*`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, `.htpasswd`, `.dockercfg`, `kubeconfig`, `*.kubeconfig`, `*.tfvars`, `*.tfstate`, `*.tfstate.*`, `service-account*.json`, `secrets.*`, `secret.*`, `*.secret`, `.git-credentials`, `.pgpass`, `*.gpg`, `*.asc`, `token.txt`, `*.token`, `token.json`, `client_secret*.json`, `api_key.txt`, `passwords.txt`, or anything under a `.ssh/`, `.docker/`, `.aws/`, `.gnupg/` or `.kube/` folder anywhere in the path (any case) | **differs from Claude Code**, which would send it: a staged file is copied into the run's log. The list is a backstop, not a guarantee: a secret under any other name is copied, so keep secrets out of files an instruction file imports |
 | something that isn't a regular file, such as a FIFO, a socket or a device | never read: reading one can wait for ever |
 | a file over 4 MiB | Claude Code skips it too |
 
@@ -258,7 +258,7 @@ Claude Code 2.1.322 offers the skills in the project's `.claude/skills/` and the
 - An agent is a `.md` file anywhere under `.claude/agents/`, offered under the `name` in its frontmatter. A file with no `name` isn't offered.
 - With `.claude/skills/` or `.claude/agents/` in the folder above the project, their skills and agents are offered only when the project isn't a git repository.
 
-**What Whitney does:** the `claude-code` loader copies both folders. Validation refuses an agent under test whose `name` isn't its file's name. A scenario whose setup has no `git_init` runs in a project that isn't a repository, so `check_no_inherited_instructions` refuses a Claude Code run with `.claude/skills/` or `.claude/agents/` above such a project.
+**What Whitney does:** the `claude-code` loader copies both folders, without a file that is named like a key or a login (Markdown, scripts and examples aside). Validation refuses an agent under test whose `name` isn't its file's name. A scenario whose setup has no `git_init` runs in a project that isn't a repository, so `check_no_inherited_instructions` refuses a Claude Code run with `.claude/skills/` or `.claude/agents/` above such a project.
 
 ## What each target stages, side by side
 

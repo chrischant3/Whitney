@@ -155,6 +155,34 @@ def test_a_reply_cut_off_without_a_newline_still_counts(runtime, tmp_path):
     fake.close()
 
 
+def test_asking_through_a_folder_others_can_open_is_refused_by_name(runtime):
+    runtime.chmod(0o777)
+
+    with pytest.raises(PermissionError, match=f"{runtime}/any.sock is in a folder others can open"):
+        watch_client.ask(f"{runtime}/any.sock", b"{}\n")
+
+
+@pytest.mark.parametrize("make_open", [
+    lambda folder: folder.chmod(0o777),
+    lambda folder: folder.chmod(0o710),
+    lambda folder: (folder.rename(folder.with_name(folder.name + "-real")), folder.symlink_to(folder.with_name(folder.name + "-real"))),
+])
+def test_a_socket_in_a_folder_someone_else_could_have_made_is_never_written_to(runtime, tmp_path, monkeypatch, make_open):
+    """In a shared /tmp, another user can make this user's folder first, and listen in it."""
+    folder = runtime / "whitney"
+    folder.mkdir(mode=0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(folder))
+    fake = FakeWatcher(watch_client.socket_path(str(tmp_path)), b'{"systemMessage": "is watching 1 rule"}\n')
+    make_open(folder)
+
+    starting = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": "SessionStart"}))[1]
+    working = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": "PreToolUse", "tool_input": {"command": "x"}}))
+
+    assert "isn't running" in starting
+    assert working == (0, "")
+    assert fake.received == b""
+
+
 def test_with_no_watcher_a_tool_call_hook_prints_nothing(runtime, tmp_path):
     assert run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": "PostToolUse"})) == (0, "")
 

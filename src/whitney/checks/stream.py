@@ -59,6 +59,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from whitney.checks import _listed
 from whitney.checks.skills import (
     CLAUDE_BLOCK_TYPES,
     CLAUDE_EVENT_TYPES,
@@ -80,6 +81,8 @@ SHOWN = 80  # characters of a call's input or command that a check's explanation
 LEAD = 20
 # Each harness's shell tool, and the key of its input that holds the command.
 SHELL = {"kilo": ("bash", "command"), "claude-code": ("Bash", "command")}
+# Each harness's other tools that run shell commands, whose text Whitney doesn't read.
+UNSEEN_SHELLS = {"kilo": ("background_process",), "claude-code": ("Monitor",)}
 # How Claude Code's result of a Bash command that exited non-zero begins (settings-allow-ran, skill-forked):
 # its own line, followed by the command's output. A command with no output may leave the line alone.
 CLAUDE_EXIT = re.compile(r"Exit code (\d+)(?:\n|$)")
@@ -147,7 +150,8 @@ class ToolCalls:
     def shell_commands(self) -> tuple[list["Entry"], str | None]:
         """Each shell call that has a command, as an Entry, and why the stream may not show every one, or None.
 
-        The doubt is the stream's own, or else the count of shell calls with no command.
+        The doubt is the stream's own, or else the count of shell calls with no
+        command. unseen_shells gives the doubt that calls to other shells leave.
         """
         tool, key = self.shell()
         commands = [(n, call, call.input.get(key)) for n, call in enumerate(self.calls, 1) if call.tool == tool]
@@ -156,6 +160,16 @@ class ToolCalls:
         if doubt is None and len(named) < len(commands):
             doubt = f"{len(commands) - len(named)} shell call(s) have no command"
         return named, doubt
+
+    def unseen_shells(self, before: int | None = None) -> str | None:
+        """The doubt that calls to UNSEEN_SHELLS leave, or None: every call, or only those that ran before the call at place `before`."""
+        calls = self.calls if before is None else [call for call in self.calls[:before - 1] if call.ran]
+        return unseen_shell_calls([call.tool for call in calls if call.tool in UNSEEN_SHELLS[self.harness]])
+
+
+def unseen_shell_calls(tools: list[str]) -> str | None:
+    """The doubt that calls to `tools`, each one of UNSEEN_SHELLS, leave, or None if there were none."""
+    return f"{len(tools)} call(s) to a tool that runs shell commands Whitney doesn't read: {_listed(tools)}" if tools else None
 
 
 Entry = tuple[int, ToolCall, str]  # a shell call's place among the stream's calls, the call and its command

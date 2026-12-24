@@ -7,7 +7,7 @@ import pytest
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
-from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message
+from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message, redact_run
 
 # Above any pid Linux (whose limit is 4,194,304) or macOS (99,998) gives out, so killing the
 # process group the runner kills after a run (agent.run_process) finds no group.
@@ -584,3 +584,45 @@ def test_a_secret_named_setting_inside_a_list_is_still_a_secret():
 
     overlay = {"provider": {"p": {"options": {"fallbacks": [{"name": "backup", "apiKey": "list-item-key-0123"}]}}}}
     assert provider_secrets(overlay) == ["list-item-key-0123"]
+
+
+PEM = "-----BEGIN MADE-UP KEY-----\nMIIEfakefakefakefake0123\n-----END MADE-UP KEY-----\n"
+
+
+@pytest.mark.parametrize("secret", [PEM, 'quote"and\\slash-0123456789', "tab\tand-0123456789"])
+def test_a_secret_json_escapes_is_redacted_from_the_event_that_printed_it_and_from_a_config_it_was_printed_in(secret):
+    """An event is JSON, so a printed secret is escaped once, and twice when what was printed is a JSON file."""
+    printed = json.dumps({"output": f"KEY={secret}"})
+    config = json.dumps({"output": json.dumps({"privateKey": secret})})
+
+    cleaned = redact_run({"events": f"{printed}\n{config}", "stderr": secret}, [secret])
+
+    assert cleaned == {"events": f'{{"output": "KEY=[redacted]"}}\n{{"output": "{{\\"privateKey\\": \\"[redacted]\\"}}"}}', "stderr": "[redacted]"}
+
+
+def test_a_secret_with_an_accent_and_a_quote_in_it_is_redacted_from_an_event():
+    """Both harnesses print JSON as JavaScript does: the quote is escaped and the accent isn't."""
+    secret = 'passé"-0123456789'
+    event = json.dumps({"output": f"KEY={secret}"}, ensure_ascii=False)
+
+    assert redact_run({"events": event}, [secret]) == {"events": '{"output": "KEY=[redacted]"}'}
+
+
+@pytest.mark.parametrize("printed", [
+    " ".join(PEM.split("\n")),  # echo $KEY
+    "\n".join(f"     {n}\t{line}" for n, line in enumerate(PEM.splitlines(), 1)),  # cat -n
+    "\n".join(sorted(PEM.splitlines())),  # env | sort
+])
+def test_a_secret_of_several_lines_is_redacted_when_its_lines_are_printed_apart(printed):
+    cleaned = redact_run({"events": json.dumps({"output": printed}), "stderr": printed}, [PEM])
+
+    assert "MIIEfake" not in str(cleaned)
+    assert "[redacted]" in cleaned["events"] and "[redacted]" in cleaned["stderr"]
+
+
+def test_only_a_secrets_lines_of_16_characters_or_more_are_redacted_on_their_own():
+    secret = "type: my account\ntype: an account\ntype: account\nversion: 1"  # 16, 16, 13 and 10
+
+    assert redact_run({"stderr": "type: my account, type: account, version: 1"}, [secret]) == {
+        "stderr": "[redacted], type: account, version: 1",
+    }

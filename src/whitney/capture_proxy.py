@@ -128,7 +128,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _send_upstream(self, body: _Body) -> None:
         """Send the request to the upstream with `body`, and relay its answer."""
         connection_class = http.client.HTTPSConnection if self.upstream.scheme == "https" else http.client.HTTPConnection
-        connection = connection_class(self.upstream.netloc, timeout=UPSTREAM_TIMEOUT)
+        host = self.upstream.netloc.rpartition("@")[2]  # http.client takes `user:pass@` for a port, and prints it in its error
+        connection = connection_class(host, timeout=UPSTREAM_TIMEOUT)
         try:
             connection.putrequest(self.command, self.upstream.path.rstrip("/") + self.path, skip_accept_encoding=True)
             for name, value in self.headers.items():
@@ -142,7 +143,7 @@ class _Handler(BaseHTTPRequestHandler):
             answer = connection.getresponse()
         except OSError as error:
             connection.close()
-            self.send_error(502, f"Whitney's capture proxy couldn't reach {self.upstream.netloc}: {type(error).__name__}")
+            self.send_error(502, f"Whitney's capture proxy couldn't reach {host}: {type(error).__name__}")
             return
         try:
             self._relay(answer)
@@ -257,10 +258,13 @@ def kilo_upstream(model: str, global_provider: Mapping[str, dict]) -> str:
     upstream, so capture doesn't change where the run's calls go.
 
     Raises:
-        ValueError: neither has one for the provider.
+        ValueError: neither has one for the provider, or the config's has a
+            login in it, which the proxy wouldn't send.
     """
     provider = model.partition("/")[0]
     configured = ((global_provider.get(provider) or {}).get("options") or {}).get("baseURL")
+    if configured and "@" in urllib.parse.urlsplit(configured).netloc:
+        raise ValueError(f"--capture-prompt can't be used with a user or password in the baseURL your global Kilo config sets for {provider}")
     if configured:
         return configured
     if provider not in UPSTREAMS:

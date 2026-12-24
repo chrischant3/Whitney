@@ -58,6 +58,10 @@ MAX_BRACE_ALTERNATIVES = 1024
 EXCLUDED_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache", ".tox"}
 SAFE_ENV_FILES = {".env.example", ".env.sample", ".env.template"}
 CONNECTION_CONFIG_KEYS = {"provider", "enabled_providers", "disabled_providers", "mcp", "plugin"}
+# Kilo runs the `command` of an entry in either of these after an edit, on the machine running the eval, so
+# such an entry is stripped from the staged config, and named in the report. An entry without one is kept.
+COMMAND_CONFIG_KEYS = ("formatter", "lsp")
+COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the machine running the eval"
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
@@ -143,15 +147,19 @@ CLAUDE_CONFIG_FILES = (".mcp.json",)
 CLAUDE_PLUGIN_DIR = ".claude-plugin"
 # Names a file holding a key or login usually has, beyond the .env files _is_safe_file keeps out; one ending
 # in "/" is a folder, anywhere in the path. Real Claude Code would send such an import, but a staged file is
-# copied into the run's log, so it's left out. It is a backstop, not a guarantee: a secret under any other
-# name is still staged, so keep secrets out of the files an instruction file imports.
+# copied into the run's log, so it's left out; so is such a file in a harness folder, or one a Kilo
+# `instructions` pattern matches (see _is_secret_asset). It is a backstop, not a guarantee: a secret under
+# any other name is still staged, so keep secrets out of those files.
 SECRET_NAMES = (
     "*.pem", "*.key", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".envrc",
     "*.env", "credentials*", "*.p12", "*.pfx", "*.keystore", "*.jks", ".htpasswd", ".dockercfg", "kubeconfig",
     "*.kubeconfig", "*.tfvars", "*.tfstate", "*.tfstate.*", "service-account*.json", "secrets.*", "secret.*",
     "*.secret", ".git-credentials", ".pgpass", "*.gpg", "*.asc", "token.txt", "*.token",
+    "token.json", "client_secret*.json", "api_key.txt", "passwords.txt",
     ".ssh/", ".docker/", ".aws/", ".gnupg/", ".kube/",
 )
+# What a skill or agent folder may hold under such a name all the same: its documents, its scripts and examples.
+NOT_SECRET_ASSETS = (".md", ".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".example", ".sample", ".template")
 # Why files_not_staged_reasons says an import, named "<file>: @<path>", was left out.
 OUTSIDE_IMPORT_REASON = (
     "outside the project: Claude Code loads it only once a person approves the project's external imports, "
@@ -227,15 +235,17 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
 
     files_at_root = (*ROOT_INSTRUCTIONS, *config_paths, *KILO_LEGACY_RULE_FILES, KILO_MODES_FILE)
     paths = {relative for relative in files_at_root if _is_kilo_file(root, relative, evals)}
-    skill_files = set()
+    skill_files, left_out = set(), []
     folders = [f"{config_dir}/{directory}" for config_dir in KILO_CONFIG_DIRS for directory in KILO_ASSET_DIRS]
     for folder in (*folders, *KILO_SKILL_DIRS):
         found = {f"{folder}/{relative}" for relative, _ in _walk_files(root / folder, root, evals)}
-        (skill_files if folder in KILO_SKILL_FOLDERS else paths).update(found)
+        secret = {relative for relative in found if _is_secret_asset(relative)}
+        left_out += [(relative, SECRET_IMPORT_REASON) for relative in secret]
+        (skill_files if folder in KILO_SKILL_FOLDERS else paths).update(found - secret)
     for folder in (*KILO_RULE_DIRS, *KILO_WORKFLOW_DIRS):
         paths.update(_direct_md_files(root, folder, evals))
 
-    files, left_out = {}, []
+    files = {}
     for relative in sorted(paths | skill_files):
         if relative in paths:
             files[relative] = _read_text(root / relative)
@@ -262,16 +272,39 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             left_out.append((f"{relative}: {SKILLS_KEY}.{SKILL_PATHS_KEY}", SKILL_PATHS_REASON))
             if not skills:
                 del config[SKILLS_KEY]
+        for key in COMMAND_CONFIG_KEYS:
+            left_out += [(f"{relative}: {key}.{name}", COMMAND_CONFIG_REASON) for name in _strip_commands(config, key)]
         files[relative] = json.dumps(config, indent=2)
 
     for pattern in sorted(instruction_patterns):
         # _instruction_matches never looks in the evals folder or through a symlinked one.
         for match in _instruction_matches(root, pattern, evals):
             relative = match.relative_to(root).as_posix()
-            if _is_project_file(root, relative) and _is_safe_file(match):
+            if not (_is_project_file(root, relative) and _is_safe_file(match)):
+                continue
+            if _is_secret_asset(relative):
+                left_out.append((relative, SECRET_IMPORT_REASON))
+            else:
                 files[relative] = _read_text(match)
 
-    return files, sorted(left_out)
+    return files, sorted(set(left_out))
+
+
+def _strip_commands(config: dict, key: str) -> list[str]:
+    """Remove each entry of `config[key]` that has a `command`, and `key` if that leaves it empty; returns their names.
+
+    One that is turned off keeps only its `disabled`, so that Kilo's own of that name stays off.
+    """
+    entries = config.get(key)
+    names = [name for name, entry in entries.items() if isinstance(entry, dict) and "command" in entry] if isinstance(entries, dict) else []
+    for name in names:
+        if entries[name].get("disabled") is True:
+            entries[name] = {"disabled": True}
+        else:
+            del entries[name]
+    if names and not entries:
+        del config[key]
+    return names
 
 
 def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None = None) -> dict[str, str]:
@@ -286,7 +319,8 @@ def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None
     symlink is never followed. Every file under .claude/skills/ and
     .claude/agents/ (CLAUDE_CODE_ASSET_DIRS) is staged by the same rules,
     with .env files and the excluded folders left out as for Kilo; one that
-    isn't UTF-8 is left out and named. files_not_staged names what was left
+    isn't UTF-8, or whose name looks like a key's or a login's, is left out
+    and named. files_not_staged names what was left
     out, and files_renamed a file whose name differs only in case. No Kilo
     config is needed, and a project with skills or agents needs no
     instruction file.
@@ -563,6 +597,12 @@ def _looks_secret(parts: list[str]) -> bool:
     )
 
 
+def _is_secret_asset(relative: str) -> bool:
+    """True for a file a harness folder or an `instructions` pattern brings whose name _looks_secret, unless it's one of NOT_SECRET_ASSETS."""
+    parts = relative.casefold().split("/")
+    return not parts[-1].endswith(NOT_SECRET_ASSETS) and _looks_secret(parts)
+
+
 def _importable_in_claude_dir(relative: str) -> bool:
     """True for a casefolded path under .claude/ that an import may stage (see IMPORTABLE_IN_CLAUDE_DIR)."""
     if relative.startswith(IMPORTABLE_IN_CLAUDE_DIR):
@@ -625,7 +665,7 @@ def _claude_code_assets(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[
 
     A folder that is a symlink, or under one, holds nothing to stage, and
     files_not_staged names it. One that can't be read is left out whole and
-    named, as is a file that isn't UTF-8.
+    named, as is a file that isn't UTF-8 or is named like a key or a login.
     """
     files, left_out = {}, []
     for folder in CLAUDE_CODE_ASSET_DIRS:
@@ -635,6 +675,9 @@ def _claude_code_assets(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[
             left_out.append((f"{folder}/", WHOLE_REASON))
             continue
         for relative, path in found:
+            if _is_secret_asset(relative):
+                left_out.append((f"{folder}/{relative}", SECRET_IMPORT_REASON))
+                continue
             try:
                 files[f"{folder}/{relative}"] = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
@@ -734,8 +777,10 @@ def files_renamed(target: str, project_dir: Path, staged: dict[str, str]) -> dic
 def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None = None) -> list[str]:
     """Name what the project holds for `target`'s harness that its loader leaves out, for the report.
 
-    For kilo: each file in a skill folder that isn't UTF-8 text, and each
-    config's skills.paths, named "<config>: skills.paths". For claude-code: each of
+    For kilo: each file in a skill folder that isn't UTF-8 text, each file in
+    one of its folders that is named like a key or a login, and each config's
+    skills.paths and entries that run a command, named "<config>: skills.paths"
+    and "<config>: formatter.<name>". For claude-code: each of
     CLAUDE_CODE_ROOT_FILES, .claude/CLAUDE.md and .claude/AGENTS.md that
     exists but wasn't staged (see load_claude_code_project_files), each
     `@path` import left out, named "<importing file>: @<path>" as written,
@@ -745,7 +790,8 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
     that is a symlink, or that can't be read, is named as a whole, so
     nothing it points to is listed. .claude/skills/ and .claude/agents/ are
     staged, so they're named only for what was left out: a file that isn't
-    UTF-8 text by its path, and a folder that is a symlink or can't be read.
+    UTF-8 text, or is named like a key or a login, by its path, and a folder
+    that is a symlink or can't be read.
     Outside those two folders only names are read, never contents.
 
     Args:
@@ -779,8 +825,8 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
 
     Returns:
         {name: short reason} for every name files_not_staged lists except a
-        last "and N more". The reasons are NOT_UTF8_REASON and
-        SKILL_PATHS_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
+        last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON,
+        SECRET_IMPORT_REASON and COMMAND_CONFIG_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
         UNSAFE_REASON, REST_REASON, WHOLE_REASON, NOT_UTF8_REASON, OUTSIDE_IMPORT_REASON,
         ABSOLUTE_IMPORT_REASON, ENV_IMPORT_REASON, CONFIG_IMPORT_REASON, GIT_IMPORT_REASON, SECRET_IMPORT_REASON and
         LARGE_IMPORT_REASON for claude-code.
@@ -846,7 +892,7 @@ def not_staged_reason(
         )
     left_out = dict(_load_kilo(root, evals_path)[1])
     if relative in left_out:
-        return f"it is {left_out[relative]}"
+        return f"it is {'' if left_out[relative] == NOT_UTF8_REASON else 'left out: '}{left_out[relative]}"
     if any(path.is_relative_to(folder) for folder in (*KILO_RULE_DIRS, *KILO_WORKFLOW_DIRS)):
         return "Kilo reads only the .md files directly in the rules and workflows folders"
     return (
