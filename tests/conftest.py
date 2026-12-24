@@ -7,10 +7,18 @@ from pathlib import Path
 
 import pytest
 
-from deletes import pytest_configure, pytest_runtest_protocol, remove_tree  # the two hooks turn the delete guard on
+import deletes
+import mutmut_runs
+from deletes import pytest_runtest_protocol, remove_tree  # the hook turns the delete guard on around each test
 from whitney import claude_code
 
 BLOCKING_HOOK = "#!/bin/sh\necho \"blocked by the user's own hook\" >&2\nexit 1\n"
+
+
+def pytest_configure(config) -> None:
+    """Set up the delete guard, and what mutmut's runs need: the order a mutant's tests run in, and truer stats."""
+    deletes.pytest_configure(config)
+    config.pluginmanager.register(mutmut_runs, "mutmut_runs")
 
 
 def remove_reported_home(reported: str, prefix: str) -> None:
