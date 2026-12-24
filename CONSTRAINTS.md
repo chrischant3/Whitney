@@ -235,7 +235,7 @@ What a run costs (issue #95, 2026-12-23) adds 10. `header_only=True` as `None`,
 `False` or left out in `cli._earlier_logs` and `cli._saved_logs` (six): the whole
 log holds the same metadata and tags as its header, and takes longer to read.
 `getattr(args, "estimate", None)` for `False` in `_check_args`, read only as a truth
-value. In `costs`: `value >= 0` for `> 0` in `_dollars`, since a cost of 0 and an
+value. In `costs`: `value >= 0` for `> 0` in `_amount` (`_dollars` until #219), since a cost of 0 and an
 unusable one both count as 0.0; a missing event stream read as `"XXXX"` in `_runs`, as
 with the other missing streams above; and `getattr(log.eval, "metadata")` without its
 default in `_on_subscription`, since every log Inspect reads has the field.

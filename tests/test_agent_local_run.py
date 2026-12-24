@@ -79,7 +79,7 @@ class FakeSandbox:
 
 
 @pytest.fixture
-def fake_kilo(tmp_path, monkeypatch):
+def fake_kilo(tmp_path, monkeypatch, private_temp):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "kilo").write_text(FAKE_KILO)
@@ -390,6 +390,18 @@ def test_kilo_runs_in_a_temporary_home_holding_only_a_copy_of_the_login(fake_kil
     assert (env["XDG_CONFIG_HOME"], env["XDG_DATA_HOME"]) == (str(home / ".config"), str(home / ".local" / "share"))
     assert (project / "home.txt").read_text().splitlines() == ["./.local/share/kilo/auth.json"]
     assert (project / "auth_mode.txt").read_text().strip() == "-rw-------"
+
+
+def test_every_run_gives_kilo_the_same_home_and_project_paths(fake_kilo, user_home):
+    # Kilo puts both in its system prompt, and a provider reuses a cached prompt only up to the first difference.
+    seen = []
+    for _ in range(2):
+        _run(kilo(model="anthropic/claude-haiku-4-5", local_project_files={"AGENTS.md": "rules"},
+                  local_output_targets={"env.txt": "/workspace/env.txt"}, timeout=30))
+        reported = dict(line.split("=", 1) for line in fake_kilo.sandbox.writes[-1][1].splitlines() if "=" in line)
+        seen.append((reported["HOME"], reported["XDG_CONFIG_HOME"], reported["PWD"]))
+
+    assert seen[0] == seen[1]
 
 
 def test_a_process_left_writing_into_kilos_home_doesnt_error_the_sample_or_leave_the_login(fake_kilo, user_home):
@@ -710,7 +722,7 @@ def test_kilos_environment_holds_nothing_but_what_the_runner_gives_it(fake_kilo,
 
     expected = {name for name in LOCAL_ENV_PASSTHROUGH if name in os.environ} | set(ISOLATED_GIT_ENV) | {
         "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
-        "GIT_CEILING_DIRECTORIES", "KILO_CONFIG", "ANTHROPIC_API_KEY", "PWD",
+        "GIT_CEILING_DIRECTORIES", "KILO_CONFIG", "ANTHROPIC_API_KEY", "PWD", "TMPDIR",
     }  # fmt: skip
     assert set(_env(fake_kilo.sandbox.project)) - {"SHLVL", "_"} == expected
 
