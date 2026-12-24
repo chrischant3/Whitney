@@ -28,6 +28,8 @@ TIME_LIMIT = 45  # seconds; long enough for a harness to start and run the comma
 # A command that adds a line to a file in the project ten times a second, until something stops it.
 BEATS = f"{PROJECT_DIR}/beats"
 BEAT = "while true; do echo beat >> beats; sleep 0.1; done"
+# What the agent runs, and the exit code its run ends with: one still at its command, and one that left it running and finished.
+ENDINGS = {"time limit": (BEAT, 124), "finished": (f"({BEAT}) > /dev/null 2>&1 & sleep 1", 0)}
 
 
 @solver
@@ -46,14 +48,16 @@ def count_beats():
     return solve
 
 
+@pytest.mark.parametrize("ending", ENDINGS)
 @pytest.mark.parametrize("target", COMPOSE_FILES)
-def test_a_command_the_agent_was_running_at_its_time_limit_has_stopped_before_the_project_is_read(target, tmp_path):
+def test_a_command_the_agent_started_has_stopped_before_the_project_is_read(target, ending, tmp_path):
     shell = {"kilo": "bash", "claude-code": "Bash"}[target]
-    with ScriptedModel([(shell, {"command": BEAT, "description": "beat"})]) as model:
+    command, exit_code = ENDINGS[ending]
+    with ScriptedModel([(shell, {"command": command, "description": "beat"})]) as model:
         agent = targets.build_agent(target, MODEL, {target: PERMISSIONS[target]}, execution="docker", timeout=TIME_LIMIT)
         stored = _run_in_container(target, [agent, count_beats()], tmp_path, model=MODEL, model_base_url=model.url, model_args={"api_key": "sk-none"})
 
-    assert stored[RUN_STORE_KEY]["exit_code"] == 124
+    assert stored[RUN_STORE_KEY]["exit_code"] == exit_code
     first, a_second_later = stored["beats"]
     assert first > 0, "the agent never ran the command"
     assert first == a_second_later
