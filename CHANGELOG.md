@@ -12,6 +12,7 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 ### Fixed
 
 - **A script that's executable in your project or fixture is executable in the run.** Whitney dropped the bit, so an agent that ran a skill's script by its path got `Permission denied`, on both targets. A skill that runs its own scripts can score higher now, so don't compare its results with older ones.
+- **`jq` is in the Claude Code image,** for the scripts that read JSON with it. The image has a new name, so the next Docker run builds it.
 
 ## 0.3.0
 

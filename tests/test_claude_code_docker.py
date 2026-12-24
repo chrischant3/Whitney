@@ -261,6 +261,14 @@ def test_the_claude_code_image_pins_claude_code_and_has_no_network():
     assert "ANTHROPIC" not in dockerfile and "ANTHROPIC" not in compose  # no key is built into the image
 
 
+def test_the_claude_code_image_has_the_tools_a_projects_scripts_call():
+    folder = claude_module.COMPOSE_FILE.parent
+    [install] = [line for line in (folder / "Dockerfile").read_text().splitlines() if "apt-get install" in line]
+
+    assert {"git", "python3", "curl", "jq"} <= set(install.split())
+    assert "image: claude-code-evals-sandbox:2.1.322-node.3" in claude_module.COMPOSE_FILE.read_text()  # an older image has no jq
+
+
 def test_a_claude_code_docker_task_records_no_kilo_model_name():
     task = tasks.scenario_eval("agents-md.json", target="claude-code", model=MODEL, evals_path=str(EVALS), execution="docker")
 
