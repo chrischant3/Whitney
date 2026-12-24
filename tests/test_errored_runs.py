@@ -6,6 +6,7 @@ that ended `success`. These tests run real Inspect tasks with a fake Kilo,
 and a check that raises in one scenario, and read the report a user gets.
 """
 
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -13,6 +14,7 @@ from types import SimpleNamespace as NS
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from conftest import blocking_git_hooks_home
 from whitney import cli
 from whitney import tasks as tasks_module
 from whitney.checks import Registry, Verdict, check, registry
@@ -38,19 +40,32 @@ def _breaks_on_boom(evidence, params) -> Verdict:
     return Verdict("pass", "fine")
 
 
-@pytest.fixture
-def errored_run(tmp_path, monkeypatch, home_with_blocking_git_hooks):
-    """Run one eval file's template with three scenarios, the first of which errors, one sample at a time."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "kilo").write_text(FAKE_KILO)
-    (bin_dir / "kilo").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+def _on_the_runs_machine(patch: pytest.MonkeyPatch, env: dict[str, str | None]) -> None:
+    """Set the environment the run had, and register the check that raises."""
+    for name, value in env.items():
+        if value is None:
+            patch.delenv(name, raising=False)
+        else:
+            patch.setenv(name, value)
     reg = Registry()
     check("breaks_on_boom", params=NoParams, judges="agent", labels=("pass", "fail", "inconclusive"), targets=("kilo",),
           needs=("snapshots",), into=reg)(_breaks_on_boom)
-    monkeypatch.setattr(tasks_module, "registry", lambda: {**registry(), **reg.checks()})
-    evals = tmp_path / "evals"
+    patch.setattr(tasks_module, "registry", lambda: {**registry(), **reg.checks()})
+
+
+@pytest.fixture(scope="session")  # not "module": mutmut mixes files' tests, and each return to this one would run it again
+def finished_run(tmp_path_factory):
+    """One eval file's template run with three scenarios, the first of which errors, one sample at a time.
+
+    Every test here shares the run. One each took much of the time mutation testing spent on the
+    functions a run reaches, since mutmut runs all of these tests for each of their mutants (#161).
+    """
+    folder = tmp_path_factory.mktemp("errored-run")
+    bin_dir = folder / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "kilo").write_text(FAKE_KILO)
+    (bin_dir / "kilo").chmod(0o755)
+    evals = folder / "evals"
     (evals / "fixtures" / "repo" / "project").mkdir(parents=True)
     (evals / "fixtures" / "repo" / "project" / "README.md").write_text("# demo\n")
     (evals / "rules.json").write_text(json.dumps({
@@ -59,12 +74,23 @@ def errored_run(tmp_path, monkeypatch, home_with_blocking_git_hooks):
         "scenarios": [{"id": "boom", "prompt": "Do the boom thing."}, {"id": "one", "prompt": "Do one thing."},
                       {"id": "two", "prompt": "Do two things."}],
     }))
-    task = tasks_module.scenario_eval("rules.json", target="kilo", model=MODEL, evals_path=str(evals))
+    # no_proxy because conftest's no_system_proxy_lookup only covers what runs inside one test.
+    env = {**blocking_git_hooks_home(folder / "user-home"), "PATH": f"{bin_dir}:/usr/bin:/bin", "no_proxy": "*"}
 
     from inspect_ai import eval as inspect_eval
 
-    logs = inspect_eval(task, model="mockllm/model", display="none", log_dir=str(tmp_path / "logs"), max_samples=1)
-    return NS(logs=logs, evals=evals)
+    with pytest.MonkeyPatch.context() as patch:
+        _on_the_runs_machine(patch, env)
+        task = tasks_module.scenario_eval("rules.json", target="kilo", model=MODEL, evals_path=str(evals))
+        logs = inspect_eval(task, model="mockllm/model", display="none", log_dir=str(folder / "logs"), max_samples=1)
+    return NS(logs=logs, evals=evals, env=env)
+
+
+@pytest.fixture
+def errored_run(finished_run, monkeypatch):
+    """The finished run, on the machine it ran on, with a copy of its logs for the test to change."""
+    _on_the_runs_machine(monkeypatch, finished_run.env)
+    return NS(logs=copy.deepcopy(finished_run.logs), evals=finished_run.evals)
 
 
 def _report(logs, evals) -> tuple[str, list[str]]:
