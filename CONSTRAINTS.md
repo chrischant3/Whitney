@@ -247,6 +247,11 @@ The 0.3.0 release (issue #91, 2026-12-24) adds two. `ensure_ascii=None` for `Fal
 `false`, and a project's own monitor stayed off under either spelling (git 2.55.0 and
 2.56.1). One moved: `_check_target(args.target, None)`, above in `cli._run_steps`, is now
 in `cli._validated`.
+The shared prompt cache (issue #219, 2026-12-24) adds four in `steady_folders`. `dir=None`, and
+`dir` left out, in `SteadyFolder.__init__` (two): the folder made there is renamed to its numbered
+name straight away, and either place is in the temporary directory. `exist_ok=None` for `False` in
+`_claim`, read only as a truth value. And `"T"` for `"t"` in `own_temp`, the case of a folder's name
+that nothing else spells out.
 
 ## Not covered, on purpose
 

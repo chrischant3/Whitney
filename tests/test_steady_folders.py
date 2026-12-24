@@ -1,5 +1,6 @@
 """Folder names that repeat from run to run, so runs share the model's prompt cache."""
 
+import errno
 import gc
 import os
 import subprocess
@@ -8,9 +9,11 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 from inspect_ai import Task
 from inspect_ai import eval as inspect_eval
+from inspect_ai.agent import as_solver
 from inspect_ai.dataset import Sample
 from inspect_ai.util._sandbox.local import LocalSandboxEnvironment
 
@@ -33,8 +36,8 @@ def test_one_run_after_another_gets_the_same_path():
 
 
 def test_runs_at_the_same_time_get_folders_of_their_own():
-    with SteadyFolder("home-") as first, SteadyFolder("home-") as second:
-        assert first != second
+    with SteadyFolder("home-") as first, SteadyFolder("home-") as second, SteadyFolder("home-") as third:
+        assert [Path(path).name for path in (first, second, third)] == ["home-1", "home-2", "home-3"]
     with SteadyFolder("home-") as again:
         assert again == first
 
@@ -87,6 +90,40 @@ def test_a_folder_nobody_cleaned_up_goes_with_its_object():
         gc.collect()
 
     assert not Path(folder_path).exists()
+
+
+@pytest.fixture
+def cant_be_removed(monkeypatch):
+    """No folder a run had can be removed, as when a command the agent left keeps writing into it."""
+    remove = os.rmdir
+
+    def refuse(path, **where):
+        if "home-" in str(path):
+            raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+        remove(path, **where)
+
+    monkeypatch.setattr("os.rmdir", refuse)
+
+
+@pytest.mark.usefixtures("cant_be_removed")
+def test_a_folder_that_cant_be_removed_stops_no_eval_and_is_not_given_to_a_later_run():
+    with SteadyFolder("home-") as path:
+        pass
+
+    with SteadyFolder("home-") as later:
+        assert later != path
+
+
+@pytest.mark.usefixtures("cant_be_removed")
+def test_a_folder_nobody_cleaned_up_prints_no_traceback_when_it_cant_be_removed(monkeypatch):
+    printed = []
+    monkeypatch.setattr("sys.unraisablehook", lambda failure: printed.append(str(failure.exc_value)))
+    folder = SteadyFolder("home-")
+    with pytest.warns(ResourceWarning):
+        del folder
+        gc.collect()
+
+    assert not [text for text in printed if "home-" in text]
 
 
 def test_a_folder_is_removed_when_ctrl_c_is_pressed_again_while_it_is_cleaned_up(monkeypatch):
@@ -237,9 +274,10 @@ def test_a_process_that_cant_be_looked_at_properly_hides_nothing_and_costs_no_na
         assert later != path
 
 
-def test_a_name_is_not_reused_when_nobody_can_say_what_is_running(monkeypatch):
+@pytest.mark.parametrize("refusal", [PermissionError("no process list here"), psutil.AccessDenied()], ids=repr)
+def test_a_name_is_not_reused_when_nobody_can_say_what_is_running(refusal, monkeypatch):
     def refuse(*_):
-        raise PermissionError("no process list here")
+        raise refusal
 
     monkeypatch.setattr("psutil.process_iter", refuse)
     with SteadyFolder("home-") as path:
@@ -280,7 +318,7 @@ else:
 def run_samples(tmp_path, monkeypatch):
     """Run an eval of a few samples, one at a time, on a stand-in for the harness, and return the lines it wrote."""
 
-    def run(target: str, script: str, samples: int) -> list[str]:
+    def run(target: str, script: str, samples: int, runs_each: int = 1) -> list[str]:
         seen = tmp_path / "seen.txt"
         harness = tmp_path / "bin" / {"kilo": "kilo", "claude-code": "claude"}[target]
         harness.parent.mkdir()
@@ -290,7 +328,8 @@ def run_samples(tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
         dataset = [Sample(input=f"task {n}", files={"project/AGENTS.md": f"rules {n}"}, setup="cd project && git init -q") for n in range(samples)]
-        task = Task(dataset=dataset, solver=build_agent(target, "anthropic/claude-haiku-4-5", {target: {}}), sandbox="local")
+        agent = as_solver(build_agent(target, "anthropic/claude-haiku-4-5", {target: {}}))
+        task = Task(dataset=dataset, solver=[agent] * runs_each, sandbox="local")
         [log] = inspect_eval(task, model="mockllm/model", max_samples=1, log_dir=str(tmp_path / "logs"), display="none")
         assert log.status == "success", log.error
         return seen.read_text().splitlines()
@@ -308,6 +347,13 @@ def test_every_sample_of_an_eval_runs_at_the_same_paths(target, run_samples, pri
     assert Path(homes[0]).parent == Path(projects[0]).parent  # one number for both, or runs at the same time mix them
     assert sorted(rules) == ["rules 0", "rules 1", "rules 2"]
     assert not [name for name in os.listdir(private_temp) if name.startswith(("work-", "kilo-eval-", "claude-eval-"))]
+
+
+@pytest.mark.parametrize("target", ["kilo", "claude-code"])
+def test_an_agent_run_twice_in_one_sample_has_the_same_paths_both_times(target, run_samples):
+    first, second = run_samples(target, '#!/bin/sh\necho "$PWD $HOME $TMPDIR" >> "{seen}"\n', samples=1, runs_each=2)
+
+    assert first == second
 
 
 @pytest.mark.parametrize("target", ["kilo", "claude-code"])
@@ -361,6 +407,7 @@ def test_a_sandbox_is_moved_only_once():
     sandbox = LocalSandboxEnvironment()
     settle(sandbox)
     first = sandbox.directory.name
+    assert Path(first).name == "work-1"
     settle(sandbox)
 
     assert sandbox.directory.name == first

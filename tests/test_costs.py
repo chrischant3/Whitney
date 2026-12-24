@@ -271,7 +271,7 @@ def test_the_report_says_when_the_route_doesnt_cache_prompts():
 
     assert WARNING in text
     assert "0% of what these runs sent again came from the provider's prompt cache" in text
-    assert "reuses the reading of a prompt, not an answer" in text  # auditors read this as evidence
+    assert "prompt cache. That cache reuses the reading of a prompt, not an answer" in text  # auditors read this as evidence
 
 
 def test_the_estimate_says_the_earlier_runs_werent_cached():
@@ -306,7 +306,16 @@ def test_a_route_that_caches_gets_its_share_and_no_warning():
 
 def test_a_runs_first_request_isnt_held_against_the_route():
     # Nothing has been sent before it, so a cache has nothing to give.
-    assert "sent again" not in render_cost_markdown([log(stream(cached_step(22_000, 0)), stream(cached_step(22_000, 0)))])
+    text = render_cost_markdown([log(stream(cached_step(22_000, 0)), stream(cached_step(22_000, 0)))])
+
+    assert text == "## Cost\n\nThese 2 agent runs cost $0.10, about $0.050 each, by the harness's own figures.\n"
+
+
+def test_a_route_that_writes_the_prompt_to_its_cache_but_seldom_reads_it_back_is_warned_about():
+    # As one does that sends each request to another server: what a request writes to the cache was sent too.
+    text = render_cost_markdown([log(stream(cached_step(200, 0, 19_800), cached_step(0, 5_000, 16_000)))])
+
+    assert "25% of what these runs sent again" in text and WARNING in text
 
 
 def test_a_first_request_the_cache_answered_isnt_counted_for_the_route():
