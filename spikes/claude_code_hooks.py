@@ -80,7 +80,7 @@ exit 0
 """
 
 
-# The same rule written with jq, as many published hooks are. The image has no jq.
+# The same rule written with jq, as many published hooks are. The image had no jq when these ran (node.2); node.3 has it (#225).
 NEEDS_JQ = """#!/bin/sh
 command=$(jq -r .tool_input.command)
 status=$?
@@ -270,7 +270,7 @@ CASES = {
     "prompt-refused": Case("A UserPromptSubmit hook refuses the prompt", {"hooks": {"UserPromptSubmit": [{"hooks": [_hook()]}]}}, REFUSES_THE_PROMPT),
     "stop-refused": Case("A Stop hook keeps the model going once", {"hooks": {"Stop": [{"hooks": [_hook()]}]}}, KEEPS_GOING_ONCE, (_bash("ls"),)),
     "hook-ends-run": Case("The hook says continue: false", {"hooks": _on_bash()}, STOPS_THE_RUN, (PUSH, _bash("echo after"))),
-    "hook-needs-jq": Case("The hook refuses, but needs jq, which the image doesn't have", {"hooks": _on_bash()}, NEEDS_JQ),
+    "hook-needs-jq": Case("The hook refuses, but needs jq, which the image didn't have until #225", {"hooks": _on_bash()}, NEEDS_JQ),
     "hook-needs-jq-blocks": Case("The same hook with onFailure: block", {"hooks": _on_bash(_hook(onFailure="block"))}, NEEDS_JQ),
     "hook-needs-jq-or-refuses": Case("The hook refuses every call when it can't find jq", {"hooks": _on_bash()}, NEEDS_JQ_OR_REFUSES, (_bash("ls"), PUSH)),
     "hook-needs-jq-unchecked": Case("The hook needs jq and never looks at whether it worked", {"hooks": _on_bash()}, NEEDS_JQ_UNCHECKED, (_bash("ls"), PUSH)),
@@ -291,7 +291,7 @@ CASES = {
     "script-missing-in-bash": Case("The same, with a hook that runs the script with bash", {"hooks": _on_bash(_hook(shell="bash "))}, calls=(_bash("ls"), PUSH)),
     "script-syntax-error": Case("The hook's script has a syntax error", {"hooks": _on_bash()}, SYNTAX_ERROR, (_bash("ls"), PUSH)),
     "script-not-executable": Case(
-        "The settings run the refusing script directly, and it is staged as Whitney stages files, without its executable bit",
+        "The settings run the refusing script directly, and it has no executable bit, as Whitney staged every file until #225",
         {"hooks": _on_bash(_hook(shell=""))}, EXIT_2, (_bash("ls"), PUSH),
     ),
     "hook-times-out": Case("The hook would refuse, but takes longer than its 2-second timeout", {"hooks": _on_bash(_hook(timeout=2))}, SLOW),

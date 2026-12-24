@@ -585,6 +585,31 @@ def test_full_rebuilds_mutmuts_map_of_which_tests_reach_which_function():
     assert seen == [False]
 
 
+@pytest.mark.parametrize("stage", ["task", "full", "shard"])
+def test_mutmut_copies_the_sources_that_are_not_python_in_again(stage):
+    # mutmut copies a file into mutants/ only when it isn't there yet, and remakes only the Python
+    # ones. A changed Dockerfile was tested as the last full run had left it (#225).
+    mutants = _mutants_dir()
+    package = mutants / "src" / "whitney"
+    (package / "sandbox").mkdir()
+    for name in ("mod.py", "sandbox/Dockerfile", "sandbox/compose.yaml"):
+        (package / name).write_text("from the last full run")
+    seen = []
+
+    def run(cmd, **kw):
+        if cmd[3] == "run":
+            seen.append(sorted(p.name for p in package.rglob("*") if p.is_file()))
+        return _fake_mutmut({"whitney.mod.x_touched__mutmut_1": "killed"})[0](cmd, **kw)
+
+    checks = _checks(run, mutants=mutants)
+    if stage == "shard":
+        checks.mutation_shard(TOUCHED, 1, 1)
+    else:
+        checks.mutation(RATCHETS, TOUCHED, stage=stage)
+
+    assert seen == [["mod.py", "mod.py.meta"]]
+
+
 def test_task_keeps_mutmuts_map_of_which_tests_reach_which_function():
     mutants = _mutants_dir()
     (mutants / "mutmut-stats.json").write_text("{}")
