@@ -40,6 +40,7 @@ def container(monkeypatch):
     reply = {"stdout": recorded(), "stderr": "", "returncode": 0}
     version = {"stdout": "2.1.322 (Claude Code)\n", "returncode": 0, "raises": None}
     raises: list[BaseException] = []  # what the `claude -p` call raises, if anything
+    answers: list = []  # what the bridge asks which model answers a name Claude Code asks for
     bridge_state = AgentState(messages=[ChatMessageUser(content="from the bridge")])
 
     class Sandbox:
@@ -56,8 +57,9 @@ def container(monkeypatch):
             return SimpleNamespace(stdout="", stderr="", returncode=0, success=True)
 
     class Bridge:
-        def __init__(self, state, model):
+        def __init__(self, state, model, model_resolver):
             ran.append({"bridge_model": model})
+            answers.append(model_resolver)
 
         async def __aenter__(self):
             return SimpleNamespace(port=13131, state=bridge_state)
@@ -69,7 +71,7 @@ def container(monkeypatch):
     monkeypatch.setattr(claude_module, "sandbox", lambda: Sandbox())
     monkeypatch.setattr(claude_module, "store", lambda: SimpleNamespace(set=stored.__setitem__))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    return SimpleNamespace(ran=ran, stored=stored, reply=reply, bridge_state=bridge_state, version=version, raises=raises)
+    return SimpleNamespace(ran=ran, stored=stored, reply=reply, bridge_state=bridge_state, version=version, raises=raises, answers=answers)
 
 
 def run(agent, prompt="count the lines"):
@@ -109,7 +111,22 @@ def test_the_container_is_pointed_at_the_bridge_and_given_no_real_key(container,
         "AGENT_SESSION": "1",  # finds what the agent leaves running
     }
     assert "sk-real-key-on-the-host" not in json.dumps(container.ran, default=str)
-    assert {"bridge_model": "inspect"} in container.ran  # every request is answered with the eval's --model
+    assert {"bridge_model": "inspect"} in container.ran  # a request for --model, or for no model of Anthropic's, is answered with it
+
+
+@pytest.mark.parametrize("asked_for, answered_by", [
+    ("anthropic/claude-haiku-4-5", None),  # --model: the bridge's own answer, with the eval's settings
+    ("anthropic/claude-opus-5-6", "anthropic/claude-opus-5-6"),  # an agent file with `model: opus`
+    ("anthropic/bedrock/claude-opus-5-6", None),  # it would be called with other credentials of the host's
+    ("anthropic/claude-/../other", None),
+    ("openai/gpt-5.1", None),
+    ("inspect", None),
+])  # fmt: skip
+def test_a_subagents_own_claude_model_answers_it_and_no_other_name_reaches_a_provider(container, asked_for, answered_by):
+    run(claude_code(model=MODEL, execution="docker", api_key_env=None))
+
+    [answers] = container.answers
+    assert answers(asked_for) == answered_by
 
 
 def test_the_container_gets_an_empty_home_before_claude_runs(container):

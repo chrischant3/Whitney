@@ -31,12 +31,13 @@ from inspect_ai.log import transcript
 from inspect_ai.model import ChatMessageAssistant, ChatMessageUser
 from inspect_ai.util import sandbox, store
 
-from whitney import capture, capture_proxy
+from whitney import capture, capture_proxy, kilo_models
 from whitney.checks.reply import NO_REPLY
 from whitney.checks.stream import final_reply
 from whitney.container import STARTED, harness_version, run_harness
 from whitney.credentials import kilo_auth_path
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
+from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
 from whitney.steady_folders import SteadyFolder, own_temp, settle
@@ -118,16 +119,6 @@ URL_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?([^/?#]*)")
 URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 # The variables in LOCAL_ENV_PASSTHROUGH that can hold a proxy's user and password.
 PROXY_VARIABLES = tuple(name for name in LOCAL_ENV_PASSTHROUGH if name.lower() in ("http_proxy", "https_proxy", "all_proxy"))
-
-# Kilo providers whose request format Inspect's bridge serves, each with how a
-# model id becomes the id in that provider's Kilo catalog: the Kilo Gateway
-# writes Anthropic versions with dots (claude-haiku-4.5), Kilo's Anthropic
-# catalog with dashes (claude-haiku-4-5). Kilo's own `kilo` provider can't be
-# used: it appends a Gateway path the bridge doesn't serve (tasks/plan.md T16).
-BRIDGE_PROVIDERS = {
-    "anthropic": lambda model_id: model_id.replace(".", "-"),
-    "openai": lambda model_id: model_id,
-}
 
 
 @agent
@@ -220,20 +211,27 @@ def kilo(
 
     async def execute(state: AgentState) -> AgentState:
         if execution == "docker":
-            async with sandbox_agent_bridge(state, model="inspect") as bridge:
+            answers: dict[str, str] = {}  # what answers each name Kilo asks for, when it isn't --model
+            async with sandbox_agent_bridge(state, model="inspect", model_resolver=answers.get) as bridge:
                 sbox = sandbox()
-                bridge_url = f"http://localhost:{bridge.port}/v1"
-                provider = kilo_cli_model.split("/", 1)[0]
-                global_config: dict = {
-                    "provider": {provider: {"options": {"baseURL": bridge_url, "apiKey": "sk-none"}}}
-                }
+                served = {"options": {"baseURL": f"http://localhost:{bridge.port}/v1", "apiKey": "sk-none"}}
+                global_config: dict = {"provider": {kilo_cli_model.split("/", 1)[0]: served}}
                 if harness_permissions:
                     global_config["permission"] = harness_permissions
                 await sbox.exec(["mkdir", "-p", f"{DOCKER_HOME}/.config/kilo"])
                 await sbox.write_file(f"{DOCKER_HOME}/.config/kilo/kilo.json", json.dumps(global_config))
                 version = await harness_version(sbox, "kilo")
+                env = {"HOME": DOCKER_HOME}
+                own = kilo_models.own_models(await sbox.exec(["kilo", "debug", "config"], cwd=PROJECT_DIR, env=env, timeout=timeout))
+                answers |= {told: named for told, named in own.names.items() if told != kilo_cli_model}
+                if own.names:
+                    providers = {told.split("/", 1)[0]: served for told in own.names}
+                    env["KILO_CONFIG_CONTENT"] = json.dumps({"provider": providers} | own.config)
+                if models := kilo_models.public_list():
+                    listed = kilo_models.container_list(models, [model, *own.names.values()])
+                    await sbox.write_file(f"{DOCKER_HOME}/{kilo_models.CONTAINERS_COPY}", json.dumps(listed))
                 start = len(transcript().events) if watch else 0
-                run = await _run_kilo(sbox, state, kilo_cli_model, auto, {"HOME": DOCKER_HOME}, timeout, **named)
+                run = await _run_kilo(sbox, state, kilo_cli_model, auto, env, timeout, **named)
                 run |= {"harness_version": version} if version else {}
                 if watch:  # the run is given no secret, but the record goes into the eval log, so it is redacted as Claude Code's is
                     secrets = docker_secrets()
@@ -290,29 +288,6 @@ async def _run_with_overlay(
         config.write_text(json.dumps(overlay), encoding="utf-8")
         env = {"KILO_CONFIG": str(config), **referenced_env(overlay)}
         return await _run_local(sbox, state, model, auto, env, timeout, local_project_files, local_output_targets, **passed)
-
-
-def bridge_kilo_model(model: str) -> str:
-    """The provider/model Kilo is told to use in Docker mode, where the bridge answers with `model`.
-
-    kilo/anthropic/claude-haiku-4.5 -> anthropic/claude-haiku-4-5, and
-    kilo/openai/gpt-5.1 -> openai/gpt-5.1; Inspect's own anthropic/... and
-    openai/... models map to themselves. Kilo picks its system prompt from
-    this name, so it matches the answering model's family.
-
-    Raises:
-        ValueError: the model isn't Anthropic or OpenAI, whose formats are the ones the bridge serves.
-    """
-    parts = model.split("/")
-    if parts[0] == "kilo":  # a Kilo Gateway model: kilo/<vendor>/<id>
-        parts = parts[1:]
-    if len(parts) != 2 or parts[0] not in BRIDGE_PROVIDERS or not parts[1]:
-        raise ValueError(
-            "Docker mode needs an Anthropic or OpenAI model, e.g. kilo/anthropic/claude-haiku-4.5 or "
-            f"anthropic/claude-haiku-4-5; got {model!r}. Run other models locally."
-        )
-    vendor, model_id = parts
-    return f"{vendor}/{BRIDGE_PROVIDERS[vendor](model_id)}"
 
 
 def local_config_overlay(

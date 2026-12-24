@@ -57,7 +57,7 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 # what the run will see. Inspect has no public name for this.
 from inspect_ai._util.dotenv import init_dotenv
 
-from whitney import claude_code, targets, watch
+from whitney import claude_code, kilo_models, targets, watch
 from whitney.agent import redact, may_hold_login
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
@@ -716,6 +716,8 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     secrets = run_secrets(args.target, args.execution, args.api_key_env, base_url=args.base_url)
     version = harness_version(args.target, secrets=secrets) if args.execution == "local" else None
     tasks = _tasks(selected, args, version)
+    if args.target == "kilo" and args.execution == "docker":
+        found(warnings=_model_list_warnings(args.model))
     cap = CostCap(args.max_cost_usd) if args.max_cost_usd else None
     logs, stopped, cannot_run = [], None, False
     for done, task in enumerate(tasks):
@@ -796,6 +798,22 @@ def _tasks(selected: list[EvalFile], args: argparse.Namespace, version: str | No
         for eval_file in selected
         for variant in variant_order(eval_file)
     ]
+
+
+def _model_list_warnings(model: str) -> list[str]:
+    """A warning when a container's Kilo will have only the model list it was built with: [] when it will have today's.
+
+    Raises:
+        CannotRun: today's list doesn't have `model`, so every run would end before its first model call.
+    """
+    models = kilo_models.public_list()
+    if models is None:
+        return ["couldn't get the current model list from models.dev, so Kilo won't find a model newer than its own release"]
+    try:
+        kilo_models.container_list(models, [model])
+    except ValueError as e:
+        raise CannotRun(str(e)) from e
+    return []
 
 
 def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> list[Problem | str]:

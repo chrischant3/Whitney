@@ -371,7 +371,7 @@ def container(monkeypatch):
             pass
 
     @asynccontextmanager
-    async def bridge(state, model):
+    async def bridge(state, model, **options):
         yield SimpleNamespace(port=13131, state=state)
 
     for module in (agent_module, claude_module):

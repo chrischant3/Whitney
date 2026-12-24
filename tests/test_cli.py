@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import blocking_git_hooks_home
-from whitney import claude_code, cli
+from whitney import claude_code, cli, kilo_models
 from whitney import tasks as tasks_module
 from whitney.thresholds import MIN_CONCLUSIVE
 
@@ -702,6 +702,41 @@ def test_docker_mode_hands_inspect_the_model_and_checks_no_host_harness(consumer
     [(task, options)] = recorded.calls
     assert options["model"] == "kilo/anthropic/claude-haiku-4.5"
     assert task.metadata["harness_version"] is None
+
+
+def _in_docker_on(model: str, consumer, monkeypatch) -> list[str]:
+    """The arguments of a Docker run on `model`, which has a key."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    args = _run_args(consumer, "--execution", "docker")
+    args[args.index("test-provider/test-model")] = model
+    return args
+
+
+def test_a_docker_run_on_a_model_kilo_has_never_heard_of_stops_before_any_agent_starts(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setattr(kilo_models, "public_list", lambda: {"anthropic": {"models": {"claude-haiku-4-5": {"id": "claude-haiku-4-5"}}}})
+
+    assert cli.main(_in_docker_on("anthropic/claude-haiku-9", consumer, monkeypatch)) == 2
+
+    assert "whitney: error: Kilo has no model anthropic/claude-haiku-9: models.dev, where Kilo gets its list" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_docker_run_warns_that_newer_models_wont_be_found_only_when_there_is_no_model_list(consumer, monkeypatch, capsys, recorded, listed):
+    models = {"anthropic": {"models": {"claude-haiku-4-5": {"id": "claude-haiku-4-5"}}}}
+    monkeypatch.setattr(kilo_models, "public_list", lambda: models if listed else None)
+
+    assert cli.main(_in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)) == 0
+
+    assert ("warning: couldn't get the current model list from models.dev" in capsys.readouterr().err) is not listed
+
+
+@pytest.mark.parametrize("extra", [["--target", "claude-code", "--execution", "docker"], []], ids=["claude-code in Docker", "kilo locally"])
+def test_only_kilo_in_docker_is_given_a_model_list(consumer, monkeypatch, recorded, extra):
+    monkeypatch.setattr(kilo_models, "public_list", lambda: pytest.fail("asked for the model list"))
+    monkeypatch.setattr(cli, "harness_version", lambda target, **kwargs: "1")
+
+    assert cli.main([*_in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch), *(extra or ["--execution", "local"])]) == 0
 
 
 def test_a_file_that_does_not_apply_to_the_target_is_listed_as_not_run(consumer, recorded, monkeypatch):

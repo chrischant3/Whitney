@@ -20,6 +20,7 @@ import http.client
 import importlib.resources
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
@@ -49,6 +50,7 @@ from whitney.steady_folders import SteadyFolder, own_temp
 from whitney.version_managers import copy_global_versions, version_manager_env
 
 MODEL_PREFIX = "anthropic/"
+CLAUDE_MODEL = re.compile(r"anthropic/claude-[a-z0-9.-]+")  # a model of the Anthropic API's, as Inspect names it
 # The Docker sandbox for this target: Claude Code pinned, no network (docs/spike-findings.md, "Phase 5 Task 36a").
 COMPOSE_FILE = Path(str(importlib.resources.files("whitney") / "sandbox" / "claude-code" / "compose.yaml"))
 DOCKER_HOME = "/tmp/claude-eval-home"  # empty, and made for each run: the container's own HOME holds nothing either
@@ -84,8 +86,8 @@ def claude_code(
     A local run starts the host's Claude Code with the API key. A Docker run
     starts the image's Claude Code in the sandbox, which has no network: its
     model calls go to Inspect's bridge inside the container, and Inspect
-    answers each with the eval's --model, so the key never enters the
-    container. Both use the same command line.
+    answers each with the Claude model it asks for, so the key never enters
+    the container. Both use the same command line.
 
     Args:
         model: the model under evaluation, as anthropic/<model>.
@@ -146,11 +148,17 @@ def claude_code(
     told = capture.told_harness(f"--settings {json.dumps(capture.CLAUDE_CODE_THINKING)}", execution == "docker")
     watch = capture.watch_for(capture_prompt, thinking, capture_texts, told, model)
 
+    def another_claude(asked_for: str) -> str | None:
+        """What answers a request for `asked_for`, a subagent's own model say. None is --model, with the eval's settings.
+
+        A name in another form could reach a provider with other credentials of the host's.
+        """
+        return asked_for if asked_for != model and CLAUDE_MODEL.fullmatch(asked_for) else None
+
     async def execute_in_docker(state: AgentState) -> AgentState:
         # "inspect" is the bridge's own name for the eval's --model. Claude Code is told the model's real
-        # name, as in a local run: the bridge answers any name with the eval's model, and a name Claude
-        # Code doesn't know makes it misprice the run (spike, 2026-11-11).
-        async with sandbox_agent_bridge(state, model="inspect") as bridge:
+        # name, as in a local run: a name it doesn't know makes it misprice the run (spike, 2026-11-11).
+        async with sandbox_agent_bridge(state, model="inspect", model_resolver=another_claude) as bridge:
             sbox = sandbox()
             env = {
                 "HOME": DOCKER_HOME,
