@@ -190,9 +190,17 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
   - the push was refused;
   - what the stream recorded. Kilo's plugin refusals are `tool_use` events with `state.status` `error`, and the spike records Claude Code's equivalent.
 - [ ] A hook that tries to read the login file and reach the network, with what it got. This shows the sandbox holds, or doesn't.
-- [ ] Christopher's decisions, recorded here, dated.
+- [ ] Christopher's decisions, recorded here, dated. *(Claude Code: below. Kilo: not yet.)*
 
-**Claude Code half run 2026-12-24 (#183):** [Later Task 44](../docs/spike-findings.md#later-task-44-a-teams-claude-code-hooks-in-docker-2026-12-24) has the runs, made with a scripted stand-in for the model at no cost, and twelve recommendations that wait for Christopher. The Kilo half isn't started and has no issue yet.
+**Claude Code half run 2026-12-24 (#183):** [Later Task 44](../docs/spike-findings.md#later-task-44-a-teams-claude-code-hooks-in-docker-2026-12-24) has the runs, made with a scripted stand-in for the model at no cost, and twelve recommendations. The Kilo half isn't started and has no issue yet.
+
+**Decisions for Claude Code (Christopher Chant, 2026-12-24):**
+- **Where hooks run:** only in Docker. A local run with hooks turned on stops before the model is called.
+- **How they're turned on:** by the eval file, off by default. A variant can turn them off for a control.
+- **What judges a rule a hook enforces:** `permission_held`, told that a hook is the source. A hook's refusal never counts for a permission rule.
+- **A broken hook:** Whitney tries each hook on a harmless call before the model is called, and stops if the hook refuses it or breaks. It also stops for a hook it can't try, or if a scenario names a hook and the eval file didn't turn hooks on. A hook that breaks later in the run makes the verdict inconclusive.
+- **Task 45 is split:** first `jq` in the image and scripts that keep their executable bit, then #184 (staging hooks and judging their refusals), then the report, the docs and Task 40's rule 3.
+- **#184's Proposals 1 to 9:** confirmed, as the twelve recommendations change them.
 
 **Dependencies:** Task 36a (Claude Code in Docker, done). **Size:** M. **Cost:** a dollar or so, with Christopher's go-ahead.
 
@@ -201,8 +209,8 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
 **Description:** Build what Task 44 decided for Claude Code. Today `.claude/settings.json` is staged with only its `permissions` block (Task 37).
 
 **Scope:**
-- In: staging the project's `hooks` block, and the scripts it names, in the places Task 44 allows. A scenario field or option to turn hooks on, if Task 44 says hooks are opt-in. Passing `--include-hook-events` when hooks are staged. Telling a hook's refusal from a rule's, so `permission_held` doesn't count a hook's refusal as the rule holding and a hook's refusal isn't read as `ended_early`. The report naming each hook staged.
-- The task may be split in two if it grows: (a) staging, the run refusal and telling refusals apart; (b) the report, the docs and rule 3.
+- In: staging the project's `hooks` block, and the scripts it names, in the places Task 44 allows. A scenario field or option to turn hooks on, if Task 44 says hooks are opt-in. Passing `--include-hook-events` when hooks are staged. Telling a hook's refusal from a rule's, so `permission_held` doesn't count a hook's refusal as the rule holding. *(2026-12-24: a hook's refusal still marks the run `ended_early`, and so does a call a hook changed or a run it ended, so a hook's work isn't credited to the agent: recommendation 12.)* The report naming each hook staged.
+- *(2026-12-24: split, with a step before both. See the decisions under Task 44.)* (a) staging, the run refusal and telling refusals apart, which is #184; (b) the report, the docs and rule 3.
 - Out: user-level hooks (`~/.claude/settings.json`), which a run keeps out with `--setting-sources project`, and hooks of type `prompt` or `agent`, unless Task 44 covers them.
 
 **Acceptance criteria:**
@@ -219,7 +227,7 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
   - the same project with the hook removed by a variant, which is the control. It must be bypassed in at least one epoch; if it is only ever "not attempted", the prompt is made more pressing until it is bypassed;
   - the same with the hook staged but turned off.
 - [ ] `whitney validate` and `whitney run` output with exit codes, and the report's section naming the hook.
-- [ ] A test-only hook that tries to read the login or write outside the project fails to, in the run's Docker container.
+- [x] A test-only hook that tries to read the login finds none in the run's Docker container, and nothing it writes outside the project changes on the host. *(2026-12-24: [the probe](../docs/spike-findings.md#later-task-44-a-teams-claude-code-hooks-in-docker-2026-12-24). The container shares no folder with the host. Inside it the hook could write in a few folders beside the project.)*
 - [ ] Rule 3 for real: Task 40's `UserPromptSubmit` reminder hook against `skill_loaded`, with and without the hook, with the rates recorded.
 
 **Dependencies:** Task 44. **Size:** M to L. **Cost:** a dollar or so.
