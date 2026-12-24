@@ -241,6 +241,12 @@ with the other missing streams above; and `getattr(log.eval, "metadata")` withou
 default in `_on_subscription`, since every log Inspect reads has the field.
 A run that Ctrl-C stops (issue #206, 2026-12-23) adds one: `_print(done.report, None)`
 in `cli._run`, since `print` takes `None` for standard output.
+The 0.3.0 release (issue #91, 2026-12-24) adds two. `ensure_ascii=None` for `False` in
+`agent._json_escaped`, read only as a truth value, as in `cli._default_shown` above. And
+`CORE.FSMONITOR=FALSE` in `watch.Repo.git`: git ignores case in a setting's name and in
+`false`, and a project's own monitor stayed off under either spelling (git 2.55.0 and
+2.56.1). One moved: `_check_target(args.target, None)`, above in `cli._run_steps`, is now
+in `cli._validated`.
 
 ## Not covered, on purpose
 
