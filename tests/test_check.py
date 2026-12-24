@@ -128,7 +128,7 @@ def test_install_tests_that_find_nothing_to_run_are_an_error_not_a_pass():
 def test_the_default_test_run_leaves_the_install_tests_out():
     pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
 
-    assert pyproject["tool"]["pytest"]["ini_options"]["addopts"] == ["-m", "not e2e and not packaging"]
+    assert pyproject["tool"]["pytest"]["ini_options"]["addopts"] == ["-m", "not e2e and not packaging and not containers"]
 
 
 def test_mutmut_and_a_plain_pytest_run_stay_on_one_process():

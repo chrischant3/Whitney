@@ -359,6 +359,8 @@ The runner gives Kilo a temporary config containing `{env:ANTHROPIC_API_KEY}`, w
 
 Kilo's own `kilo` provider can't talk to the bridge, so in Docker mode Kilo is told the matching Anthropic or OpenAI name instead: `kilo/anthropic/claude-haiku-4.5` becomes `anthropic/claude-haiku-4-5`, `kilo/openai/gpt-5.1` stays `openai/gpt-5.1`. Reports show both names. Other model families are refused in Docker mode; run them locally. `--api-key-env` and `--base-url` apply only to local mode.
 
+**What the container holds,** on either target: `git`, Python 3 with `pytest`, Node with `npm`, `make`, `jq`, `curl` and `rg` (ripgrep), and the harness itself. It has no network, so nothing can be installed during a run, your project's dependencies included. If your evals need more, run them locally. The first Docker run on a target builds its image, which needs a network and about 2 GB of disk. After that Docker reuses it, until a new Whitney brings a new one.
+
 ### 2b. The `claude-code` target
 
 Claude Code runs on your machine and calls the Anthropic API with your key.
@@ -386,7 +388,7 @@ whitney run --target claude-code --execution docker --model anthropic/claude-hai
     --project-path template/claude-code --evals-path evals --epochs 3
 ```
 
-`--execution docker` runs a pinned Claude Code (2.1.322) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with `--model`, using the `ANTHROPIC_API_KEY` on the host. The key never enters the container. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
+`--execution docker` runs a pinned Claude Code (2.1.358, whatever version is on your machine) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with `--model`, using the `ANTHROPIC_API_KEY` on the host. The key never enters the container. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
 
 It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and `ANTHROPIC_API_KEY`. `--api-key-env` applies only to local mode, so a subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) can't be used: the bridge calls the model with the API key. If Docker isn't running, the run stops before any model call and says so.
 
@@ -403,6 +405,10 @@ python -m whitney.static_checks    # checks every shipped template
 # Free, and part of `pytest -q`: the user journeys in docs/whitney-explained.md, as Gherkin
 # features run by pytest-bdd against a fake kilo or claude (tests/journeys/)
 pytest tests/journeys
+
+# Free, and needs Docker: the real Kilo and Claude Code in the containers Docker mode uses, against a
+# scripted model. Left out of `pytest -q`. The first run builds both images, about 2 GB each.
+pytest -m containers tests/containers
 
 # Smoke tests for the two core scenarios (tests/e2e/core_scenarios.md): real CLIs and models, a few cents.
 # Left out of `pytest -q`; name the models to run them.

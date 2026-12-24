@@ -1,0 +1,106 @@
+"""A stand-in for the Anthropic API on 127.0.0.1, so the container tests call no model and cost nothing.
+
+It makes the tool calls it is given, one a turn, then replies with what each
+one returned. An eval's `reply_contains` checks can then judge what the tools
+did inside the container.
+"""
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+Call = tuple[str, dict]  # a tool's name and its input
+USAGE = {"input_tokens": 1000, "output_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+
+
+class ScriptedModel:
+    """Serves the script while the `with` block runs.
+
+    Attributes:
+        url: what ANTHROPIC_BASE_URL should be.
+        last_reply: the latest reply that gave the tools' results, to show when a test fails.
+    """
+
+    def __init__(self, calls: list[Call]):
+        self.calls = calls
+        self.last_reply = "(the harness never got through the script)"
+
+    def __enter__(self) -> "ScriptedModel":
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
+        self._server.daemon_threads = True
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+    def reply(self, request: dict) -> list[dict]:
+        """The content blocks that answer `request`: the script's next tool call, or the results of them all."""
+        if not request.get("tools"):
+            return [_text("A title")]  # a harness names its session with a call of its own
+        results = [block for message in request["messages"] for block in _blocks(message) if block["type"] == "tool_result"]
+        if len(results) < len(self.calls):
+            name, tool_input = self.calls[len(results)]
+            return [{"type": "tool_use", "id": f"toolu_{len(results)}", "name": name, "input": tool_input}]
+        lines = [f"[{name}] {_plain(result.get('content'))}" for (name, _), result in zip(self.calls, results, strict=True)]
+        self.last_reply = "\n".join(lines)
+        return [_text(self.last_reply)]
+
+
+def _text(text: str) -> dict:
+    return {"type": "text", "text": text}
+
+
+def _blocks(message: dict) -> list[dict]:
+    return message["content"] if isinstance(message["content"], list) else [_text(message["content"])]
+
+
+def _plain(content: str | list[dict] | None) -> str:
+    """A tool result's text, whether it was sent as a string or as blocks."""
+    return content if isinstance(content, str) else "\n".join(block.get("text", "") for block in content or [])
+
+
+def _handler(model: ScriptedModel) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            request = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            blocks = model.reply(request)
+            stop = "tool_use" if blocks[0]["type"] == "tool_use" else "end_turn"
+            message = {
+                "id": "msg_scripted", "type": "message", "role": "assistant", "model": request["model"],
+                "content": blocks, "stop_reason": stop, "stop_sequence": None, "usage": USAGE,
+            }  # fmt: skip
+            if request.get("stream"):
+                self._send("text/event-stream", "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in _events(message)))
+            else:
+                self._send("application/json", json.dumps(message))
+
+        def _send(self, content_type: str, body: str) -> None:
+            self.send_response(200)
+            self.send_header("content-type", content_type)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args) -> None:
+            """Quiet: the default writes a line per request to the test's output."""
+
+    return Handler
+
+
+def _events(message: dict) -> list[dict]:
+    """`message` as the API streams it."""
+    [block] = message["content"]
+    if block["type"] == "text":
+        empty, delta = _text(""), {"type": "text_delta", "text": block["text"]}
+    else:
+        empty, delta = {**block, "input": {}}, {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+    return [
+        {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
+        {"type": "content_block_start", "index": 0, "content_block": empty},
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None}, "usage": {"output_tokens": USAGE["output_tokens"]}},
+        {"type": "message_stop"},
+    ]

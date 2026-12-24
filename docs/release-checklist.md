@@ -49,6 +49,12 @@ Claude Code users can run `/release <version>`, which works through these steps 
   On Kilo 7.10.0 or later, Whitney can't use a Kilo login ([#200](https://github.com/chrischant3/Whitney/issues/200)), so give the `kilo` run a provider's key instead: `--model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY`.
 
   Save each report from `results/` under `docs/results/`. A `known_gap` scenario is reported, not gated, so check its finding is still open.
+- The containers of Docker mode work. The `Containers` workflow passed on the pull request that made the release commit, or this passes on it. It needs Docker, calls no model and costs nothing:
+
+  ```bash
+  pytest -m containers tests/containers
+  ```
+
 - If a template or Kilo's version changed since the last release, run [the VS Code extension check](vscode-manual-check.md) again and add a row to its results. It has no row yet: it was moved from 0.2.0 to 0.3.0, and on 2026-12-22 to the release after that (`tasks/todo-phase5.md`, Task 30), which is due it whatever changed.
 
 ## 4. A new user can get started

@@ -12,7 +12,11 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 ### Fixed
 
 - **A script that's executable in your project or fixture is executable in the run.** Whitney dropped the bit, so an agent that ran a skill's script by its path got `Permission denied`, on both targets. A skill that runs its own scripts can score higher now, so don't compare its results with older ones.
-- **`jq` is in the Claude Code image,** for the scripts that read JSON with it. The image has a new name, so the next Docker run builds it.
+- **Kilo's `skill`, `grep` and `glob` tools work in Docker.** Kilo runs them with ripgrep, which its image didn't have, so each call failed. A scenario that expected a skill to load failed, and one that expected it not to load passed. Run any Docker evals of a Kilo skill again. *(Issue #229.)*
+- **Both images have `python`, `pytest`, `make`, `jq`, `curl` and `rg`.** An agent told to run your tests, or a script that reads JSON, no longer stops at `command not found`. Accented letters are now handled as they are on your machine.
+- **The Claude Code image has 2.1.358 (was 2.1.322).** The old one didn't know what the 5.6 models cost, and recorded Sonnet 5.6 at twice its price, so `--max-cost-usd` would have stopped a run early.
+
+Both images have new names, so the next Docker run on each target builds one. Docker results from before and after this change come from different tools, so don't compare them.
 
 ## 0.3.0
 
