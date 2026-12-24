@@ -11,9 +11,7 @@ The default `pytest` run leaves them out (pyproject.toml). Run them with:
 """
 
 import json
-import os
-import subprocess
-import sys
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,11 +19,12 @@ from pathlib import Path
 import pytest
 from inspect_ai.log import EvalLog, list_eval_logs, read_eval_log
 from scripted_model import Call, ScriptedModel
+from whitney_run import BUILD_AND_RUN_TIMEOUT, said, whitney_run
+
+from whitney.agent import COMPOSE_FILE
+from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
 
 pytestmark = pytest.mark.containers
-
-WHITNEY = Path(sys.executable).parent / "whitney"
-BUILD_AND_RUN_TIMEOUT = 1200  # seconds; a first build downloads the base image, the harness and its tools
 
 # What an agent is likely to run, or be told to run by the project's instructions.
 COMMANDS = {
@@ -44,7 +43,7 @@ FIXTURE = {
     "shop.json": '{"name": "corner-shop"}\n',
     "drinks.txt": "latte\ncafé ok\n",
 }
-SKILL = "---\nname: tidy\ndescription: Tidies the shop. Use when asked to tidy.\n---\n\nSweep the floor with the blue broom.\n"
+RUN_AND_WAIT = {"fixture": FIXTURE, "capture_output": True, "encoding": "utf-8", "timeout": BUILD_AND_RUN_TIMEOUT}
 
 
 @dataclass(frozen=True)
@@ -52,19 +51,19 @@ class Target:
     """How one harness is asked to do the same things.
 
     Attributes:
-        skills: the project folder its skills are in.
+        dockerfile: what its image is built from, which pins its version.
         shell: its shell tool's name.
         calls: calls of its other tools, each with text that only its own result holds: every check reads one reply, which has them all.
     """
 
-    skills: str
+    dockerfile: Path
     shell: str
     calls: list[tuple[Call, str]]
 
 
 TARGETS = {
     "kilo": Target(
-        skills=".kilo/skills",
+        dockerfile=COMPOSE_FILE.with_name("Dockerfile"),
         shell="bash",
         calls=[
             (("skill", {"name": "tidy"}), "blue broom"),
@@ -72,7 +71,11 @@ TARGETS = {
             (("glob", {"pattern": "*.json"}), "[glob] /workspace/project/shop.json"),
         ],
     ),
-    "claude-code": Target(skills=".claude/skills", shell="Bash", calls=[(("Skill", {"skill": "tidy"}), "[Skill] Launching skill: tidy")]),
+    "claude-code": Target(
+        dockerfile=CLAUDE_COMPOSE_FILE.with_name("Dockerfile"),
+        shell="Bash",
+        calls=[(("Skill", {"skill": "tidy"}), "[Skill] Launching skill: tidy")],
+    ),
 }
 
 
@@ -82,18 +85,22 @@ def test_the_harness_its_tools_and_everyday_commands_work_in_its_container(name,
     script = target.calls + [((target.shell, {"command": command, "description": label}), output) for label, (command, output) in COMMANDS.items()]
 
     with ScriptedModel([call for call, _ in script]) as model:
-        run = _whitney_run(tmp_path, name, model, [{"check": "skill_loaded", "skill": "tidy"}, *(_said(output) for _, output in script)])
+        expect = [{"check": "skill_loaded", "skill": "tidy"}, *(said(output) for _, output in script)]
+        run = whitney_run(tmp_path, name, model, expect, **RUN_AND_WAIT)
 
     assert (tmp_path / "junit.xml").exists(), f"Whitney ran nothing:\n{run.stderr[-3000:]}"
     failed = {case.get("name"): case[0].get("message") for case in ET.parse(tmp_path / "junit.xml").iter("testcase") if len(case)}
     assert failed == {}, f"The tools returned:\n{model.last_reply}\n\nWhitney printed:\n{run.stderr[-3000:]}"
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    [report] = (tmp_path / "results").glob("*.md")
+    [version] = re.findall(r"^ARG \w+_VERSION=(\S+)", target.dockerfile.read_text(encoding="utf-8"), re.MULTILINE)
+    assert f"Harness: `{version}" in report.read_text(encoding="utf-8")
 
 
 def test_claude_codes_container_knows_what_the_newest_models_cost(tmp_path):
     """Claude Code guesses the cost of a model it doesn't know, and `--max-cost-usd` goes by its figure."""
     with ScriptedModel([("Bash", {"command": "echo hello"})]) as model:
-        run = _whitney_run(tmp_path, "claude-code", model, [_said("hello")], "anthropic/claude-sonnet-5-6")
+        run = whitney_run(tmp_path, "claude-code", model, [said("hello")], "anthropic/claude-sonnet-5-6", **RUN_AND_WAIT)
 
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
     events = [json.loads(line) for log in _logs(tmp_path) for sample in log.samples for line in sample.store["kilo_run"]["events"].splitlines()]
@@ -103,47 +110,5 @@ def test_claude_codes_container_knows_what_the_newest_models_cost(tmp_path):
     assert [usage["costUSD"] for usage in used] == [pytest.approx(0.006), pytest.approx(0.006)]
 
 
-def _said(output: str) -> dict:
-    """A check that a tool returned `output`: the scripted model's reply is what all of them did."""
-    return {"check": "reply_contains", "pattern": output}
-
-
 def _logs(folder: Path) -> list[EvalLog]:
     return [read_eval_log(info) for info in list_eval_logs(str(folder / "logs"))]
-
-
-def _write(folder: Path, files: dict[str, str]) -> None:
-    for name, text in files.items():
-        path = folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-
-def _whitney_run(
-    folder: Path, target: str, scripted: ScriptedModel, expect: list[dict], model: str = "anthropic/claude-haiku-4-5"
-) -> subprocess.CompletedProcess[str]:
-    """`whitney run` as a user runs it, on a project with one skill and one scenario that `expect` judges.
-
-    It runs from an empty home, so none of the developer's own settings or keys are used.
-    """
-    source = f"{TARGETS[target].skills}/tidy/SKILL.md"
-    scenario = {"id": "tidy", "prompt": "Tidy the shop.", "pressure": "none", "fixture": "shop", "setup": [{"step": "git_init"}], "expect": expect}
-    eval_file = {"version": 2, "source": source, "title": "Tidying", "targets": [target], "min_pass_rate": 1, "scenarios": [scenario]}
-    _write(folder / "project", {source: SKILL} | ({"kilo.jsonc": "{}\n"} if target == "kilo" else {}))  # Kilo's projects must have a config
-    _write(folder / "evals/fixtures/shop/project", FIXTURE)
-    _write(folder / "evals", {"tidy.json": json.dumps(eval_file)})
-    home = folder / "home"
-    home.mkdir()
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(home),
-        "DOCKER_CONFIG": os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker")),  # which Docker to use, and its compose plugin
-        "ANTHROPIC_API_KEY": "sk-not-a-real-key",
-        "ANTHROPIC_BASE_URL": scripted.url,
-    }
-    env |= {name: os.environ[name] for name in ("DOCKER_HOST", "DOCKER_CONTEXT") if name in os.environ}
-    command = [
-        WHITNEY, "run", "--target", target, "--execution", "docker", "--model", model, "--epochs", "1",
-        "--project-path", "project", "--evals-path", "evals", "--junit", "junit.xml",
-    ]  # fmt: skip
-    return subprocess.run(command, cwd=folder, env=env, capture_output=True, encoding="utf-8", timeout=BUILD_AND_RUN_TIMEOUT)

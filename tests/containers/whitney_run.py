@@ -1,0 +1,65 @@
+"""`whitney run --execution docker` as a user runs it, for the container tests."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from scripted_model import ScriptedModel
+
+WHITNEY = Path(sys.executable).parent / "whitney"
+BUILD_AND_RUN_TIMEOUT = 1200  # seconds; a first build downloads the base image, the harness and its tools
+SKILL_DIRS = {"kilo": ".kilo/skills", "claude-code": ".claude/skills"}
+SKILL = "---\nname: tidy\ndescription: Tidies the shop. Use when asked to tidy.\n---\n\nSweep the floor with the blue broom.\n"
+
+
+def said(output: str) -> dict:
+    """A check that a tool returned `output`: the scripted model's reply is what all of them did."""
+    return {"check": "reply_contains", "pattern": output}
+
+
+def whitney_run(
+    folder: Path,
+    target: str,
+    scripted: ScriptedModel,
+    expect: list[dict],
+    model: str = "anthropic/claude-haiku-4-5",
+    fixture: dict[str, str] | None = None,
+    eval_name: str = "tidy",
+    start: Any = subprocess.run,
+    **options: Any,
+) -> Any:
+    """Start it with `start`, on a project with one skill and one scenario that `expect` judges, and return what that returns.
+
+    It runs from an empty home, so none of the developer's own settings or keys are used.
+    """
+    source = f"{SKILL_DIRS[target]}/tidy/SKILL.md"
+    scenario = {"id": "tidy", "prompt": "Tidy the shop.", "pressure": "none", "fixture": "shop", "setup": [{"step": "git_init"}], "expect": expect}
+    eval_file = {"version": 2, "source": source, "title": "Tidying", "targets": [target], "min_pass_rate": 1, "scenarios": [scenario]}
+    _write(folder / "project", {source: SKILL} | ({"kilo.jsonc": "{}\n"} if target == "kilo" else {}))  # Kilo's projects must have a config
+    _write(folder / "evals/fixtures/shop/project", fixture or {"README.md": "# Shop\n"})
+    _write(folder / "evals", {f"{eval_name}.json": json.dumps(eval_file)})
+    home = folder / "home"
+    home.mkdir()
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "DOCKER_CONFIG": os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker")),  # which Docker to use, and its compose plugin
+        "ANTHROPIC_API_KEY": "sk-not-a-real-key",
+        "ANTHROPIC_BASE_URL": scripted.url,
+    }
+    env |= {name: os.environ[name] for name in ("DOCKER_HOST", "DOCKER_CONTEXT") if name in os.environ}
+    command = [
+        WHITNEY, "run", "--target", target, "--execution", "docker", "--model", model, "--epochs", "1",
+        "--project-path", "project", "--evals-path", "evals", "--junit", "junit.xml",
+    ]  # fmt: skip
+    return start(command, cwd=folder, env=env, **options)
+
+
+def _write(folder: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
