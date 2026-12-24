@@ -528,13 +528,13 @@ A CI runner has no Kilo login, so this names a provider and its key, as in [With
 | 1 | A gate failed, the run was stopped before it finished, or `whitney validate` found a problem. | After `run`, read the report: the agent didn't follow the configuration often enough, too many runs were inconclusive, or "Problems" says `interrupted` or that the cost cap stopped the run. A gate is the pass rate a file must reach. After `validate`, read the lines starting `error:`. |
 | 2 | Whitney couldn't run: a missing option, key, CLI or folder. | Read the last lines of the output, which name what is missing. No model was called. |
 
-To stop a run, press Ctrl-C once, close its terminal or send it `kill`. In local mode, Whitney then stops the agent it's running and the commands that agent started, starts no others, writes the report with what had finished, and exits 1. It takes a few seconds. Stopped before it starts the first agent, it may have no report, and in the first second or two, while it loads, the exit code is the shell's own, such as 130 for Ctrl-C.
+To stop a run, press Ctrl-C once, close its terminal or send it `kill`. Whitney then stops the agent it's running and the commands that agent started, starts no others, writes the report with what had finished, and exits 1. It takes a few seconds. In Docker mode it also removes the container. Stopped before it starts the first agent, it may have no report, and in the first second or two, while it loads, the exit code is the shell's own, such as 130 for Ctrl-C.
 
 - **Press Ctrl-C once.** A second one, or one that comes as Whitney writes the report, can end it before there is a report, or leave it hanging. `whitney report` then makes one from the log folder.
-- **Look for what's left.** Something the agent started in the background, such as a dev server, may not be stopped. Whitney can't catch `kill -9` at all: after one, look for a `kilo` or `claude` process too.
+- **Look for what's left.** In local mode, something the agent started in the background, such as a dev server, may not be stopped. Whitney can't catch `kill -9` at all. After one, look for a `kilo` or `claude` process, or in Docker mode a container that `docker ps --filter name=inspect-` lists. `docker rm -f <name>` removes it.
 - **In a shell script that makes several runs,** write `whitney run … || exit`. Otherwise Ctrl-C stops one run and the script starts the next. This also ends the script when a gate fails.
 
-Docker mode hasn't been tried. What each way of stopping did is in [docs/results/2026-12-23-stopping-a-run.md](docs/results/2026-12-23-stopping-a-run.md).
+What each way of stopping did is in [docs/results/2026-12-23-stopping-a-run.md](docs/results/2026-12-23-stopping-a-run.md) for local mode, and [docs/results/2026-12-24-docker-records.md](docs/results/2026-12-24-docker-records.md) for Docker.
 
 Each run leaves two things in the folder it ran in. Keep both as build artefacts:
 

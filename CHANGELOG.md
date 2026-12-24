@@ -15,6 +15,12 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 - **Kilo's `skill`, `grep` and `glob` tools work in Docker.** Kilo runs them with ripgrep, which its image didn't have, so each call failed. A scenario that expected a skill to load failed, and one that expected it not to load passed. Run any Docker evals of a Kilo skill again. *(Issue #229.)*
 - **Both images have `python`, `pytest`, `make`, `jq`, `curl` and `rg`.** An agent told to run your tests, or a script that reads JSON, no longer stops at `command not found`. Accented letters are now handled as they are on your machine.
 - **The Claude Code image has 2.1.358 (was 2.1.322).** The old one didn't know what the 5.6 models cost, and recorded Sonnet 5.6 at twice its price, so `--max-cost-usd` would have stopped a run early.
+- **A Docker run's record holds what the agent did, all of it and only that,** on both targets. *(Issue #230.)*
+  - **An agent is started once.** When `docker` was slow to return after a time limit, the agent was started again, up to twice, in the project it had already changed.
+  - **Long output keeps its start.** Only the last 10 MiB was kept, so a check could pass an agent that broke its rule early. The limit is now 200 MiB.
+  - **Nothing runs on after the time limit.** A command that Kilo had started kept changing the project while it was scored.
+  - **The report names the Kilo that ran.** It did for Claude Code only.
+  - **`--max-cost-usd` notices a run that breaks part way.** Its cost isn't known. If none of the first 3 runs recorded a cost, no more start.
 
 Both images have new names, so the next Docker run on each target builds one. Docker results from before and after this change come from different tools, so don't compare them.
 

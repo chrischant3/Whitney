@@ -96,7 +96,7 @@ In the last two rows nothing Inspect returns shows that Ctrl-C was pressed, so a
 - `kill -9`, which no program can catch.
 - What an agent left running in the background, such as a dev server. Once the command that started it has ended, nothing says it was the agent's, so it may not be stopped. If it also holds the agent's output open, a run that has timed out waits for it, as before.
 - A machine without `ps`, such as a slim container image. Only the harness's own process group is stopped there, so a command Claude Code is running carries on.
-- Docker mode, which wasn't tried.
+- Docker mode, which has [results of its own](2026-12-24-docker-records.md).
 - Windows, which wasn't tried. It has no closed-terminal signal.
 - The first second or two, while Python loads Whitney. Nothing has started by then, so the signal ends Whitney as it would any program.
 - `kill` in the first 2 ms of an agent run, when a script started Whitney with `&`. Ctrl-C is ignored there, so `kill` ends the run another way, which can leave that one agent running. The script above sends `kill` half a second into a run.
