@@ -78,20 +78,26 @@ def pytest_collection_modifyitems(config, items) -> None:
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtestloop(session) -> bool | None:
-    """In mutmut's clean run, give each core a share of the tests, in a process forked as each mutant's is.
+    """In mutmut's clean run, give each core a share of the tests: this process one, and forked ones the rest.
 
-    A share that fails is run again here, one test at a time, so that pytest reports the failure as usual.
+    This process runs a share because mutmut forks every mutant's from it, so what its tests import is ready for
+    them all. A forked share that fails is run again here, so that pytest reports the failure as usual.
     """
     if _run() != "" or session.config.option.collectonly or session.testsfailed:
         return None
     cores = os.cpu_count() or 1
-    shares = {}
-    for share in (session.items[core::cores] for core in range(cores)):
+    own, *others = [session.items[core::cores] for core in range(cores)]
+    forked = {}
+    for share in others:
         child = os.fork()
         if child == 0:
             _run_share(session, share)
-        shares[child] = share
-    failed = [share for child, share in shares.items() if os.waitpid(child, 0)[1] != 0]
+        forked[child] = share
+    session.items = own
+    try:
+        run_tests_in_turn(session)
+    finally:
+        failed = [share for child, share in forked.items() if os.waitpid(child, 0)[1] != 0]
     session.items = [item for share in failed for item in share]
     return None if failed else True
 
