@@ -357,9 +357,13 @@ The runner gives Kilo a temporary config containing `{env:ANTHROPIC_API_KEY}`, w
 
 #### Docker mode (isolated, for CI)
 
-`--execution docker` runs Kilo in a container. Its model calls go to Inspect's bridge, and Inspect answers every one with `--model`, using credentials that stay on the host, so requests are captured in Inspect logs. It needs the `gateway` extra and either a `KILO_API_KEY` in `.env` or a Kilo login made on a version before 7.10.0, since Whitney can't find one made on 7.10.0 ([#200](https://github.com/chrischant3/Whitney/issues/200)); run `python -m whitney.credentials` to check which one will be used.
+`--execution docker` runs Kilo in a container. Its model calls go to Inspect's bridge, and Inspect answers them with `--model`, using credentials that stay on the host, so requests are captured in Inspect logs. It needs the `gateway` extra and either a `KILO_API_KEY` in `.env` or a Kilo login made on a version before 7.10.0, since Whitney can't find one made on 7.10.0 ([#200](https://github.com/chrischant3/Whitney/issues/200)); run `python -m whitney.credentials` to check which one will be used.
 
 Kilo's own `kilo` provider can't talk to the bridge, so in Docker mode Kilo is told the matching Anthropic or OpenAI name instead: `kilo/anthropic/claude-haiku-4.5` becomes `anthropic/claude-haiku-4-5`, `kilo/openai/gpt-5.1` stays `openai/gpt-5.1`. Reports show both names. Other model families are refused in Docker mode; run them locally. `--api-key-env` and `--base-url` apply only to local mode.
+
+**Which models it finds.** Kilo gets its list of models and their prices from [models.dev](https://models.dev), which the container can't reach. So Whitney gives it the list: the copy your own Kilo made in the last day, or else a download, which sends nothing about you or your project. If it can get neither, Whitney warns you, and Kilo won't find a model newer than its own release. A `--model` that isn't on the list stops the run before it starts, with exit code 2.
+
+**A subagent's own model.** An agent or command whose file names a `model` is answered by that model, as in a local run. It needs that provider's key on your machine too, and must be an Anthropic or OpenAI model.
 
 **What the container holds,** on either target: `git`, Python 3 with `pytest`, Node with `npm`, `make`, `jq`, `curl` and `rg` (ripgrep), and the harness itself. It has no network, so nothing can be installed during a run, your project's dependencies included. If your evals need more, run them locally. The first Docker run on a target builds its image, which needs a network and about 2 GB of disk. After that Docker reuses it, until a new Whitney brings a new one.
 
@@ -390,7 +394,7 @@ whitney run --target claude-code --execution docker --model anthropic/claude-hai
     --project-path template/claude-code --evals-path evals --epochs 3
 ```
 
-`--execution docker` runs a pinned Claude Code (2.1.358, whatever version is on your machine) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with `--model`, using the `ANTHROPIC_API_KEY` on the host. The key never enters the container. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
+`--execution docker` runs a pinned Claude Code (2.1.358, whatever version is on your machine) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with the Claude model it asks for, using the `ANTHROPIC_API_KEY` on the host: `--model`, or a subagent's own. The key never enters the container. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
 
 It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and `ANTHROPIC_API_KEY`. `--api-key-env` applies only to local mode, so a subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) can't be used: the bridge calls the model with the API key. If Docker isn't running, the run stops before any model call and says so.
 

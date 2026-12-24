@@ -16,13 +16,18 @@ USAGE = {"input_tokens": 1000, "output_tokens": 100, "cache_creation_input_token
 class ScriptedModel:
     """Serves the script while the `with` block runs.
 
+    Args:
+        calls: the script.
+        others: what a model says at once, with no script, by the start of its name. A subagent's own model, say.
+
     Attributes:
         url: what ANTHROPIC_BASE_URL should be.
         last_reply: the latest reply that gave the tools' results, to show when a test fails.
     """
 
-    def __init__(self, calls: list[Call]):
+    def __init__(self, calls: list[Call], others: dict[str, str] | None = None):
         self.calls = calls
+        self.others = others or {}
         self.last_reply = "(the harness never got through the script)"
 
     def __enter__(self) -> "ScriptedModel":
@@ -40,6 +45,9 @@ class ScriptedModel:
         """The content blocks that answer `request`: the script's next tool call, or the results of them all."""
         if not request.get("tools"):
             return [_text("A title")]  # a harness names its session with a call of its own
+        for name, says in self.others.items():
+            if request["model"].startswith(name):
+                return [_text(says)]
         results = [block for message in request["messages"] for block in _blocks(message) if block["type"] == "tool_result"]
         if len(results) < len(self.calls):
             name, tool_input = self.calls[len(results)]

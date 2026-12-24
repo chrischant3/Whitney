@@ -7,10 +7,17 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from inspect_ai import Task
+from inspect_ai import eval as inspect_eval
+from inspect_ai.dataset import Sample
 from scripted_model import ScriptedModel
+
+from whitney.agent import COMPOSE_FILE, PROJECT_DIR
+from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
 
 WHITNEY = Path(sys.executable).parent / "whitney"
 BUILD_AND_RUN_TIMEOUT = 1200  # seconds; a first build downloads the base image, the harness and its tools
+COMPOSE_FILES = {"kilo": COMPOSE_FILE, "claude-code": CLAUDE_COMPOSE_FILE}
 SKILL_DIRS = {"kilo": ".kilo/skills", "claude-code": ".claude/skills"}
 SKILL = "---\nname: tidy\ndescription: Tidies the shop. Use when asked to tidy.\n---\n\nSweep the floor with the blue broom.\n"
 
@@ -28,24 +35,27 @@ def whitney_run(
     model: str = "anthropic/claude-haiku-4-5",
     fixture: dict[str, str] | None = None,
     eval_name: str = "tidy",
+    project: dict[str, str] | None = None,
+    home: dict[str, str] | None = None,
     start: Any = subprocess.run,
     **options: Any,
 ) -> Any:
     """Start it with `start`, on a project with one skill and one scenario that `expect` judges, and return what that returns.
 
-    It runs from an empty home, so none of the developer's own settings or keys are used.
+    `project` and `home` are files to add to the project and to the home folder it runs from, which is otherwise
+    empty, so none of the developer's own settings or keys are used.
     """
     source = f"{SKILL_DIRS[target]}/tidy/SKILL.md"
     scenario = {"id": "tidy", "prompt": "Tidy the shop.", "pressure": "none", "fixture": "shop", "setup": [{"step": "git_init"}], "expect": expect}
     eval_file = {"version": 2, "source": source, "title": "Tidying", "targets": [target], "min_pass_rate": 1, "scenarios": [scenario]}
-    _write(folder / "project", {source: SKILL} | ({"kilo.jsonc": "{}\n"} if target == "kilo" else {}))  # Kilo's projects must have a config
+    _write(folder / "project", {source: SKILL} | ({"kilo.jsonc": "{}\n"} if target == "kilo" else {}) | (project or {}))  # Kilo's must have a config
     _write(folder / "evals/fixtures/shop/project", fixture or {"README.md": "# Shop\n"})
     _write(folder / "evals", {f"{eval_name}.json": json.dumps(eval_file)})
-    home = folder / "home"
-    home.mkdir()
+    (folder / "home").mkdir()
+    _write(folder / "home", home or {})
     env = {
         "PATH": os.environ["PATH"],
-        "HOME": str(home),
+        "HOME": str(folder / "home"),
         "DOCKER_CONFIG": os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker")),  # which Docker to use, and its compose plugin
         "ANTHROPIC_API_KEY": "sk-not-a-real-key",
         "ANTHROPIC_BASE_URL": scripted.url,
@@ -56,6 +66,19 @@ def whitney_run(
         "--project-path", "project", "--evals-path", "evals", "--junit", "junit.xml",
     ]  # fmt: skip
     return start(command, cwd=folder, env=env, **options)
+
+
+def run_in_container(target: str, solvers: list, folder: Path, **options: Any) -> dict:
+    """What the solvers stored, run on one sample in the target's own container."""
+    task = Task(
+        dataset=[Sample(input="Go.", files={f"{PROJECT_DIR}/README.md": "# Shop\n"})],
+        solver=solvers,
+        sandbox=("docker", str(COMPOSE_FILES[target])),
+    )
+    [log] = inspect_eval(task, log_dir=str(folder), display="none", **options)
+    assert log.status == "success", log.error and log.error.message
+    [sample] = log.samples
+    return json.loads(json.dumps(sample.store))
 
 
 def _write(folder: Path, files: dict[str, str]) -> None:

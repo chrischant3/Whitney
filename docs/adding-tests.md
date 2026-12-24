@@ -1041,7 +1041,7 @@ whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 \
 - `found`: for each text looked for, where it was: `{"in": "first", "field": ..., "heading": ...}` if the run's first model call held it, with the field (`system prompt`, `messages` or `elsewhere in the request`) and the line above it, its folders shown as `…/`; `{"in": "later", "request": N}` if only a later request did; `{"in": null}` if none did. When the first model call wasn't searched whole (its body was cut, or no model call was captured), `not_searched` says so.
 - In Docker only, `unlogged`: how many model calls Inspect logged no request for.
 
-Only the first model call counts as the text reaching the model as an instruction: it is what the harness sent before the agent did anything. A later request also holds what the agent read, so a rule the agent found by reading `AGENTS.md` itself shows as "only in a later request". In Docker every call through the bridge is answered by the run's model, so the first model event is taken as the first call, and a background call the harness made first can't be told apart there.
+Only the first model call counts as the text reaching the model as an instruction: it is what the harness sent before the agent did anything. A later request also holds what the agent read, so a rule the agent found by reading `AGENTS.md` itself shows as "only in a later request". In Docker the first model event is taken as the first call, whichever model answered it, so a background call the harness made first can't be told apart there.
 
 Header values are never recorded: the proxy passes them on and keeps nothing of them. Answers aren't stored. The thinking text stays where each harness writes it, in the run's `events`.
 

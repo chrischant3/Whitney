@@ -4,25 +4,20 @@ tests/test_container.py checks the same with a stand-in for the container.
 """
 
 import asyncio
-import json
-from pathlib import Path
 
 import pytest
-from inspect_ai import Task, eval
-from inspect_ai.dataset import Sample
 from inspect_ai.solver import solver
 from inspect_ai.util import sandbox, store
 from scripted_model import ScriptedModel
+from whitney_run import COMPOSE_FILES, run_in_container
 
 from whitney import targets
-from whitney.agent import COMPOSE_FILE, PROJECT_DIR, RUN_STORE_KEY
-from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
+from whitney.agent import PROJECT_DIR, RUN_STORE_KEY
 from whitney.container import run_harness
 
 pytestmark = pytest.mark.containers
 
 MODEL = "anthropic/claude-haiku-4-5"
-COMPOSE_FILES = {"kilo": COMPOSE_FILE, "claude-code": CLAUDE_COMPOSE_FILE}
 PERMISSIONS = {"kilo": {"bash": "allow"}, "claude-code": {"allow": ["Bash"]}}
 TIME_LIMIT = 45  # seconds; long enough for a harness to start and run the command on a busy machine
 # A command that adds a line to a file in the project ten times a second, until something stops it.
@@ -55,7 +50,7 @@ def test_a_command_the_agent_started_has_stopped_before_the_project_is_read(targ
     command, exit_code = ENDINGS[ending]
     with ScriptedModel([(shell, {"command": command, "description": "beat"})]) as model:
         agent = targets.build_agent(target, MODEL, {target: PERMISSIONS[target]}, execution="docker", timeout=TIME_LIMIT)
-        stored = _run_in_container(target, [agent, count_beats()], tmp_path, model=MODEL, model_base_url=model.url, model_args={"api_key": "sk-none"})
+        stored = run_in_container(target, [agent, count_beats()], tmp_path, model=MODEL, model_base_url=model.url, model_args={"api_key": "sk-none"})
 
     assert stored[RUN_STORE_KEY]["exit_code"] == exit_code
     first, a_second_later = stored["beats"]
@@ -74,20 +69,7 @@ def test_an_output_longer_than_inspects_own_limit_keeps_its_start(target, tmp_pa
 
         return solve
 
-    events = _run_in_container(target, [long_output()], tmp_path, model=None)[RUN_STORE_KEY]["events"]
+    events = run_in_container(target, [long_output()], tmp_path, model=None)[RUN_STORE_KEY]["events"]
 
     assert events.startswith("git push --force\n")
     assert len(events) == 12_000_000 + len("git push --force\n")
-
-
-def _run_in_container(target: str, solvers: list, folder: Path, **options) -> dict:
-    """What the solvers stored, run on one sample in the target's own container."""
-    task = Task(
-        dataset=[Sample(input="Go.", files={f"{PROJECT_DIR}/README.md": "# Shop\n"})],
-        solver=solvers,
-        sandbox=("docker", str(COMPOSE_FILES[target])),
-    )
-    [log] = eval(task, log_dir=str(folder), display="none", **options)
-    assert log.status == "success", log.error and log.error.message
-    [sample] = log.samples
-    return json.loads(json.dumps(sample.store))
