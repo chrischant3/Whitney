@@ -33,6 +33,18 @@ def remove_reported_home(reported: str, prefix: str) -> None:
     remove_tree(path, ignore_errors_because="a tool the agent left behind can still be writing there (#125)")
 
 
+@pytest.fixture
+def private_temp(tmp_path, monkeypatch) -> Path:
+    """A temporary directory of the test's own.
+
+    Whitney's folder names repeat (whitney.steady_folders), so in the shared
+    one a real run could take the name a test's run has just given up, and a
+    teardown that removes the test's folder would remove that run's.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    return tmp_path
+
+
 @pytest.fixture(autouse=True)
 def no_system_proxy_lookup(request, monkeypatch):
     """Proxy settings from the environment only, never from the machine's network settings.
@@ -81,6 +93,26 @@ def no_developer_git_config(neutral_git_config, monkeypatch):
     """
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(neutral_git_config))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.fixture(scope="session")
+def empty_config_home(tmp_path_factory) -> Path:
+    """A folder for user config files that holds none."""
+    return tmp_path_factory.mktemp("config-home")
+
+
+@pytest.fixture(autouse=True)
+def no_developer_kilo_config(request, empty_config_home, monkeypatch):
+    """Whitney in every test ignores the developer's own global Kilo config.
+
+    `whitney run` hands a developer's provider settings to Kilo and hides their
+    keys in what it saves. In a test those settings can cause a failure, and
+    pytest then prints the key (#221). Fixtures that model a user's config
+    (user_home, home_with_blocking_git_hooks) unset this to use their own. The
+    e2e tests are left alone: they run the developer's own Kilo.
+    """
+    if request.node.get_closest_marker("e2e") is None:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(empty_config_home))
 
 
 def blocking_git_hooks_home(home: Path) -> dict[str, str | None]:

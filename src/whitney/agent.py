@@ -38,6 +38,7 @@ from whitney.credentials import kilo_auth_path
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
+from whitney.steady_folders import SteadyFolder, own_temp, settle
 from whitney.version_managers import copy_global_versions, version_manager_env
 
 PROJECT_DIR = "project"
@@ -55,7 +56,7 @@ DOCKER_HOME = "/home/node"  # the sandbox image's unprivileged user (sandbox/Doc
 DOCKER_HOST_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "KILO_API_KEY")
 # Variables the run's config names as {env:NAME} are added to these.
 LOCAL_ENV_PASSTHROUGH = (
-    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "SHELL", "USER", "LOGNAME",
+    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "USER", "LOGNAME",
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
     "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
 )  # fmt: skip
@@ -399,7 +400,7 @@ class KiloHome:
 
 
 @contextlib.contextmanager
-def kilo_home(environ: Mapping[str, str] = os.environ) -> Iterator[KiloHome]:
+def kilo_home(environ: Mapping[str, str] = os.environ, inside: Path | None = None) -> Iterator[KiloHome]:
     """A temporary HOME for a local Kilo run, holding only a copy of the user's Kilo login and ~/.tool-versions.
 
     Kilo finds its global config, AGENTS.md, MCP servers and state through
@@ -410,8 +411,8 @@ def kilo_home(environ: Mapping[str, str] = os.environ) -> Iterator[KiloHome]:
     can be deleted, the copy included, still is. The env also names the user's
     version manager folders, so their shims still work (whitney.version_managers).
     """
-    # ignore_cleanup_errors: a process the agent left running can keep writing here (issue #125).
-    with tempfile.TemporaryDirectory(prefix="kilo-eval-home-", ignore_cleanup_errors=True) as temporary_home:
+    # Kilo writes this path near the start of the prompt, so its name repeats (whitney.steady_folders).
+    with SteadyFolder("kilo-eval-home-", inside=inside) as temporary_home:
         home = Path(temporary_home)
         secrets: list[str] = []
         login = kilo_auth_path(environ)
@@ -626,6 +627,12 @@ async def _run_kilo(
         return {"exit_code": 124, "events": "", "stderr": f"kilo run timed out after {timeout}s"}
 
 
+async def sandbox_project(sbox) -> Path:
+    """The sample's project folder on this machine, given a path that repeats from run to run (whitney.steady_folders)."""
+    settle(sbox)
+    return Path((await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip())
+
+
 async def _run_local(
     sbox, state: AgentState, model: str, auto: bool, env: dict | None, timeout: int,
     local_project_files: dict[str, str] | None, local_output_targets: dict[str, str] | None = None,
@@ -635,7 +642,7 @@ async def _run_local(
     if secrets:
         passed["secrets"] = secrets
     if local_project_files is None:
-        project_dir = Path((await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip())
+        project_dir = await sandbox_project(sbox)
         return await _run_local_process(project_dir, state, model, auto, env, timeout, **passed)
 
     with staged_project(local_project_files) as project_dir:
@@ -658,13 +665,14 @@ async def _run_local_process(
     """
     check_no_inherited_instructions(project_dir)
     run_env = env or {}
-    with kilo_home() as home:
+    with kilo_home(inside=project_dir.parent) as home:
         process_env = {
             **{name: os.environ[name] for name in LOCAL_ENV_PASSTHROUGH if name in os.environ},
             **run_env,
             **home.env,
             **isolated_git_env(project_dir),
             "PWD": str(project_dir),
+            "TMPDIR": own_temp(project_dir),
         }
         command = _kilo_command(state, model, auto, **(named or {}))
         run = await run_process(command, project_dir, process_env, timeout, "kilo run")
@@ -737,8 +745,7 @@ def staged_project(files: dict[str, str]) -> Iterator[Path]:
     Raises:
         ValueError: a path is absolute or climbs out with "..".
     """
-    # ignore_cleanup_errors: a process the agent left running can keep writing here (issue #125).
-    with tempfile.TemporaryDirectory(prefix="kilo-eval-", ignore_cleanup_errors=True) as temporary_dir:
+    with SteadyFolder("kilo-eval-") as temporary_dir:
         project_dir = Path(temporary_dir) / PROJECT_DIR
         project_dir.mkdir(parents=True)
         for relative, content in files.items():
@@ -786,29 +793,28 @@ async def run_process(
         name: how the timeout message names the command.
         stdin: passed to the subprocess; None inherits the caller's.
     """
-    process = await asyncio.create_subprocess_exec(
-        *command,
+    # Not asyncio's create_subprocess_exec. That gives us the process only once its output is connected, when it may
+    # have started a tool already, and a cancel before then kills the agent alone and leaves the tool (issue #222).
+    with subprocess.Popen(
+        command,
         cwd=cwd,
         env=env,
         stdin=stdin,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so a timeout can stop the tools it started too
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except TimeoutError:
-        # Killing only the agent would leave its tool commands holding the
-        # output pipes, and communicate() would wait for them, past the timeout.
-        _kill_with_its_commands(process)
-        await process.communicate()
-        return {"exit_code": 124, "events": "", "stderr": f"{name} timed out after {timeout}s"}
-    except BaseException:
-        # Cancelled: Ctrl-C, an Inspect time limit, or another sample's error.
-        # The agent is in its own session, so Ctrl-C never reaches it; left
-        # alone it would keep running tools and calling the model.
-        _kill_with_its_commands(process)
-        raise
+    ) as process:
+        try:
+            stdout, stderr = await asyncio.wait_for(_output(process), timeout=timeout)
+        except TimeoutError:
+            _kill_with_its_commands(process)
+            return {"exit_code": 124, "events": "", "stderr": f"{name} timed out after {timeout}s"}
+        except BaseException:
+            # Cancelled: Ctrl-C, an Inspect time limit, or another sample's error.
+            # The agent is in its own session, so Ctrl-C never reaches it; left
+            # alone it would keep running tools and calling the model.
+            _kill_with_its_commands(process)
+            raise
     # A tool the agent started can outlive it, such as a build still writing
     # into the run's temporary HOME, which then can't be removed (issue #125).
     _kill_process_group(process.pid)
@@ -819,7 +825,23 @@ async def run_process(
     }
 
 
-def _kill_with_its_commands(process: asyncio.subprocess.Process) -> None:
+async def _output(process: subprocess.Popen) -> tuple[bytes, bytes]:
+    """All that `process` writes to stdout and stderr, once it has ended and nothing it started holds either open."""
+
+    async def read(pipe) -> bytes:
+        reader = asyncio.StreamReader()
+        connect = asyncio.get_running_loop().connect_read_pipe
+        transport, _ = await connect(lambda: asyncio.StreamReaderProtocol(reader), pipe)
+        with contextlib.closing(transport):
+            return await reader.read()
+
+    stdout, stderr = await asyncio.gather(read(process.stdout), read(process.stderr))
+    while process.poll() is None:  # not process.wait in a thread: asyncio has few, and other runs may need them
+        await asyncio.sleep(0.01)
+    return stdout, stderr
+
+
+def _kill_with_its_commands(process: subprocess.Popen) -> None:
     """Kill a harness, and every command below it, whichever process group each is in.
 
     Claude Code runs each shell command in a session of its own. Once the
@@ -831,7 +853,7 @@ def _kill_with_its_commands(process: asyncio.subprocess.Process) -> None:
     def kill() -> None:
         groups = [process.pid]
         try:
-            if process.returncode is None:  # once it has ended, its pid may be another program's
+            if process.poll() is None:  # once it has ended, its pid may be another program's
                 _kill_process_group(process.pid, signal.SIGSTOP)  # so that it starts no more meanwhile
                 groups += _groups_below(process.pid)
         finally:

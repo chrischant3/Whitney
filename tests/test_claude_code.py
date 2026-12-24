@@ -79,7 +79,7 @@ class FakeSandbox:
 
 
 @pytest.fixture
-def fake_claude(tmp_path, monkeypatch):
+def fake_claude(tmp_path, monkeypatch, private_temp):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "claude").write_text(FAKE_CLAUDE)
@@ -431,7 +431,7 @@ def test_claudes_environment_holds_nothing_but_what_the_runner_gives_it(fake_cla
     _run(claude_code(model=MODEL))
 
     names = set((fake_claude.project / "env_names.txt").read_text().split())
-    expected = {"PATH", "HOME", "PWD", "ANTHROPIC_API_KEY", "GIT_CEILING_DIRECTORIES", *ISOLATED_GIT_ENV}
+    expected = {"PATH", "HOME", "PWD", "TMPDIR", "CLAUDE_CODE_TMPDIR", "ANTHROPIC_API_KEY", "GIT_CEILING_DIRECTORIES", *ISOLATED_GIT_ENV}
     assert names - {"SHLVL", "_"} == expected
 
 

@@ -18,6 +18,8 @@ from inspect_ai.util import EarlyStop
 
 from whitney.agent import RUN_STORE_KEY
 
+CACHING_GUIDE = "https://github.com/chrischant3/Whitney/blob/main/docs/prompt-caching.md"
+WORKING_CACHE = 0.75  # of what a log's runs sent again, working routes gave 0.80 or more (docs/results/2026-12-24-shared-prompt-cache.md)
 SUBSCRIPTION_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
 CAP_KEY = "cost_cap"  # in the metadata of each task of a run that has a cap: its amount, and an ID the run's tasks share
 UNPRICED_RUNS = 3  # once this many agent runs have finished and none recorded a cost, a cap can't be applied
@@ -25,10 +27,16 @@ UNPRICED_RUNS = 3  # once this many agent runs have finished and none recorded a
 
 @dataclass(frozen=True)
 class RunCost:
-    """One agent run's cost in US dollars, or None if it recorded none, and whether it used a Kilo subagent."""
+    """One agent run's cost in US dollars, or None if it recorded none, and whether it used a Kilo subagent.
+
+    `resent` is how many prompt tokens its requests repeated from the request
+    before, and `cached` how many of those came from the provider's cache.
+    """
 
     usd: float | None
     subagent: bool
+    resent: float = 0
+    cached: float = 0
 
 
 def run_cost(events: str) -> float | None:
@@ -42,18 +50,22 @@ def run_cost(events: str) -> float | None:
     steps, session = 0.0, 0.0
     for event in _events(events):
         if event.get("type") == "step_finish":
-            steps += _dollars(_part(event).get("cost"))
+            steps += _amount(_part(event).get("cost"))
         elif event.get("type") == "result":
-            session = _dollars(event.get("total_cost_usd")) or session
+            session = _amount(event.get("total_cost_usd")) or session
     return steps or session or None
 
 
 def render_cost_markdown(logs: list) -> str:
-    """The report's Cost section for these logs: the total, the average and what they leave out. Empty if no run recorded a cost."""
+    """The report's Cost section for these logs: the total, the average, what they leave out and how well prompts were cached.
+
+    Empty if no run recorded a cost or sent a prompt twice.
+    """
     runs = [run for log in logs for run in _runs(log)]
     priced = [run.usd for run in runs if run.usd is not None]
+    caching = _caching(runs)
     if not priced:
-        return ""
+        return f"## Cost\n\nNo run recorded a cost. {caching}\n" if caching else ""
     unpriced, subagents = len(runs) - len(priced), _subagents(runs)
     unfinished = sum(log.status != "success" for log in logs)
     total = f"{'at least ' if unpriced or subagents or unfinished else ''}{_shown(sum(priced))}"
@@ -71,7 +83,7 @@ def render_cost_markdown(logs: list) -> str:
         text += f" {unfinished} {'task' if unfinished == 1 else 'tasks'} didn't finish cleanly, so some runs may be missing from this."
     if any(_on_subscription(log) for log in logs):
         text += " These runs used a Claude subscription, so this counts against its usage limits and isn't a bill."
-    return f"## Cost\n\n{text}\n"
+    return f"## Cost\n\n{text}\n" + (f"\n{caching}\n" if caching else "")
 
 
 def render_estimate(runs: int, logs: Iterable, *, target: str, model: str, log_dir: str) -> str:
@@ -82,10 +94,12 @@ def render_estimate(runs: int, logs: Iterable, *, target: str, model: str, log_d
     count = f"{runs} agent {'run' if runs == 1 else 'runs'}"
     matching = [run for log in logs if _ran(log) == (target, model) for run in _runs(log)]
     earlier = [run for run in matching if run.usd is not None]
+    caching = _caching(matching, only_poor=True)
+    advice = f" {caching} If you have fixed it since, estimate from a new --log-dir." if caching else ""
     if not earlier:
         return (
             f"{count}. No cost estimate: no earlier run of {model} on {target} in {log_dir} recorded a cost. "
-            "Make a small run first, with --limit 1 --epochs 1, then estimate again."
+            f"Make a small run first, with --limit 1 --epochs 1, then estimate again.{advice}"
         )
     average = sum(run.usd for run in earlier) / len(earlier)
     text = (
@@ -97,7 +111,9 @@ def render_estimate(runs: int, logs: Iterable, *, target: str, model: str, log_d
         missing.append(f"{subagents} of them used a subagent, whose cost Kilo doesn't report")
     if unpriced := len(matching) - len(earlier):
         missing.append(f"{unpriced} more recorded no cost, such as a run that timed out")
-    return f"{text} It may be low: {', and '.join(missing)}." if missing else text
+    if missing:
+        text += f" It may be low: {', and '.join(missing)}."
+    return text + advice
 
 
 class CostCap:
@@ -210,7 +226,43 @@ def _runs(log: object) -> Iterator[RunCost]:
         run = (getattr(sample, "store", None) or {}).get(RUN_STORE_KEY)
         events = run.get("events") if isinstance(run, dict) else None
         events = events if isinstance(events, str) else ""
-        yield RunCost(run_cost(events), any(_ran_subagent(event) for event in _events(events)))
+        yield RunCost(run_cost(events), any(_ran_subagent(event) for event in _events(events)), *_sent_again(events))
+
+
+def _sent_again(events: str) -> tuple[float, float]:
+    """How many prompt tokens a Kilo run's requests repeated from the one before, and how many of those the cache gave.
+
+    Each step sends the whole conversation again. The first repeats nothing,
+    and one after Kilo has shortened the conversation repeats at most itself.
+    """
+    before = resent = cached = 0.0
+    for event in _events(events):
+        if event.get("type") == "step_finish":
+            tokens = _dict(_part(event).get("tokens"))
+            cache = _dict(tokens.get("cache"))
+            read = _amount(cache.get("read"))
+            prompt = _amount(tokens.get("input")) + read + _amount(cache.get("write"))
+            again = min(before, prompt)
+            before, resent, cached = prompt, resent + again, cached + min(read, again)
+    return resent, cached
+
+
+def _caching(runs: list[RunCost], *, only_poor: bool = False) -> str:
+    """How much of what these runs sent again the provider's cache gave, and where to read up if that's little.
+
+    Empty if they sent nothing twice, which says nothing about the route, or
+    with only_poor if the cache works.
+    """
+    resent, cached = sum(run.resent for run in runs), sum(run.cached for run in runs)
+    if not resent or (only_poor and cached / resent >= WORKING_CACHE):
+        return ""
+    text = (
+        f"Each step of a run sends the whole conversation again: {int(100 * cached / resent)}% of what these runs sent again came from the provider's "
+        "prompt cache. That cache reuses the reading of a prompt, not an answer, so it changes the price."
+    )
+    if cached / resent < WORKING_CACHE:
+        text += f" A route that caches prompts well gives nearly all of it, at a small part of the price. How to fix it: {CACHING_GUIDE}"
+    return text
 
 
 def _ran_subagent(event: dict) -> bool:
@@ -257,8 +309,8 @@ def _dict(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _dollars(value: object) -> float:
-    """`value` as dollars, or 0 for anything that isn't a positive, finite number. bool is an int, and isn't a price."""
+def _amount(value: object) -> float:
+    """`value` as a number of dollars or tokens, or 0 for anything that isn't a positive, finite number. bool is an int, and isn't a price."""
     usable = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
     return float(value) if usable else 0.0
 
