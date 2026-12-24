@@ -21,6 +21,11 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 - **A script that's executable in your project or fixture is executable in the run.** Whitney dropped the bit, so an agent that ran a skill's script by its path got `Permission denied`, on both targets. A skill that runs its own scripts can score higher now, so don't compare its results with older ones.
 - **`jq` is in the Claude Code image,** for the scripts that read JSON with it. The image has a new name, so the next Docker run builds it.
 
+### Fixed
+
+- **Stopping a run just as an agent starts stops its commands too.** Ctrl-C, `kill` or a closed terminal in the few milliseconds a local run's agent takes to start stopped the agent, but could leave a command it had already started running. *(Issue #222.)*
+- **A local run ends at its time limit.** If the agent had finished but left something in the background that held its output open, such as a dev server, the run went on past its limit until that ended. It is recorded as timed out, as before. *(Issue #222.)*
+
 ## 0.3.0
 
 Whitney can now test Claude Code's skills, agents and permission rules, as it could Kilo's. It gains checks on what the agent ran, read and said, a guide to evaluating a skill, a Python API, and what a run costs. This release changes how some runs are graded, and can stop a `claude-code` run that used to pass, so read the next section before you upgrade. Before 1.0.0 that bumps the minor part, not the major ([release checklist](docs/release-checklist.md), step 5).

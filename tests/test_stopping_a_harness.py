@@ -42,14 +42,21 @@ async def _run(folder, timeout: int, harness: str = HARNESS) -> dict:
     return await run_process(["bash", "-c", harness], folder, {"PATH": "/usr/bin:/bin"}, timeout, "the harness")
 
 
-async def _run_and_cancel(folder, harness: str = HARNESS, ctrl_c: bool = False) -> None:
-    """Start the harness, and cancel the run, or press Ctrl-C, once its deepest command is under way."""
-    run = asyncio.create_task(_run(folder, HANGS_FOR, harness))
+async def _deepest_is_under_way(folder) -> None:
     while not ((folder / "deepest").exists() and (folder / "deepest").read_text()):
         await asyncio.sleep(0.02)
+
+
+async def _run_and_cancel(folder, harness: str = HARNESS, ctrl_c: bool = False, until_it_ends: bool = False) -> None:
+    """Start the harness, and cancel the run, or press Ctrl-C, once its deepest command is under way."""
+    run = asyncio.create_task(_run(folder, HANGS_FOR, harness))
+    await _deepest_is_under_way(folder)
     if ctrl_c:
         signal.raise_signal(signal.SIGINT)
     else:
+        run.cancel()
+    while until_it_ends and not run.done():
+        await asyncio.sleep(0)
         run.cancel()
     await run
 
@@ -66,6 +73,43 @@ def test_a_cancelled_harness_takes_its_commands_with_it(tmp_path):
     assert _left(tmp_path) == []
 
 
+@pytest.fixture
+def slow_start(tmp_path, monkeypatch):
+    """The harness's output not connected until a while after its deepest command is under way.
+
+    Connecting it takes a few milliseconds, in which the harness is already running (#222).
+    """
+    connect = asyncio.BaseEventLoop.connect_read_pipe
+
+    async def slowly(*args):
+        await _deepest_is_under_way(tmp_path)
+        await asyncio.sleep(0.5)
+        return await connect(*args)
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "connect_read_pipe", slowly)
+
+
+@pytest.mark.parametrize("until_it_ends", [False, True], ids=["once", "again-and-again-as-inspect-does"])
+def test_a_harness_cancelled_while_it_is_being_started_takes_its_commands_with_it(tmp_path, slow_start, until_it_ends):
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_run_and_cancel(tmp_path, until_it_ends=until_it_ends))
+
+    assert _left(tmp_path) == []
+
+
+def test_a_harness_being_started_when_asyncio_is_interrupted_takes_its_commands_with_it(tmp_path, slow_start):
+    """As when `kill` stops a run whose shell has Ctrl-C ignored: asyncio then cancels all it is doing, the start included."""
+    async def run_and_interrupt():
+        run = asyncio.create_task(_run(tmp_path, HANGS_FOR))  # kept, or Python may collect it
+        await _deepest_is_under_way(tmp_path)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(run_and_interrupt())
+
+    assert _left(tmp_path) == []
+
+
 def test_a_harness_that_times_out_takes_its_commands_with_it(tmp_path):
     started = time.monotonic()
 
@@ -74,6 +118,48 @@ def test_a_harness_that_times_out_takes_its_commands_with_it(tmp_path):
     assert ended == {"exit_code": 124, "events": "", "stderr": "the harness timed out after 1s"}
     assert time.monotonic() - started < 20  # it doesn't wait for the commands, which hold the harness's output open
     assert _left(tmp_path) == []
+
+
+def test_a_harness_that_closes_its_output_first_still_runs_to_its_end(tmp_path):
+    ended = asyncio.run(_run(tmp_path, HANGS_FOR, "echo done; exec >&- 2>&-; sleep 0.5; exit 3"))
+
+    assert ended == {"exit_code": 3, "events": "done\n", "stderr": ""}
+
+
+def test_a_harness_that_closes_its_output_first_can_still_time_out(tmp_path):
+    ended = asyncio.run(_run(tmp_path, 1, f"echo $$ > harness; exec >&- 2>&-; sleep {HANGS_FOR}"))
+
+    assert ended["exit_code"] == 124
+    assert not outlives((tmp_path / "harness").read_text().strip())
+
+
+def test_a_run_ends_at_its_time_limit_whatever_still_holds_its_output_open(tmp_path):
+    """A command left in the background can't be found once the harness has ended, so it runs on, but isn't waited for."""
+    started = time.monotonic()
+
+    ended = asyncio.run(_run(tmp_path, 1, f"set -m; sleep {HANGS_FOR} & echo $! > deepest"))
+
+    assert ended["exit_code"] == 124
+    assert time.monotonic() - started < 20
+    os.kill(int((tmp_path / "deepest").read_text()), signal.SIGKILL)
+
+
+def test_a_harness_that_fills_one_output_before_the_other_isnt_held_up(tmp_path):
+    fill = "head -c 200000 /dev/zero"  # more than a pipe holds, so the harness waits until it is read
+
+    ended = asyncio.run(_run(tmp_path, HANGS_FOR, f"{fill} >&2; {fill}; {fill} >&2"))
+
+    assert (ended["exit_code"], len(ended["events"]), len(ended["stderr"])) == (0, 200_000, 400_000)
+
+
+def test_a_run_that_times_out_doesnt_spoil_the_next(tmp_path):
+    async def one_after_the_other():
+        return [await _run(tmp_path, 1, f"sleep {HANGS_FOR}"), await _run(tmp_path, HANGS_FOR, "echo hi")]
+
+    first, second = asyncio.run(one_after_the_other())
+
+    assert first["exit_code"] == 124
+    assert second == {"exit_code": 0, "events": "hi\n", "stderr": ""}
 
 
 def test_other_programs_are_left_running(tmp_path):
@@ -234,7 +320,8 @@ def test_a_harness_that_has_ended_isnt_looked_up(tmp_path, ps):
     try:
         asyncio.run(_run(tmp_path, 1, "echo $$ > harness; set -m; sleep 3 &"))
 
-        assert other.poll() is None
+        with pytest.raises(subprocess.TimeoutExpired):  # it is still running once a kill has had time to end it
+            other.wait(0.5)
     finally:
         other.kill()
         other.wait()
