@@ -248,7 +248,8 @@ async def _container_version(sbox) -> str | None:
 
 
 def _claude_command(model_id: str, harness_permissions: dict[str, list[str]], thinking: bool) -> list[str]:
-    settings = {"permissions": harness_permissions, **(capture.CLAUDE_CODE_THINKING if thinking else {})}
+    # A skill or a fixture can bring hooks of its own, which run commands on this machine with the API key in reach.
+    settings = {"permissions": harness_permissions, "disableAllHooks": True, **(capture.CLAUDE_CODE_THINKING if thinking else {})}
     return [
         "claude", "-p",
         "--setting-sources", "project",
