@@ -325,6 +325,22 @@ def test_a_claude_code_project_path_stages_its_claude_md_and_names_what_it_left_
     assert load(dataset).metadata["not_staged"] == []
 
 
+def test_the_projects_claude_code_hooks_are_recorded_for_the_report(tmp_path):
+    dataset = tmp_path / "dataset"
+    write_task(dataset)
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / "CLAUDE.md").write_text("- Team rule\n")
+    (project / ".claude/settings.json").write_text('{"hooks": {"PreToolUse": [{"matcher": "Edit|Write"}]}}')
+    (project / "AGENTS.md").write_text("- Team rule\n")
+    (project / "kilo.jsonc").write_text("{}\n")
+    claude_code = {"target": "claude-code", "model": "anthropic/claude-haiku-4-5"}
+
+    assert load(dataset, **claude_code, project_path=str(project)).metadata["project_hooks"] == [("PreToolUse", "Edit|Write")]
+    assert load(dataset, **claude_code).metadata["project_hooks"] == []
+    assert load(dataset, project_path=str(project)).metadata["project_hooks"] == []  # kilo
+
+
 def test_a_claude_code_baseline_names_no_rename(tmp_path):
     dataset = tmp_path / "dataset"
     write_task(dataset)

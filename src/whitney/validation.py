@@ -62,7 +62,15 @@ from whitney.evalfile import (
     location,
     under_test,
 )
-from whitney.project_files import AGENTS_MD, CLAUDE_PERMISSIONS, CLAUDE_SETTINGS, load_project_files_for, not_staged_reason
+from whitney.project_files import (
+    AGENTS_MD,
+    CLAUDE_PERMISSIONS,
+    CLAUDE_SETTINGS,
+    hooks_left_out,
+    load_project_files_for,
+    not_staged_reason,
+    project_hooks,
+)
 from whitney.target_names import TARGETS
 from whitney.static_checks import parse_jsonc
 from whitney.setup_steps import NOTHING_PENDING, GitCommitParams, PENDING_DIR, PROJECT_DIR, SETUP_STEPS, order_problems, pending_problem
@@ -1118,6 +1126,12 @@ def claude_wildcard_warnings(eval_files: list[EvalFile]) -> list[Problem]:
         if not _claude_form_problem(params) and "*" in params["pattern"][:-1]
         and (params["action"], params["pattern"]) not in CLAUDE_CAPTURED_WILDCARDS
     ]
+
+
+def hook_warnings(eval_files: list[EvalFile], project_path: Path) -> list[Problem]:
+    """Warn that a claude-code run of `eval_files` leaves out the hooks in the project's settings; none without a file to run (#85)."""
+    hooks = project_hooks("claude-code", project_path)
+    return [Problem(Path(project_path) / CLAUDE_SETTINGS, "hooks", hooks_left_out(hooks))] if hooks and eval_files else []
 
 
 def untracked_instruction_warnings(eval_files: list[EvalFile], project_path: Path, *, evals_path: Path | None = None) -> list[Problem]:

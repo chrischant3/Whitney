@@ -1124,6 +1124,12 @@ Files an instruction file imports with `@path` are copied too, with the files th
 
 `.claude/settings.json` is copied cut down to the `allow`, `ask` and `deny` lists of its `permissions` block, so the project's rules are in the run, and nothing else in the file is: a `defaultMode` or `additionalDirectories` there can't widen what the run may do on your machine. Every Claude Code run also turns all hooks off (`disableAllHooks`), so none runs from a skill's or agent's front matter, or from a fixture's own `.claude/settings.json`, either. A skill's `allowed-tools` still counts, as it does for your team: a tool it names runs in a scenario whose `harness_permissions` doesn't allow it, unless `deny` lists it ([results](results/2026-12-23-hooks-off.md)). A variant can `set` those three lists, each as a whole, and nothing else in the file. Claude Code ignores the `allow` rules there, because the eval's project isn't a trusted folder ([`permission_held` on Claude Code](#permission_held-on-claude-code)), so in practice the project's `deny` and `ask` rules apply. A project with only a `permissions` block needs no instruction file either. The file isn't copied at all when it is a symlink, is under the evals path, has no `permissions` key, isn't a JSON object, or has a `permissions` that isn't an object. The rest of `.claude/`, such as commands, isn't copied.
 
+When the project's `.claude/settings.json` has hooks, the report says above its tables which ones the run left out, and `whitney validate` gives the same line as a warning, which doesn't change its exit code:
+
+> **Hooks:** this project's hooks would have run here; results exclude them: `PreToolUse` with matcher `Bash`, `UserPromptSubmit`.
+
+So a rule that a hook enforces for your team can look weaker in the results than it is. The line names every hook in that file, whether or not a scenario could set it off, and even when the file also sets `disableAllHooks`. It doesn't cover hooks in `.claude/settings.local.json`, in a skill's or an agent's front matter, or in a settings file reached through a symlink, which Whitney doesn't read.
+
 The report's "Not Staged" table names each file the runs didn't use, with a short reason after it:
 - an `AGENTS.md` beside a `CLAUDE.md` ("Claude Code doesn't read AGENTS.md beside a CLAUDE.md");
 - an instruction file that is "a symlink or outside the project";

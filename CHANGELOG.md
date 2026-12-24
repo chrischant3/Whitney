@@ -2,6 +2,12 @@
 
 What changed in each release, and what anyone who forks Whitney or runs it in CI must update.
 
+## Unreleased
+
+### New
+
+- **The report and `whitney validate` say when a project's hooks were left out.** Whitney doesn't run the hooks in a project's `.claude/settings.json`, so a rule only a hook enforces looks weaker in a `claude-code` run than it is. The report now says so once, above its tables, and `whitney validate` gives the same line as a warning, each naming the hooks' events and matchers. No exit code changes. *(Issue #85.)*
+
 ## 0.3.0
 
 Whitney can now test Claude Code's skills, agents and permission rules, as it could Kilo's. It gains checks on what the agent ran, read and said, a guide to evaluating a skill, a Python API, and what a run costs. This release changes how some runs are graded, and can stop a `claude-code` run that used to pass, so read the next section before you upgrade. Before 1.0.0 that bumps the minor part, not the major ([release checklist](docs/release-checklist.md), step 5).

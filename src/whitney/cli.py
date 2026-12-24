@@ -76,6 +76,7 @@ from whitney.report import (
     render_errored_markdown,
     render_harbor_markdown,
     render_header,
+    render_hooks_left_out,
     render_ifevalcode_markdown,
     render_markdown,
     replaced_minimums,
@@ -87,6 +88,7 @@ from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
 from whitney.validation import (
     ValidationResult,
     claude_wildcard_warnings,
+    hook_warnings,
     permission_warnings,
     skill_copy_warnings,
     skill_warnings,
@@ -326,7 +328,8 @@ def validate(
     about permission rules (validation.permission_warnings), and about a
     declared variant that leaves a copy of its skill staged
     (validation.skill_copy_warnings). For the claude-code target it warns
-    about a rule with a wildcard before its end
+    about the project's hooks, which a run leaves out
+    (validation.hook_warnings), about a rule with a wildcard before its end
     (validation.claude_wildcard_warnings) and about staged files a setup
     leaves untracked (validation.untracked_instruction_warnings). Nothing
     is printed.
@@ -360,6 +363,7 @@ def validate(
             result.warnings += permission_warnings(applicable, project, evals_path=evals)
             result.warnings += skill_copy_warnings(applicable, project, evals_path=evals)
         if each == "claude-code":
+            result.warnings += hook_warnings(applicable, project)
             result.warnings += claude_wildcard_warnings(applicable)
             result.warnings += untracked_instruction_warnings(applicable, project, evals_path=evals)
     return result
@@ -1084,10 +1088,11 @@ def render_report(
     The gate fails on an Inspect log that isn't `success`, on any eval file
     whose template falls short (report.check_thresholds), on any `expected`
     eval file no log was read for, so a run that left no logs never passes,
-    and on `stopped`. The report is the header (target, model, versions,
-    eval files, any replaced minimum and a changed min_conclusive), one
-    table per eval file, the runs that errored (report.render_errored_markdown),
-    what the runs cost (costs.render_cost_markdown),
+    and on `stopped`. The report is the header (target, model, the hooks
+    left out, versions, eval files, any replaced minimum and a changed
+    min_conclusive), one table per eval file, the runs that errored
+    (report.render_errored_markdown), what the runs cost
+    (costs.render_cost_markdown),
     the IFEvalCode and Harbor tables if those ran, the
     files not run for this target and those --only left out, how to improve
     each file under test (whitney.improve, or one line naming the error if
@@ -1142,7 +1147,7 @@ def render_report(
     header = render_header(logs, evals_path, min_rates)
     if min_conclusive != MIN_CONCLUSIVE:
         header += f"Minimum conclusive share for this run: {min_conclusive:g} (default {MIN_CONCLUSIVE:g}).\n\n"
-    report = f"Target: `{target}` · Model: `{model}`\n\n" + header + report
+    report = f"Target: `{target}` · Model: `{model}`\n\n" + render_hooks_left_out(logs) + header + report
     if problems:
         report += "\n## Problems\n\n" + "\n".join(f"- {p}" for p in problems) + "\n"
     return report, problems

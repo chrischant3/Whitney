@@ -15,6 +15,7 @@ from whitney.project_files import (
     files_renamed,
     load_project_files_for,
     load_template_files,
+    project_hooks,
     without_instructions,
 )
 
@@ -166,6 +167,7 @@ def bigcodebench_hard_complete(
             "renamed": files_renamed(target, project_path, project_files) if project_path else {},
             "not_staged": files_not_staged(target, project_path, evals_path=shipped_evals.EVALS_DIR) if project_path else [],
             "not_staged_reasons": files_not_staged_reasons(target, project_path, evals_path=shipped_evals.EVALS_DIR) if project_path else {},
+            "project_hooks": project_hooks(target, project_path) if project_path else [],
             "harness_permissions": HARBOR_PERMISSIONS[target],
             "evaluation_preamble": HARBOR_OUTPUT_ADAPTATION,
             "dataset_source": str(local_dataset),

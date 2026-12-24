@@ -215,6 +215,19 @@ def test_a_claude_code_project_path_stages_its_claude_md_and_names_what_it_left_
     assert ifevalcode(target="kilo", model=MODEL, samples_per_language=1).metadata["not_staged"] == []
 
 
+def test_the_projects_claude_code_hooks_are_recorded_for_the_report(tmp_path, fake_ifevalcode):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / "CLAUDE.md").write_text("- Team rule\n")
+    (tmp_path / ".claude/settings.json").write_text('{"hooks": {"PreToolUse": [{"matcher": "Edit|Write"}]}}')
+    (tmp_path / "AGENTS.md").write_text("- Team rule\n")
+    (tmp_path / "kilo.jsonc").write_text("{}\n")
+    claude_code = {"target": "claude-code", "model": "anthropic/claude-haiku-4-5", "samples_per_language": 1}
+
+    assert ifevalcode(**claude_code, project_path=str(tmp_path)).metadata["project_hooks"] == [("PreToolUse", "Edit|Write")]
+    assert ifevalcode(**claude_code).metadata["project_hooks"] == []
+    assert ifevalcode(target="kilo", model=MODEL, samples_per_language=1, project_path=str(tmp_path)).metadata["project_hooks"] == []
+
+
 def test_a_claude_code_baseline_names_no_rename(tmp_path, fake_ifevalcode):
     (tmp_path / "CLAUDE.md").write_text("- Team rule\n")
     task = ifevalcode(
