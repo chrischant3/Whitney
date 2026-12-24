@@ -11,6 +11,7 @@ def _phase():
 
 def pytest_sessionstart(session):
     session.config._started = time.time()
+    _tests.clear()  # mutmut's own runs share one process
 
 
 def pytest_report_teststatus(report):
