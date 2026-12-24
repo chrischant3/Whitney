@@ -1,4 +1,4 @@
-"""The order a mutant's tests run in, and what mutmut is told about them (tests/mutmut_runs.py, #161).
+"""What makes mutmut's runs quicker, and that it changes nothing they find (tests/mutmut_runs.py, #161).
 
 Each test here runs a small suite in a pytest of its own, as mutmut runs a mutant's tests: in the order
 mutmut gives them, stopping at the first failure. MUTANT_UNDER_TEST names the mutant, and the suite's
@@ -54,9 +54,10 @@ def suite(tmp_path):
         command = [sys.executable, "-m", "pytest", "--rootdir=.", "-x", "-q", "-p", "no:cacheprovider", *tests]
         result = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
         assert "INTERNALERROR" not in result.stdout + result.stderr
+        run.printed.append(result.stdout)
         return result.returncode, (tmp_path / "ran.txt").read_text().strip()
 
-    run.folder = tmp_path
+    run.folder, run.printed = tmp_path, []
     return run
 
 
@@ -89,10 +90,45 @@ def test_what_caught_one_functions_mutants_does_not_change_anothers_order(suite)
     assert suite("whitney.cli.x_parse__mutmut_2") == (1, "a b c")
 
 
-@pytest.mark.parametrize("run", [None, "", "stats", "list_all_tests", "fail"], ids=["plain", "clean", "stats", "listing", "forced-fail"])
+@pytest.mark.parametrize("run", [None, "stats", "list_all_tests"], ids=["plain", "stats", "listing"])
 def test_a_run_with_no_mutant_keeps_the_order_it_was_given_and_records_nothing(suite, run):
     assert suite(run, "d", "b", "a", "c") == (0, "d b a c")
     assert not (suite.folder / "killers").exists()
+
+
+# The clean run, which mutmut starts with MUTANT_UNDER_TEST empty.
+
+
+def test_the_clean_run_shares_the_tests_between_the_cores_and_runs_each_once(suite):
+    (suite.folder / "test_it.py").write_text(SUITE + """
+@pytest.mark.parametrize("n", range(20))
+def test_many(n):
+    ran(f"many-{n}", seconds=0.05)
+    Path(f"process-{os.getpid()}").touch()
+""")
+
+    code, ran = suite("")
+
+    assert code == 0
+    assert sorted(ran.split()) == sorted(["a", "b", "c", "d", *(f"many-{n}" for n in range(20))])
+    assert len(list(suite.folder.glob("process-*"))) == min(os.cpu_count(), 20)
+
+
+def test_a_test_that_fails_in_the_clean_run_stops_mutmut_and_is_named(suite):
+    (suite.folder / "test_it.py").write_text(SUITE + "\ndef test_broken(): assert 'left' == 'right'\n")
+
+    code, _ = suite("")
+
+    assert code == 1
+    assert "FAILED test_it.py::test_broken - AssertionError: assert 'left' == 'right'" in suite.printed[-1]
+
+
+def test_a_test_that_kills_its_process_in_the_clean_run_does_not_pass_for_clean(suite):
+    (suite.folder / "test_it.py").write_text(SUITE + "\ndef test_dies(): os._exit(3)\n")
+
+    code, _ = suite("")
+
+    assert code == 3
 
 
 def test_a_slow_test_that_catches_mutants_does_not_keep_out_a_quick_one_not_tried_yet(suite):
@@ -203,6 +239,40 @@ def stats(tmp_path) -> tuple[dict[str, float], dict[str, list[str]]]:
     """How long mutmut thinks each test takes, and which tests it thinks reach each function."""
     printed = _run_in_a_project(tmp_path, STATS_SUITE, RUN_STATS)
     return json.loads(printed.split("STATS", 1)[1].splitlines()[0])
+
+
+# To check that a broken function fails a test, mutmut runs the whole suite until one does.
+FORCED_FAIL_SUITE = """
+import os
+from mutmut.stats import record_trampoline_hit
+
+def ran(name):
+    with open("ran.txt", "a") as file:
+        file.write(name + " ")
+
+def test_a_script(): ran("script")
+def test_a_document(): ran("document")
+def test_a_function():
+    ran("function")
+    record_trampoline_hit("whitney.cli.x_parser", caller=None)
+    assert os.environ["MUTANT_UNDER_TEST"] != "fail"
+"""
+RUN_FORCED_FAIL = """
+from mutmut.mutation.trampoline import set_mutant_under_test
+from mutmut.runners.harness import PytestRunner
+runner = PytestRunner()
+set_mutant_under_test("stats")
+assert runner.run_stats(tests=[]) == 0
+open("mutants/ran.txt", "w").close()
+set_mutant_under_test("fail")
+assert runner.run_forced_fail() == 1
+"""
+
+
+def test_the_forced_fail_run_starts_with_the_tests_that_reach_a_function(tmp_path):
+    _run_in_a_project(tmp_path, FORCED_FAIL_SUITE, RUN_FORCED_FAIL)
+
+    assert (tmp_path / "mutants" / "ran.txt").read_text() == "function "
 
 
 # mutmut runs its stats and clean runs in the process it then forks each mutant's from.
