@@ -1,4 +1,4 @@
-"""A stand-in for the Anthropic API on 127.0.0.1, so the container tests call no model and cost nothing.
+"""A stand-in for the Anthropic API, or a proxy that speaks OpenAI's chat format, on 127.0.0.1, so the container tests cost nothing.
 
 It makes the tool calls it is given, one a turn, then replies with what each
 one returned. An eval's `reply_contains` checks can then judge what the tools
@@ -18,7 +18,7 @@ class ScriptedModel:
 
     Args:
         calls: the script.
-        others: what a model says at once, with no script, by the start of its name. A subagent's own model, say.
+        others: what a model says at once, with no script, by a part of its name. A subagent's own model, say.
 
     Attributes:
         url: what ANTHROPIC_BASE_URL should be.
@@ -46,7 +46,7 @@ class ScriptedModel:
         if not request.get("tools"):
             return [_text("A title")]  # a harness names its session with a call of its own
         for name, says in self.others.items():
-            if request["model"].startswith(name):
+            if name in request["model"]:
                 return [_text(says)]
         results = [block for message in request["messages"] for block in _blocks(message) if block["type"] == "tool_result"]
         if len(results) < len(self.calls):
@@ -74,6 +74,9 @@ def _handler(model: ScriptedModel) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             request = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            if self.path.endswith("/chat/completions"):
+                self._send("application/json", json.dumps(_chat_completion(request, model.reply(_from_chat(request)))))
+                return
             blocks = model.reply(request)
             stop = "tool_use" if blocks[0]["type"] == "tool_use" else "end_turn"
             message = {
@@ -112,3 +115,23 @@ def _events(message: dict) -> list[dict]:
         {"type": "message_delta", "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None}, "usage": {"output_tokens": USAGE["output_tokens"]}},
         {"type": "message_stop"},
     ]
+
+
+def _from_chat(request: dict) -> dict:
+    """A chat completions request as `reply` reads one: only its tool results matter."""
+    results = [{"type": "tool_result", "content": message["content"]} for message in request["messages"] if message["role"] == "tool"]
+    return {**request, "messages": [{"content": results}]}
+
+
+def _chat_completion(request: dict, blocks: list[dict]) -> dict:
+    """The answer to a chat completions request that says or calls what `blocks` do."""
+    [block] = blocks
+    message: dict = {"role": "assistant", "content": block.get("text")}
+    if block["type"] == "tool_use":
+        function = {"name": block["name"], "arguments": json.dumps(block["input"])}
+        message["tool_calls"] = [{"id": block["id"], "type": "function", "function": function}]
+    return {
+        "id": "chat_scripted", "object": "chat.completion", "created": 1, "model": request["model"],
+        "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if "tool_calls" in message else "stop"}],
+        "usage": {"prompt_tokens": USAGE["input_tokens"], "completion_tokens": USAGE["output_tokens"], "total_tokens": sum(USAGE.values())},
+    }  # fmt: skip

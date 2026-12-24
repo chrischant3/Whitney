@@ -718,7 +718,7 @@ def test_a_docker_run_on_a_model_kilo_has_never_heard_of_stops_before_any_agent_
 
     assert cli.main(_in_docker_on("anthropic/claude-haiku-9", consumer, monkeypatch)) == 2
 
-    assert "whitney: error: Kilo has no model anthropic/claude-haiku-9: models.dev, where Kilo gets its list" in capsys.readouterr().err
+    assert "whitney: error: Docker mode can't run anthropic/claude-haiku-9: models.dev's list, which Whitney gives" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("listed", [True, False])
@@ -728,7 +728,41 @@ def test_a_docker_run_warns_that_newer_models_wont_be_found_only_when_there_is_n
 
     assert cli.main(_in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)) == 0
 
-    assert ("warning: couldn't get the current model list from models.dev" in capsys.readouterr().err) is not listed
+    warned = [line for line in capsys.readouterr().err.splitlines() if "model list" in line]
+    assert warned == ([] if listed else [
+        "warning: couldn't get the current model list from models.dev, so Kilo won't find a model newer than its own release"
+    ])  # fmt: skip
+
+
+def test_a_docker_run_names_each_agent_and_command_whose_model_it_cant_run_and_goes_on(consumer, monkeypatch, capsys, recorded):
+    """Kilo minds only when one is used, and a team can have agents that no eval calls."""
+    entry = {"claude-haiku-4-5": {"id": "claude-haiku-4-5"}}
+    monkeypatch.setattr(kilo_models, "public_list", lambda: {"anthropic": {"models": entry}})
+    _write(consumer.project / ".kilo", {
+        "agents/translator.md": "---\nmode: subagent\nmodel: kilo/google/gemini-3\n---\nTranslate.\n",
+        "agents/retired.md": "---\nmodel: kilo/google/gemini-2\ndisable: true\n---\nTranslate.\n",
+        "agents/reviewer.md": "---\nmodel: anthropic/claude-haiku-4-5\ndisable: false\n---\nReview.\n",
+        "commands/tidy.md": "---\nmodel: anthropic/claude-haiku-2\n---\nTidy.\n",
+    })  # fmt: skip
+
+    assert cli.main(_in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)) == 0
+
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "names a model of its own" in line]
+    assert [line.split(" will fail")[0] for line in warnings] == [
+        "warning: a run that uses the project's agent translator", "warning: a run that uses the project's command tidy",
+    ]  # fmt: skip
+    assert "kilo/google/gemini-3" in warnings[0] and "anthropic/claude-haiku-2" in warnings[1]
+
+
+def test_a_docker_run_looks_for_agents_in_the_project_but_not_in_the_evals_inside_it(consumer, monkeypatch, recorded):
+    evals = consumer.project / "evals"
+    shutil.copytree(consumer.evals, evals)
+    (evals / "notes.md").write_bytes(b"caf\xe9")  # a run stages no file of the evals, so one it can't read does no harm
+    (consumer.project / "kilo.jsonc").write_text('{"instructions": ["**/*.md"]}')
+    args = _in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)
+    args[args.index(str(consumer.evals))] = str(evals)
+
+    assert cli.main(args) == 0
 
 
 @pytest.mark.parametrize("extra", [["--target", "claude-code", "--execution", "docker"], []], ids=["claude-code in Docker", "kilo locally"])

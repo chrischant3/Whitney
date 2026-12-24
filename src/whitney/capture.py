@@ -194,9 +194,8 @@ class Capture:
         redact: applied to each request's text before it is searched. The
             texts come redacted (Inspect logs an agent's arguments, and the
             task passes them as one), so a request is redacted the same way.
-        model: the run's model. None matches any model, which Inspect's log
-            needs: its bridge answers every call with the run's model, so
-            the first model event is the first call (from_inspect_log).
+        model: the run's model. None matches any model, as for Inspect's
+            log (from_inspect_log).
     """
 
     def __init__(self, via: str, texts: Mapping[str, str], redact: Callable[[str], str] = str, model: str | None = None) -> None:
@@ -617,11 +616,11 @@ def from_inspect_log(events: Iterable, attachments: Mapping[str, str], texts: Ma
     """A Docker run's `sent` entry, from its transcript's model events (requests_from_inspect_log).
 
     It holds what a proxy's does, and `unlogged`: how many model events had
-    no call, because Inspect logged none for them. No model is matched: the
-    bridge answers every call the harness makes with the run's model, so
-    each model event is a call to it, and the first is the first; a
-    background call the harness made first can't be told apart here
-    (docs/adding-tests.md).
+    no call, because Inspect logged none for them. No model is matched, so a
+    subagent's calls to a model of its own count too, and the first model
+    event is taken for the run's first call. It was, on Claude Code 2.1.358
+    and Kilo 7.10.0; a background call that a harness made first couldn't be
+    told apart here (docs/adding-tests.md).
     """
     bodies, unlogged = requests_from_inspect_log(events, attachments)
     found = Capture(VIA_INSPECT_LOG, texts, redact)

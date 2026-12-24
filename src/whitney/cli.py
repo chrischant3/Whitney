@@ -69,6 +69,7 @@ from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
 from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
+from whitney.project_files import load_project_files_for
 from whitney.report import (
     ROLE_ORDER,
     check_thresholds,
@@ -89,10 +90,12 @@ from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
 from whitney.validation import (
     ValidationResult,
     claude_wildcard_warnings,
+    frontmatter_value,
     hook_warnings,
     permission_warnings,
     skill_copy_warnings,
     skill_warnings,
+    staged_names,
     untracked_instruction_warnings,
     validate_evals,
     validate_project,
@@ -717,7 +720,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     version = harness_version(args.target, secrets=secrets) if args.execution == "local" else None
     tasks = _tasks(selected, args, version)
     if args.target == "kilo" and args.execution == "docker":
-        found(warnings=_model_list_warnings(args.model))
+        found(warnings=_model_list_warnings(args.model, _agent_models(args)))
     cap = CostCap(args.max_cost_usd) if args.max_cost_usd else None
     logs, stopped, cannot_run = [], None, False
     for done, task in enumerate(tasks):
@@ -800,20 +803,38 @@ def _tasks(selected: list[EvalFile], args: argparse.Namespace, version: str | No
     ]
 
 
-def _model_list_warnings(model: str) -> list[str]:
-    """A warning when a container's Kilo will have only the model list it was built with: [] when it will have today's.
+def _agent_models(args: argparse.Namespace) -> dict:
+    """The model each of the project's agent and command files names, laid out as in a Kilo config. It leaves out those set up in kilo.jsonc."""
+    staged = load_project_files_for("kilo", Path(args.project_path), evals_path=Path(args.evals_path))
+    return {
+        kind: {
+            name: {"model": frontmatter_value(staged[path], "model"), "disable": frontmatter_value(staged[path], "disable") == "true"}
+            for name, path in staged_names(staged, kind).items()
+        }
+        for kind in ("agent", "command")
+    }
+
+
+def _model_list_warnings(model: str, project: dict) -> list[str]:
+    """A warning when a container's Kilo will have only the model list it was built with, and for each of `project` that names a model it can't run.
+
+    Args:
+        project: _agent_models.
 
     Raises:
-        CannotRun: today's list doesn't have `model`, so every run would end before its first model call.
+        CannotRun: models.dev's list doesn't have `model`, so every run would end before its first model call.
     """
+    warnings = []
     models = kilo_models.public_list()
     if models is None:
-        return ["couldn't get the current model list from models.dev, so Kilo won't find a model newer than its own release"]
-    try:
-        kilo_models.container_list(models, [model])
-    except ValueError as e:
-        raise CannotRun(str(e)) from e
-    return []
+        warnings.append("couldn't get the current model list from models.dev, so Kilo won't find a model newer than its own release")
+    else:
+        try:
+            kilo_models.listed(models, model)
+        except ValueError as e:
+            raise CannotRun(str(e)) from e
+    left_out = kilo_models.own_models(project, models).left_out
+    return warnings + [f"a run that uses the project's {who} will fail, since it names a model of its own. {why}" for who, why in left_out.items()]
 
 
 def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> list[Problem | str]:

@@ -29,7 +29,7 @@ from pathlib import Path
 from inspect_ai.agent import Agent, AgentState, agent, sandbox_agent_bridge
 from inspect_ai.log import transcript
 from inspect_ai.model import ChatMessageAssistant, ChatMessageUser
-from inspect_ai.util import sandbox, store
+from inspect_ai.util import SandboxEnvironment, sandbox, store
 
 from whitney import capture, capture_proxy, kilo_models
 from whitney.checks.reply import NO_REPLY
@@ -49,6 +49,7 @@ PROJECT_DIR = "project"
 COMPOSE_FILE = Path(str(importlib.resources.files("whitney") / "sandbox" / "compose.yaml"))
 RUN_STORE_KEY = "kilo_run"
 DOCKER_HOME = "/home/node"  # the sandbox image's unprivileged user (sandbox/Dockerfile)
+CONFIG_TIMEOUT = 60  # seconds; `kilo debug config` took under 4 on Kilo 7.10.0
 
 # What a local Kilo run keeps of the caller's environment: enough to find
 # programs, set the locale and reach the network through a proxy. The agent's
@@ -222,12 +223,13 @@ def kilo(
                 await sbox.write_file(f"{DOCKER_HOME}/.config/kilo/kilo.json", json.dumps(global_config))
                 version = await harness_version(sbox, "kilo")
                 env = {"HOME": DOCKER_HOME}
-                own = kilo_models.own_models(await sbox.exec(["kilo", "debug", "config"], cwd=PROJECT_DIR, env=env, timeout=timeout))
+                models = kilo_models.public_list()
+                own = kilo_models.own_models(await _containers_config(sbox, env), models)
                 answers |= {told: named for told, named in own.names.items() if told != kilo_cli_model}
-                if own.names:
+                if own.config:
                     providers = {told.split("/", 1)[0]: served for told in own.names}
                     env["KILO_CONFIG_CONTENT"] = json.dumps({"provider": providers} | own.config)
-                if models := kilo_models.public_list():
+                if models:
                     listed = kilo_models.container_list(models, [model, *own.names.values()])
                     await sbox.write_file(f"{DOCKER_HOME}/{kilo_models.CONTAINERS_COPY}", json.dumps(listed))
                 start = len(transcript().events) if watch else 0
@@ -263,6 +265,15 @@ def kilo(
         return state
 
     return execute
+
+
+async def _containers_config(sbox: SandboxEnvironment, env: dict[str, str]) -> dict:
+    """The config the container's Kilo makes of the project, or {} if it can't: its run then says why. As in the run, no plugin is loaded."""
+    try:
+        shown = await sbox.exec(["kilo", "debug", "config", "--pure"], cwd=PROJECT_DIR, env=env, timeout=CONFIG_TIMEOUT)
+    except TimeoutError:
+        return {}
+    return kilo_models.parsed(shown.stdout.encode()) or {}
 
 
 async def _run_with_overlay(

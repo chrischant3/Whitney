@@ -285,10 +285,12 @@ def kilo_container(monkeypatch):
     class Sandbox:
         async def exec(self, command, **kwargs):
             if held.breaks and command[: len(held.breaks_at)] == held.breaks_at:
+                if isinstance(held.breaks, TimeoutError) and kwargs.get("timeout") is None:
+                    await asyncio.sleep(3600)  # with no time limit, there is none to reach
                 raise held.breaks
             if command == ["kilo", "--version"]:
                 return SimpleNamespace(returncode=0, stdout="7.10.0\n", stderr="")
-            if command == ["kilo", "debug", "config"]:
+            if command == ["kilo", "debug", "config", "--pure"]:  # without --pure it runs the project's plugins
                 assert kwargs["cwd"] == agent_module.PROJECT_DIR and kwargs["env"]["HOME"] == agent_module.DOCKER_HOME
                 return SimpleNamespace(returncode=0, stdout=json.dumps(held.config), stderr="")
             if command[0] == "kilo":
@@ -395,11 +397,23 @@ def test_an_agent_that_names_the_model_under_evaluation_is_answered_as_the_rest_
     assert kilo_container.answers("anthropic/claude-opus-5-6") is None
 
 
-def test_an_agents_model_that_docker_mode_cant_serve_stops_the_run_and_is_named(kilo_container, models_dev):
-    kilo_container.config = {"agent": {"reviewer": {"model": "kilo/google/gemini-3"}}}
+def test_an_agent_whose_model_docker_cant_run_is_given_a_name_kilo_wont_find_and_the_run_goes_on(kilo_container, models_dev):
+    kilo_container.config = {"agent": {"translator": {"model": "kilo/google/gemini-3"}, "reviewer": {"model": "openai/gpt-5.2"}}}
 
-    with pytest.raises(ValueError, match="agent reviewer.*kilo/google/gemini-3"):
-        kilo_container.run()
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
+    assert json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])["agent"] == {
+        "reviewer": {"model": "openai/gpt-5.2"}, "translator": {"model": "not-in-docker-mode/kilo/google/gemini-3"},
+    }  # fmt: skip
+
+
+def test_a_project_whose_config_takes_too_long_to_read_is_run_all_the_same(kilo_container, models_dev):
+    kilo_container.breaks, kilo_container.breaks_at = TimeoutError(), ["kilo", "debug"]
+
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
 
 
 def test_a_project_kilo_cant_read_the_config_of_is_left_for_the_run_to_report(kilo_container, models_dev):
