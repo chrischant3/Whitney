@@ -9,6 +9,10 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 - **A cap on what a run costs.** `whitney run --max-cost-usd 5` starts no more agent runs once the finished ones have cost $5, by the harness's own figures. The ones in progress finish, so the total can go slightly over. The report lists what wasn't run, and the run exits 1. `whitney.run` takes it as `max_cost_usd`. What it can't count is in the README, "Capping what a run costs". *(Issue #217.)*
 - **The report and `whitney validate` say when a project's hooks were left out.** Whitney doesn't run the hooks in a project's `.claude/settings.json`, so a rule only a hook enforces looks weaker in a `claude-code` run than it is. The report now says so once, above its tables, and `whitney validate` gives the same line as a warning, each naming the hooks' events and matchers. No exit code changes. *(Issue #85.)*
 
+### Fixed
+
+- **A script that's executable in your project or fixture is executable in the run.** Whitney dropped the bit, so an agent that ran a skill's script by its path got `Permission denied`, on both targets. A skill that runs its own scripts can score higher now, so don't compare its results with older ones.
+
 ## 0.3.0
 
 Whitney can now test Claude Code's skills, agents and permission rules, as it could Kilo's. It gains checks on what the agent ran, read and said, a guide to evaluating a skill, a Python API, and what a run costs. This release changes how some runs are graded, and can stop a `claude-code` run that used to pass, so read the next section before you upgrade. Before 1.0.0 that bumps the minor part, not the major ([release checklist](docs/release-checklist.md), step 5).
