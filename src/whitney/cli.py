@@ -69,6 +69,7 @@ from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
 from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
+from whitney.pace import Pace
 from whitney.report import (
     ROLE_ORDER,
     check_thresholds,
@@ -100,6 +101,7 @@ from whitney.validation import (
 from whitney.variants import TEMPLATE, declared_variants
 
 EXECUTIONS = ("local", "docker")
+AUTO = "auto"  # --max-samples: run every task together, at the pace whitney.pace sets
 # The CLI each target runs, checked with `<name> --version` before a run.
 HARNESS_COMMANDS = {"kilo": "kilo", "claude-code": "claude"}
 MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something else, kept out of every report
@@ -160,7 +162,9 @@ HELP = {
     "(default: an eval file's `timeout`, else 300)",
     "--limit": "at most this many scenarios per eval file and variant",
     "--sample-shuffle": f"shuffle the scenarios reproducibly (seed {SAMPLE_SHUFFLE_SEED}, the same for every variant)",
-    "--max-samples": "harness runs at once; Docker mode also needs enough memory",
+    "--max-samples": "how many agent runs to make at once (default 2), taking one eval file and variant at a time. Docker mode needs enough "
+    "memory for them all. 'auto', for local runs only, runs all the files and variants together: from 2 to 8 runs at once, by this "
+    "machine's free memory and cores. It uses no more prompt-cache copies than 2 would, with one rare exception (README, \"Finishing sooner\")",
     "--log-dir": "where Inspect's logs go",
     "--results-dir": "where the Markdown report goes",
     "--junit": "also write the results as JUnit XML to this file, for a CI system to show: a test suite per eval file, "
@@ -212,7 +216,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--timeout", type=int, metavar="SECONDS", help=HELP["--timeout"])
     run.add_argument("--limit", type=int, help=HELP["--limit"])
     run.add_argument("--sample-shuffle", action="store_true", help=HELP["--sample-shuffle"])
-    run.add_argument("--max-samples", type=int, default=2, help=HELP["--max-samples"])
+    run.add_argument("--max-samples", type=runs_at_once, default=2, metavar="N|auto", help=HELP["--max-samples"])
     run.add_argument("--log-dir", default="logs", help=HELP["--log-dir"])
     run.add_argument("--results-dir", default="results", help=HELP["--results-dir"])
     run.add_argument("--junit", metavar="FILE", help=HELP["--junit"])
@@ -275,7 +279,7 @@ def _check_args(args: argparse.Namespace) -> None:
             args.parser.error("--limit must be positive")
         # Inspect waits forever with max_samples 0, and refuses epochs below 1 only once the run has started.
         for option, value in (("--epochs", args.epochs), ("--max-samples", args.max_samples), ("--timeout", args.timeout)):
-            if value is not None and value < 1:
+            if value not in (None, AUTO) and value < 1:
                 args.parser.error(f"{option} must be positive")
 
 
@@ -543,9 +547,13 @@ def estimate(args: argparse.Namespace) -> str:
 
     _check_paths(args.project_path, args.evals_path, args.constraints)
     selected, _, _ = _validated(args, found)
-    samples = [len(task.dataset) for task in _tasks(selected, args, version=None)]
-    runs = args.epochs * sum(min(count, args.limit or count) for count in samples)
+    runs = sum(_runs_made(task, args) for task in _tasks(selected, args, version=None))
     return render_estimate(runs, _earlier_logs(args), target=args.target, model=args.model, log_dir=str(args.log_dir))
+
+
+def _runs_made(task: object, args: argparse.Namespace) -> int:
+    """How many agent runs this task makes: each scenario, up to --limit of them, in every epoch."""
+    return args.epochs * min(len(task.dataset), args.limit or len(task.dataset))
 
 
 def _earlier_logs(args: argparse.Namespace) -> Iterator[object]:
@@ -604,7 +612,7 @@ def run(
     timeout: int | None = None,
     limit: int | None = None,
     sample_shuffle: bool = False,
-    max_samples: int = 2,
+    max_samples: int | str = 2,
     log_dir: str | Path = "logs",
     results_dir: str | Path = "results",
     min_rates: Mapping[str, float] | None = None,
@@ -617,8 +625,9 @@ def run(
     and runs `kilo --version` (or `claude --version`) before any sample, so
     a mistake returns exit code 2 and an error rather than a run of errored
     samples. It returns the exit code instead of exiting, and prints nothing
-    of its own but the findings, and only to `findings`; Inspect prints its
-    progress as it runs each task.
+    of its own but the findings, and how many runs max_samples="auto" makes
+    at once, and only to `findings`. Inspect prints its progress as it runs
+    each task, but not with "auto" and max_cost_usd together.
 
     Ctrl-C while the tasks run stops the run and returns too, with exit code
     1 and the interruption in gate_failures.
@@ -665,18 +674,23 @@ def _check_run_options(options: argparse.Namespace) -> None:
     """What `whitney run`'s parser and _check_args check, for a call from Python.
 
     Raises:
-        CannotRun: a missing path, a count below 1, an unknown execution
+        CannotRun: a missing path, a count below 1, a max_samples that is
+            another word than "auto", or "auto" in Docker, an unknown execution
             mode, or a minimum that isn't a registered check's or a number from 0 to 1.
     """
     _check_paths(options.project_path, options.evals_path, options.constraints)
+    if isinstance(options.max_samples, str) and options.max_samples != AUTO:
+        raise CannotRun(f"max_samples must be a positive number or 'auto', got {options.max_samples!r}")
     for name in ("limit", "epochs", "max_samples", "timeout"):
         value = getattr(options, name)
-        if value is not None and value < 1:
+        if value not in (None, AUTO) and value < 1:
             raise CannotRun(f"{name} must be positive")
     if options.max_cost_usd is not None and not 0 < options.max_cost_usd < math.inf:
         raise CannotRun(f"max_cost_usd needs a number of US dollars above 0, got {options.max_cost_usd!r}")
     if options.execution not in EXECUTIONS:
         raise CannotRun(f"execution must be {' or '.join(EXECUTIONS)}; got {options.execution!r}")
+    if options.max_samples == AUTO and options.execution == "docker":
+        raise CannotRun("--max-samples auto is for local runs: it can't tell what Docker has room for. Give a number")
     checks = registry()
     for name, value in options.min_rates.items():
         if name not in checks:
@@ -718,38 +732,50 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     tasks = _tasks(selected, args, version)
     cap = CostCap(args.max_cost_usd) if args.max_cost_usd else None
     logs, stopped, cannot_run = [], None, False
-    for done, task in enumerate(tasks):
-        ran = []
+    for task in tasks:
         task.tags = [f"whitney-{uuid4().hex}"]  # says which saved log is this run's (_saved_logs)
         if cap:
             cap.watch(task)
+    batches, at_once = [[task] for task in tasks], {"max_samples": args.max_samples}
+    if args.max_samples == AUTO:  # Inspect starts every task, and each run then waits for its turn (whitney.pace)
+        runs = [_runs_made(task, args) for task in tasks]
+        pace = Pace(tasks, runs, cap)
+        if findings is not None:
+            quiet = " With a cost cap, nothing more shows until the report." if cap and len(tasks) > 1 else ""
+            print(f"whitney: {sum(runs)} agent runs, up to {pace.room} at once.{quiet}", file=findings)
+        batches, at_once = [tasks], {"max_tasks": len(tasks), "max_samples": max(runs)}
+    for done, batch in enumerate(batches):
+        ran, why = [], None
         with ctrl_c_noticed() as ctrl_c:
             try:
                 ran = inspect_eval(
-                    task,
+                    batch if len(batch) > 1 else batch[0],
                     model=args.model if args.execution == "docker" else None,
                     epochs=args.epochs,
                     limit=args.limit,
                     sample_shuffle=SAMPLE_SHUFFLE_SEED if args.sample_shuffle else None,
-                    max_samples=args.max_samples,
+                    **at_once,
                     log_dir=str(args.log_dir),  # Inspect's eval() fails on a Path here (#156)
                     # A task the cost cap skips is still given to Inspect, so that its log says what wasn't run. Shown, it
-                    # would say that every one of its runs had an error.
-                    display="none" if cap and cap.stopped else "plain",
+                    # would say that every one of its runs had an error. Of several together, any may turn out to be one.
+                    display="none" if cap and (cap.stopped or len(batch) > 1) else "plain",
                     # Inspect keeps the API calls of a sample's first 5 model calls only, unless told otherwise.
                     **({"log_model_api": True} if args.capture_prompt and args.execution == "docker" else {}),
                 )
             # Anything at all: the report still says what ran before it, and why it stopped. Inspect's display raises
             # SystemExit when what the output is piped to has ended.
             except (Exception, SystemExit) as e:
-                stopped = f"stopped after {done} of {len(tasks)} tasks: {type(e).__name__}: {e}"
+                why = f"{type(e).__name__}: {e}"
                 if isinstance(e, ImportError):  # a dependency Inspect imports is missing or the wrong version
-                    stopped += f"; {BROKEN_INSTALL}"
+                    why += f"; {BROKEN_INSTALL}"
                 cannot_run = isinstance(e, (CannotRun, CredentialsError, ImportError))
         if ctrl_c.is_set():  # whatever else it led to, such as an error writing to a terminal that was closed
-            ran = ran or _saved_logs(args.log_dir, task.tags[0])
+            why, cannot_run = "interrupted", False
+        if why:
+            if len(ran) < len(batch) and (ctrl_c.is_set() or len(batch) > 1):  # an error in one task alone leaves nothing to read
+                ran = [log for task in batch for log in _saved_logs(args.log_dir, task.tags[0])]
             finished = done + sum(log.status == "success" for log in ran)
-            stopped, cannot_run = f"stopped after {finished} of {len(tasks)} tasks: interrupted", False
+            stopped = f"stopped after {finished} of {len(tasks)} tasks: {why}"
         logs += ran
         if stopped:
             break
@@ -790,7 +816,7 @@ def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[li
 
 
 def _tasks(selected: list[EvalFile], args: argparse.Namespace, version: str | None) -> list:
-    """The Inspect task for each selected eval file and variant, in the order they run."""
+    """The Inspect task for each selected eval file and variant, in the order they run, or begin with `--max-samples auto`."""
     return [
         _task(eval_file.path.relative_to(args.evals_path).as_posix(), variant, args, version)
         for eval_file in selected
@@ -1223,6 +1249,16 @@ def min_rates(p: argparse.ArgumentParser, given: list[str]) -> dict[str, float]:
         except argparse.ArgumentTypeError:
             p.error(f"--min-rate needs a number from 0 to 1 for {name}, got {value!r}")
     return rates
+
+
+def runs_at_once(text: str) -> int | str:
+    """An argparse type for --max-samples: a whole number, or AUTO."""
+    if text == AUTO:
+        return AUTO
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a whole number or {AUTO!r}") from None
 
 
 def dollars(text: str) -> float:

@@ -120,7 +120,7 @@ class CostCap:
     """A cap on what the agent runs of one `whitney run` cost: once the finished ones reach it, no more start.
 
     It is each task's `early_stopping`, which Inspect asks before it starts a
-    run. It can count only what the harness reports, and only when a run
+    run. With `--max-samples auto`, whitney.pace asks it instead. It can count only what the harness reports, and only when a run
     ends, so the runs in progress when it is reached go over it. If none of
     the first UNPRICED_RUNS to finish recorded a cost it would never be
     reached, so it stops the run then too.
@@ -152,6 +152,18 @@ class CostCap:
         unpriced = not priced and len(self._costs) >= UNPRICED_RUNS
         if unpriced or math.fsum(priced) >= self._usd:
             self.stopped = True
+
+    def has_room_beside(self, running: int) -> bool:
+        """Whether the `running` runs in progress would end under the cap if each cost as much as the dearest so far, so that one more may start.
+
+        Two may run before any cost is known. Once the cap has stopped the run there is room for all, since they are only skipped.
+        """
+        if self.stopped:
+            return True
+        priced = _priced(self._costs)
+        if not priced:
+            return running < 2
+        return math.fsum(priced) + running * max(priced) < self._usd
 
     async def start_task(self, task: object, samples: list, epochs: int) -> str:
         return CAP_KEY

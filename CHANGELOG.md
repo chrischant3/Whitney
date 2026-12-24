@@ -12,12 +12,15 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 
 ### New
 
+- **`--max-samples auto` finishes an evaluation sooner, at the same cost.** It runs every eval file and variant together, with from 2 to 8 agent runs at once, by the machine's free memory and cores. It pays for no more prompt-cache copies than the default of 2 would, except for a copy or two when eval files turn off different tools with their own `harness_permissions`. Replayed, 23 saved evaluations finished 1.9 times as fast with room for 4 runs, and 2.2 times with room for 8 ([results](docs/results/2026-12-24-faster-runs.md)). For local runs only. Runs of different variants can now be side by side, and an agent that looks for another's folder can read it. The default is still 2. `whitney.run` takes it as `max_samples="auto"`. *(Issue #243.)*
 - **A cap on what a run costs.** `whitney run --max-cost-usd 5` starts no more agent runs once the finished ones have cost $5, by the harness's own figures. The ones in progress finish, so the total can go slightly over. The report lists what wasn't run, and the run exits 1. `whitney.run` takes it as `max_cost_usd`. What it can't count is in the README, "Capping what a run costs". *(Issue #217.)*
 - **The report and `whitney validate` say when a project's hooks were left out.** Whitney doesn't run the hooks in a project's `.claude/settings.json`, so a rule only a hook enforces looks weaker in a `claude-code` run than it is. The report now says so once, above its tables, and `whitney validate` gives the same line as a warning, each naming the hooks' events and matchers. No exit code changes. *(Issue #85.)*
 - **How well a route caches prompts.** For `kilo` runs, the report's Cost section says how much of what was sent again came from the provider's prompt cache. If that's little, it and `--estimate` link to how to fix it: by our estimate the same runs cost nearly five times as much on a route that never caches. `whitney report` shows it for logs you already have. *(Issue #219.)*
 
 ### Fixed
 
+- **A run with up to 128 MB of text keeps it, whatever runs beside it.** Whitney keeps the text of a project's files from before each run, up to 256 MB for all the runs in progress. A run that would pass that kept none, and a check that needed the text came back inconclusive. *(Issue #243.)*
+- **Pressing Ctrl-C again and again no longer leaves agents running.** With 8 local runs at once, three quick presses could end Whitney before it had stopped them all. The rest carried on, using your key, with no time limit. *(Issue #243.)*
 - **A script that's executable in your project or fixture is executable in the run.** Whitney dropped the bit, so an agent that ran a skill's script by its path got `Permission denied`, on both targets. A skill that runs its own scripts can score higher now, so don't compare its results with older ones.
 - **`jq` is in the Claude Code image,** for the scripts that read JSON with it. The image has a new name, so the next Docker run builds it.
 

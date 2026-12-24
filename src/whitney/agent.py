@@ -13,7 +13,9 @@ Modelled on inspect_swe's opencode() agent, with deliberate differences:
 """
 
 import asyncio
+import atexit
 import contextlib
+import functools
 import importlib.resources
 import json
 import os
@@ -804,6 +806,8 @@ async def run_process(
         stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so a timeout can stop the tools it started too
     ) as process:
+        # Pressed again and again, Ctrl-C can end Whitney before it has stopped every agent (issue #243).
+        last_resort = atexit.register(functools.partial(_kill_with_its_commands, process))
         try:
             stdout, stderr = await asyncio.wait_for(_output(process), timeout=timeout)
         except TimeoutError:
@@ -815,6 +819,8 @@ async def run_process(
             # alone it would keep running tools and calling the model.
             _kill_with_its_commands(process)
             raise
+        finally:
+            atexit.unregister(last_resort)
     # A tool the agent started can outlive it, such as a build still writing
     # into the run's temporary HOME, which then can't be removed (issue #125).
     _kill_process_group(process.pid)

@@ -566,3 +566,18 @@ def test_whitney_loads_where_there_are_no_such_signals_at_all():
     done = subprocess.run([sys.executable, "-c", windows], capture_output=True, text=True)
 
     assert (done.returncode, done.stderr) == (0, "")
+
+
+def test_ctrl_c_stops_every_run_of_a_run_that_has_all_its_tasks_going_and_reports_them(stopping, consumer):
+    done = stopping(signal.SIGINT, "--max-samples", "auto", "--epochs", "4", "--log-dir", "all", during=6)
+
+    assert (done.code, done.left) == (1, [])
+    assert done.started < 16  # two variants of two scenarios, four times each
+    assert [pid for pid in (consumer.root / "started").read_text().split() if outlives(pid)] == []  # nor any beside it
+    report = _report(consumer)
+    assert "of 2 tasks: interrupted" in report
+    logs = [cli.read_eval_log(info.name) for info in cli.list_eval_logs(str(consumer.root / "all"))]
+    assert {log.eval.metadata["variant"] for log in logs} == {"no_rules", "template"}
+    made = sum(len(log.samples or []) for log in logs)
+    assert made > 4  # some had finished, and at least one was in progress
+    assert f"These {made} agent runs cost" in report  # all of them, whichever task they were in

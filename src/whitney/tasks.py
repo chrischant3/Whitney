@@ -125,8 +125,9 @@ def _default_overlays(left_out: tuple[str, ...]) -> dict[str, dict]:
 # Held here because Inspect logs a sample's store and metadata, and a snapshot can hold whatever the
 # setup wrote. The scorer takes each one out, and the task's cleanup drops one a sample never scored.
 _BEFORE_SNAPSHOTS: dict[str, dict[str, FolderSnapshot]] = {}
-# The most text the held snapshots may hold at once, with several samples running. A snapshot that
-# would pass it keeps its hashes and sizes only, so a check can still see what changed but can't read it.
+# A snapshot of over half this much text keeps only its hashes and sizes if its text would take the total held
+# past it, so a check can still see what changed but can't read it. A smaller one always keeps its text, so that
+# its verdict doesn't depend on what else is running. The total can therefore pass this: 1 GB with eight at once.
 MAX_HELD_BYTES = 256 * 1024**2
 
 
@@ -750,12 +751,13 @@ def _before_snapshots(
 async def _take_before(state: TaskState, folders: list[str], python: str, secrets: list[str]) -> None:
     """Snapshot `folders` in the sample's sandbox and keep them for its scorer, if its checks watch any.
 
-    If keeping their text would pass MAX_HELD_BYTES, only their hashes and sizes are kept.
+    If keeping their text would pass MAX_HELD_BYTES, and it is over half of that, only their hashes and sizes are kept.
     """
     if not folders:
         return
     taken = await evidence.snapshot(sandbox(), folders, python, secrets=secrets)
-    if _text_held(_BEFORE_SNAPSHOTS.values()) + _text_held([taken]) > MAX_HELD_BYTES:
+    size = _text_held([taken])
+    if size > MAX_HELD_BYTES // 2 and size + _text_held(_BEFORE_SNAPSHOTS.values()) > MAX_HELD_BYTES:
         taken = {folder: _without_texts(snap) for folder, snap in taken.items()}
     _BEFORE_SNAPSHOTS[state.uuid] = taken
 
