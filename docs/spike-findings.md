@@ -1502,7 +1502,7 @@ The `probe` case's hook tried each of these from inside the container. Its whole
 
 ### Recommendations
 
-For Christopher to decide. The dated decisions go under Task 44 in [tasks/plan-later.md](../tasks/plan-later.md), and #184 builds them.
+Agreed by Christopher on 2026-12-24. The dated decisions are under Task 44 in [tasks/plan-later.md](../tasks/plan-later.md), and #184 builds them. The text below is as it was put to them.
 
 1. **Where hooks run: only in Docker.** A local run with hooks turned on stops before the model is called and says why. A flag that allows them locally would put the real key and the user's files in reach of whatever the project's hooks do.
 2. **Off unless the eval file asks for them,** with a variant able to turn them off again for a control. Results for a project with hooks would otherwise change without anyone choosing it.
