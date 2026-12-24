@@ -1502,13 +1502,13 @@ The `probe` case's hook tried each of these from inside the container. Its whole
 
 ### Recommendations
 
-For Christopher to decide. The dated decisions go under Task 44 in [tasks/plan-later.md](../tasks/plan-later.md), and #184 builds them.
+Agreed by Christopher on 2026-12-24. The dated decisions are under Task 44 in [tasks/plan-later.md](../tasks/plan-later.md), and #184 builds them. The text below is as it was put to them.
 
 1. **Where hooks run: only in Docker.** A local run with hooks turned on stops before the model is called and says why. A flag that allows them locally would put the real key and the user's files in reach of whatever the project's hooks do.
 2. **Off unless the eval file asks for them,** with a variant able to turn them off again for a control. Results for a project with hooks would otherwise change without anyone choosing it.
-3. **What a hook can reach: leave the sandbox as it is, but add `jq` to the image.** The sandbox keeps out the key, the login and the network. Many hooks read their input with `jq`, this repo's two among them, and without it they break or refuse everything. Say in the docs that a hook can call the eval's model at a cost `--max-cost-usd` doesn't count, and can write in the container outside the project. Task 45's check that a hook "fails to" write outside the project would then change to "nothing outside the project changes on the host", which is how #184's draft spec already puts it.
+3. **What a hook can reach: leave the sandbox as it is, but add `jq` to the image.** The sandbox keeps out the key, the login and the network. Many hooks read their input with `jq`, this repo's two among them, and without it they break or refuse everything. Say in the docs that a hook can call the eval's model at a cost `--max-cost-usd` doesn't count, and can write in the container outside the project. Task 45's check that a hook "fails to" write outside the project would then change to "nothing outside the project changes on the host", which is how #184's draft spec already puts it. *(`jq` added on 2026-12-24, #225.)*
 4. **Run the command hooks in the project's settings,** with their scripts from `.claude/hooks/`, as #184's draft spec has it. Leave the settings' `http`, `prompt`, `agent` and `mcp_tool` hooks out and list them as not run. An `http` hook can't work with no network, and a `prompt` hook costs a model call each time and leaves no events. The other two weren't tried.
-   - Stage a script with its executable bit, which Whitney drops today.
+   - Stage a script with its executable bit, which Whitney drops today. *(Done on 2026-12-24, #225.)*
    - Claude Code's switch is all or nothing. So hooks in a skill's front matter come on too, whatever their type, and so do those in a fixture's own `.claude/settings.json` where the project has none. The report names them as well. It lists a project agent's hooks as not run.
 5. **Pass `--include-hook-events` whenever hooks run.** Without it, a hook that broke and let a push through looks like an agent that broke the rule.
 6. **The report names each hook it staged,** by event, matcher and command, read from the project's files. The stream gives counts only for an event and a tool: ran, refused, broke, changed a command. Where two hooks share both, the report gives one count for the two and says so. For events the table marks "no", it says "can't be seen".
@@ -1540,7 +1540,7 @@ For Christopher to decide. The dated decisions go under Task 44 in [tasks/plan-l
 #184 also needs these before it can start:
 
 - **Whether Task 45 splits in two,** as its scope allows. Recommended: yes, and a small step before both.
-  - **Before both:** `jq` in the image (3) and the executable bit (4).
+  - **Before both:** `jq` in the image (3) and the executable bit (4). *(Done on 2026-12-24, #225.)*
   - **#184, staging and refusals:** 1, 2, the rest of 4, 5, 7, 8, 9, 11 and 12. It must also stop the report and `whitney validate` saying that staged hooks were left out.
   - **After it, the report, the docs and Task 40's rule 3:** the docs in 3, and 6. #184's Proposal 5, the report naming each hook, would move here.
   - **At any time:** 10, which waits for none of these.

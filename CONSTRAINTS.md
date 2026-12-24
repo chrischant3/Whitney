@@ -337,7 +337,9 @@ holds only warns. `full` deletes mutmut's map of which tests reach which
 function (`mutants/mutmut-stats.json`), because mutmut 3.8.1 adds a test to it
 only when the test is new, then reruns every mutant against the current tests
 and judges the ratchet from that, so a weakened or newly reaching test is
-measured too.
+measured too. Every run first deletes the copies in `mutants/src/` that aren't
+Python, such as a Dockerfile: mutmut copies a file in only when `mutants/`
+doesn't have it, so a changed one would be tested as the last run left it.
 
 A new worktree starts cold: its first `full` runs every mutant, and until
 then `task`'s cached project score covers only the mutants run so far. To start

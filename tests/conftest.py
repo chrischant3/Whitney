@@ -95,6 +95,26 @@ def no_developer_git_config(neutral_git_config, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
+@pytest.fixture(scope="session")
+def empty_config_home(tmp_path_factory) -> Path:
+    """A folder for user config files that holds none."""
+    return tmp_path_factory.mktemp("config-home")
+
+
+@pytest.fixture(autouse=True)
+def no_developer_kilo_config(request, empty_config_home, monkeypatch):
+    """Whitney in every test ignores the developer's own global Kilo config.
+
+    `whitney run` hands a developer's provider settings to Kilo and hides their
+    keys in what it saves. In a test those settings can cause a failure, and
+    pytest then prints the key (#221). Fixtures that model a user's config
+    (user_home, home_with_blocking_git_hooks) unset this to use their own. The
+    e2e tests are left alone: they run the developer's own Kilo.
+    """
+    if request.node.get_closest_marker("e2e") is None:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(empty_config_home))
+
+
 def blocking_git_hooks_home(home: Path) -> dict[str, str | None]:
     """Write a user HOME at `home` whose global git config blocks every commit with a hook.
 

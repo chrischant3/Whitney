@@ -7,8 +7,9 @@ ARG CLAUDE_CODE_VERSION=2.1.322
 
 # curl isn't needed by Claude Code. It is here so an agent asked to fetch a page gets curl's own
 # "Could not resolve host", which shows the missing network, and not "command not found".
+# Nor is jq. It is here for a project's own scripts: many Claude Code hooks read their input with it.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates python3 curl \
+ && apt-get install -y --no-install-recommends git ca-certificates python3 curl jq \
  && rm -rf /var/lib/apt/lists/*
 
 RUN git config --system user.name "Eval Agent" \
