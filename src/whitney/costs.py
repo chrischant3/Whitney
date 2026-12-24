@@ -1,4 +1,4 @@
-"""What agent runs cost, from the figures the harness prints, and an estimate for runs not made yet.
+"""What agent runs cost, from the figures the harness prints, an estimate for runs not made yet, and a cap on what a run costs.
 
 Whitney keeps no price list: Kilo gives each step's cost and Claude Code gives
 the session's, and both are in the log. A figure can be missing, so a total
@@ -7,12 +7,20 @@ that leaves something out is said to be a lower bound.
 
 import json
 import math
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from uuid import uuid4
+
+from inspect_ai import Task
+from inspect_ai.solver import TaskState
+from inspect_ai.util import EarlyStop
 
 from whitney.agent import RUN_STORE_KEY
 
 SUBSCRIPTION_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+CAP_KEY = "cost_cap"  # in the metadata of each task of a run that has a cap: its amount, and an ID the run's tasks share
+UNPRICED_RUNS = 3  # once this many agent runs have finished and none recorded a cost, a cap can't be applied
 
 
 @dataclass(frozen=True)
@@ -90,6 +98,111 @@ def render_estimate(runs: int, logs: Iterable, *, target: str, model: str, log_d
     if unpriced := len(matching) - len(earlier):
         missing.append(f"{unpriced} more recorded no cost, such as a run that timed out")
     return f"{text} It may be low: {', and '.join(missing)}." if missing else text
+
+
+class CostCap:
+    """A cap on what the agent runs of one `whitney run` cost: once the finished ones reach it, no more start.
+
+    It is each task's `early_stopping`, which Inspect asks before it starts a
+    run. It can count only what the harness reports, and only when a run
+    ends, so the runs in progress when it is reached go over it. If none of
+    the first UNPRICED_RUNS to finish recorded a cost it would never be
+    reached, so it stops the run then too.
+    """
+
+    stopped = False
+
+    def __init__(self, usd: float) -> None:
+        self._usd = usd
+        self._mark = {"usd": usd, "run": uuid4().hex}
+        self._costs: list[float | None] = []
+
+    def watch(self, task: Task) -> None:
+        """Apply the cap to `task`, and mark it so that unmade_runs can tell from its log what wasn't run."""
+        clean_up = task.cleanup
+
+        async def count_and_clean_up(state: TaskState) -> None:  # Inspect calls this for a run that errored too
+            self._count(state.store.get(RUN_STORE_KEY))
+            await clean_up(state)
+
+        task.cleanup, task.early_stopping = count_and_clean_up, self
+        task.metadata[CAP_KEY] = self._mark
+
+    def _count(self, run: dict | None) -> None:
+        if run is None:  # it errored before its agent ran
+            return
+        self._costs.append(run_cost(run["events"]))
+        priced = _priced(self._costs)
+        unpriced = not priced and len(self._costs) >= UNPRICED_RUNS
+        if unpriced or math.fsum(priced) >= self._usd:
+            self.stopped = True
+
+    async def start_task(self, task: object, samples: list, epochs: int) -> str:
+        return CAP_KEY
+
+    async def schedule_sample(self, id: str | int, epoch: int) -> EarlyStop | None:
+        return EarlyStop(id=id, epoch=epoch) if self.stopped else None
+
+    async def complete_sample(self, id: str | int, epoch: int, scores: dict) -> None:
+        """Nothing: Inspect doesn't call this for a run that errored, so watch counts them all."""
+
+    async def complete_task(self) -> dict:
+        return {}
+
+
+def render_cap_markdown(logs: list) -> tuple[str, list[str]]:
+    """The report's section on the agent runs a cost cap left unmade, and a gate problem for each `whitney run` it stopped.
+
+    Returns ("", []) if there are none.
+    """
+    capped: dict[tuple[str, float], list] = {}
+    for log in logs:
+        if mark := (log.eval.metadata or {}).get(CAP_KEY):
+            capped.setdefault((mark["run"], mark["usd"]), []).append(log)
+    parts, problems = [], []
+    for (_, usd), run_logs in capped.items():
+        unmade = [(log.eval.metadata, missing) for log in run_logs if (missing := unmade_runs(log))]
+        if unmade:
+            why = _why_stopped(usd, [run.usd for log in run_logs for run in _runs(log)])
+            lines = [f"- `{metadata['eval_file']}`, variant `{metadata['variant']}`: {_listed(missing)}" for metadata, missing in unmade]
+            parts.append("\n".join([f"{why} No more were started, so these weren't made and this run can't pass:", "", *lines, ""]))
+            count = sum(missing.total() for _, missing in unmade)
+            not_made = "run wasn't made" if count == 1 else "runs weren't made"
+            problems.append(f"the cost cap (--max-cost-usd {usd:g}) stopped the run, so {count} agent {not_made}")
+    return ("\n".join(["## Not run: the cost cap\n", *parts]) if parts else ""), problems
+
+
+def unmade_runs(log: object) -> Counter:
+    """Scenario ID -> how many of its runs a cost cap left unmade, by this log. Empty if something else cut the task short.
+
+    They are the runs the log planned and doesn't hold. Inspect's own record
+    of what it skipped isn't in the log of a task it scored no run of.
+    """
+    if CAP_KEY not in (log.eval.metadata or {}) or log.status not in ("success", "error") or log.error:
+        return Counter()
+    planned = Counter({id_: log.eval.config.epochs for id_ in log.eval.dataset.sample_ids})
+    return planned - Counter(sample.id for sample in log.samples or [])
+
+
+def _why_stopped(usd: float, costs: list[float | None]) -> str:
+    """Why a cap of `usd` stopped the run whose logs hold agent runs of these costs."""
+    spent = math.fsum(_priced(costs))
+    if spent >= usd:
+        return f"The agent runs made cost {_shown(spent)}, which reached the cap (`--max-cost-usd {usd:g}`)."
+    if costs.count(None) >= UNPRICED_RUNS:
+        return (
+            f"None of the first {UNPRICED_RUNS} agent runs to finish recorded a cost, so the cap (`--max-cost-usd {usd:g}`) couldn't be "
+            "applied: the runs failed or timed out, or the harness has no price for this model."
+        )
+    return f"The cap (`--max-cost-usd {usd:g}`) stopped this run. Some of its logs aren't here, so this report can't say what it had cost."
+
+
+def _listed(unmade: Counter) -> str:
+    return ", ".join(f"`{id_}` ({count} {'run' if count == 1 else 'runs'})" for id_, count in unmade.items())
+
+
+def _priced(costs: Iterable[float | None]) -> list[float]:
+    return [usd for usd in costs if usd is not None]
 
 
 def _runs(log: object) -> Iterator[RunCost]:

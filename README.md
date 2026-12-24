@@ -282,7 +282,7 @@ Use this for the Kilo Gateway, or when your company routes models through its ow
        --project-path template/kilo --evals-path evals --epochs 3
    ```
 
-   Each agent run calls the model and costs money, and Whitney has no spending limit. Once `logs/` holds the first run, add `--estimate` to the second command to see what it is likely to cost.
+   Each agent run calls the model and costs money. Once `logs/` holds the first run, add `--estimate` to the second command to see what it is likely to cost. Add `--max-cost-usd 5` to either to [stop at $5](#capping-what-a-run-costs).
 
 ##### A company proxy with its own models
 
@@ -416,8 +416,11 @@ whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path
 whitney run --target claude-code --model anthropic/claude-haiku-4-5 --project-path template/claude-code --evals-path evals --epochs 3
 
 # What that would cost, from the earlier runs of this model on this target in logs/. It calls no model and writes nothing.
-# Whitney has no cost ceiling, so check this first. The report's Cost section gives what the runs did cost.
+# The report's Cost section gives what the runs did cost.
 whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --epochs 3 --estimate
+
+# Start no more agent runs once the finished ones have cost $5 (see "Capping what a run costs")
+whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --epochs 3 --max-cost-usd 5
 
 # Quick smoke test: 1 repeat
 whitney run --target claude-code --model anthropic/claude-haiku-4-5 --project-path template/claude-code --evals-path evals --epochs 1
@@ -485,6 +488,19 @@ inspect eval src/whitney/tasks.py@scenario_eval -T eval_file=agents-md.json -T e
 
 Give `evals_path` as a full path, as `$PWD/` does here: Inspect runs the task from `src/whitney/`, so a relative path is read from there.
 
+### Capping what a run costs
+
+This needs a Whitney newer than 0.3.0.
+
+`whitney run --max-cost-usd 5` starts no more agent runs once the finished ones have cost $5 in total, across every eval file and variant. The report then lists each scenario that wasn't run, under "Not run: the cost cap", and the run exits 1 even if every agent run it made passed. So does `whitney report` on its logs. If every agent run was made, the report and the exit code are the same as without the cap.
+
+The cap isn't a hard limit, so keep your provider's own spend limit as well:
+
+- **The total can go over it.** An agent run's cost is known only when it ends, and the ones in progress finish. `--max-samples` sets how many that can be (2 by default).
+- **It counts only what the harness reports.** Kilo leaves out what a subagent cost, and a run that timed out records no cost.
+- **It needs a cost to count.** If none of the first 3 agent runs to finish recorded one, the run stops there and the report says so. That happens when they fail or time out, or when the harness has no price for the model.
+- **On a Claude subscription** it counts what the runs would have cost at API prices, which isn't a bill.
+
 ## Running it in CI
 
 Any CI system that can run a shell command can run Whitney. For a project of your own, this is the whole job. It runs in local mode, straight on the runner; `--execution docker` is for runs you want kept apart from the machine, and needs Docker there.
@@ -503,7 +519,7 @@ A CI runner has no Kilo login, so this names a provider and its key, as in [With
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 0 | Every gate passed. | Nothing. |
-| 1 | A gate failed, the run was stopped before it finished, or `whitney validate` found a problem. | After `run`, read the report: the agent didn't follow the configuration often enough, too many runs were inconclusive, or "Problems" says `interrupted`. A gate is the pass rate a file must reach. After `validate`, read the lines starting `error:`. |
+| 1 | A gate failed, the run was stopped before it finished, or `whitney validate` found a problem. | After `run`, read the report: the agent didn't follow the configuration often enough, too many runs were inconclusive, or "Problems" says `interrupted` or that the cost cap stopped the run. A gate is the pass rate a file must reach. After `validate`, read the lines starting `error:`. |
 | 2 | Whitney couldn't run: a missing option, key, CLI or folder. | Read the last lines of the output, which name what is missing. No model was called. |
 
 To stop a run, press Ctrl-C once, close its terminal or send it `kill`. In local mode, Whitney then stops the agent it's running and the commands that agent started, starts no others, writes the report with what had finished, and exits 1. It takes a few seconds. Stopped before it starts the first agent, it may have no report, and in the first second or two, while it loads, the exit code is the shell's own, such as 130 for Ctrl-C.
