@@ -106,6 +106,7 @@ def test_the_container_is_pointed_at_the_bridge_and_given_no_real_key(container,
         "ANTHROPIC_BASE_URL": "http://localhost:13131",
         "ANTHROPIC_API_KEY": "sk-none",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "AGENT_SESSION": "1",  # finds what the agent leaves running
     }
     assert "sk-real-key-on-the-host" not in json.dumps(container.ran, default=str)
     assert {"bridge_model": "inspect"} in container.ran  # every request is answered with the eval's --model
@@ -169,6 +170,16 @@ def test_a_run_that_times_out_in_the_container_is_recorded_as_a_local_one_is(con
     assert record["ended_early"] is True and not run_completed(record)
     assert record["harness_version"] == "2.1.322 (Claude Code)"
     assert {"bridge": "closed"} in container.ran
+
+
+def test_a_run_that_breaks_after_claude_started_still_has_a_record_so_a_cost_cap_counts_it(container):
+    """Inspect's bridge can stop part way, when Docker runs out of memory. The model calls until then were paid for."""
+    container.raises.append(RuntimeError("the bridge stopped"))
+
+    with pytest.raises(RuntimeError, match="^the bridge stopped$"):
+        run(claude_code(model=MODEL, execution="docker", api_key_env=None))
+
+    assert container.stored[RUN_STORE_KEY] == {"exit_code": None, "events": "", "stderr": ""}
 
 
 @pytest.mark.parametrize("change, expected", [

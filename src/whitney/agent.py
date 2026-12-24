@@ -34,6 +34,7 @@ from inspect_ai.util import sandbox, store
 from whitney import capture, capture_proxy
 from whitney.checks.reply import NO_REPLY
 from whitney.checks.stream import final_reply
+from whitney.container import STARTED, harness_version, run_harness
 from whitney.credentials import kilo_auth_path
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
@@ -228,8 +229,11 @@ def kilo(
                     global_config["permission"] = harness_permissions
                 await sbox.exec(["mkdir", "-p", f"{DOCKER_HOME}/.config/kilo"])
                 await sbox.write_file(f"{DOCKER_HOME}/.config/kilo/kilo.json", json.dumps(global_config))
+                version = await harness_version(sbox, "kilo")
                 start = len(transcript().events) if watch else 0
+                store().set(RUN_STORE_KEY, STARTED)
                 run = await _run_kilo(sbox, state, kilo_cli_model, auto, {"HOME": DOCKER_HOME}, timeout, **named)
+                run |= {"harness_version": version} if version else {}
                 if watch:  # the run is given no secret, but the record goes into the eval log, so it is redacted as Claude Code's is
                     secrets = docker_secrets()
                     sent = capture.from_inspect_log(
@@ -617,13 +621,8 @@ def _redacted(value, secrets: list[str]):
 async def _run_kilo(
     sbox, state: AgentState, model: str, auto: bool, env: dict | None, timeout: int, named: dict[str, str] | None = None
 ) -> dict:
-    try:
-        cwd = (await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip()
-        env = {**(env or {}), "PWD": cwd}
-        result = await sbox.exec(_kilo_command(state, model, auto, **(named or {})), cwd=PROJECT_DIR, env=env, timeout=timeout)
-        return {"exit_code": result.returncode, "events": result.stdout, "stderr": result.stderr}
-    except TimeoutError:
-        return {"exit_code": 124, "events": "", "stderr": f"kilo run timed out after {timeout}s"}
+    cwd = (await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip()
+    return await run_harness(sbox, _kilo_command(state, model, auto, **(named or {})), PROJECT_DIR, {**(env or {}), "PWD": cwd}, timeout)
 
 
 async def _run_local(

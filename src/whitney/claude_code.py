@@ -42,6 +42,7 @@ from whitney.agent import (
     run_process,
     staged_project,
 )
+from whitney.container import STARTED, harness_version, run_harness
 from whitney.git_env import isolated_git_env
 from whitney.refusals import Rule, asked, expected
 from whitney.version_managers import copy_global_versions, version_manager_env
@@ -52,8 +53,6 @@ COMPOSE_FILE = Path(str(importlib.resources.files("whitney") / "sandbox" / "clau
 DOCKER_HOME = "/tmp/claude-eval-home"  # empty, and made for each run: the container's own HOME holds nothing either
 # The key Claude Code is given in the container. The real one stays with Inspect, on the host.
 BRIDGE_KEY = "sk-none"
-VERSION_TIMEOUT = 30  # seconds; as cli.VERSION_TIMEOUT: `--version` answers at once
-MAX_VERSION_LENGTH = 200  # as cli.MAX_VERSION_LENGTH: a long first line is something else
 KEY_CHECK_URL = f"{capture_proxy.CLAUDE_CODE_UPSTREAM}/v1/models"  # listing models calls none, so the check costs nothing
 KEY_CHECK_TIMEOUT_SECONDS = 15
 ANTHROPIC_VERSION_HEADER = "2023-06-01"
@@ -159,16 +158,13 @@ def claude_code(
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",  # there is no network for it to reach
             }
             await sbox.exec(["mkdir", "-p", DOCKER_HOME])
-            version = await _container_version(sbox)
+            version = await harness_version(sbox, "claude")
             # The container was never given the host's key, so this should find nothing. The record goes
             # into the eval log, so it is redacted as a local run's is.
             secrets = list(filter(None, [os.environ.get("ANTHROPIC_API_KEY")]))
             start = len(transcript().events) if watch else 0
-            try:
-                result = await sbox.exec([*command, "--", state.messages[-1].text], cwd=PROJECT_DIR, env=env, timeout=timeout)
-                run = {"exit_code": result.returncode, "events": result.stdout, "stderr": result.stderr}
-            except TimeoutError:  # Inspect's Docker exec raises; a local run records 124 (agent.run_process)
-                run = {"exit_code": 124, "events": "", "stderr": f"claude -p timed out after {timeout}s"}
+            store().set(RUN_STORE_KEY, STARTED)
+            run = await run_harness(sbox, [*command, "--", state.messages[-1].text], PROJECT_DIR, env, timeout)
             if watch:
                 sent = capture.from_inspect_log(
                     list(transcript().events)[start:], transcript().attachments, watch.texts, lambda text: redact(text, secrets)
@@ -235,16 +231,6 @@ def key_refused(key: str) -> bool:
     except (OSError, http.client.HTTPException, ValueError):
         return False
     return False
-
-
-async def _container_version(sbox) -> str | None:
-    """The first line the container's `claude --version` prints, cut as cli.harness_version cuts the host's; None if it fails."""
-    try:
-        done = await sbox.exec(["claude", "--version"], timeout=VERSION_TIMEOUT)
-    except TimeoutError:
-        return None
-    lines = done.stdout.strip().splitlines() if done.returncode == 0 else []
-    return lines[0].strip()[:MAX_VERSION_LENGTH] or None if lines else None
 
 
 def _claude_command(model_id: str, harness_permissions: dict[str, list[str]], thinking: bool) -> list[str]:

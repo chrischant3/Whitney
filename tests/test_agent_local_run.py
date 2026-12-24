@@ -303,11 +303,16 @@ def test_docker_run_executes_kilo_in_the_sandbox_project_and_records_the_result(
     run = asyncio.run(_run_kilo(sbox, state, "anthropic/claude", True, {"HOME": "/root"}, 42))
 
     assert run == {"exit_code": 3, "events": "events", "stderr": "oops"}
-    assert sbox.calls == [
+    assert sbox.calls[:2] == [  # what it runs after Kilo has ended is in tests/test_container.py
         (["pwd"], {"cwd": "project"}),
         (
             ["kilo", "run", "--pure", "--format", "json", "-m", "anthropic/claude", "--auto", "--", "do it"],
-            {"cwd": "project", "env": {"HOME": "/root", "PWD": "/workspace/project"}, "timeout": 42},
+            {
+                "cwd": "project",
+                "env": {"HOME": "/root", "PWD": "/workspace/project", "AGENT_SESSION": "1"},
+                "timeout": 42,
+                "timeout_retry": False,
+            },
         ),
     ]
 

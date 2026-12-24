@@ -14,10 +14,12 @@ from types import SimpleNamespace
 import pytest
 from inspect_ai import Task
 from inspect_ai.log import EvalError
-from inspect_ai.util import Store
+from inspect_ai.util import Store, store
 
 import whitney
 from whitney import cli
+from whitney.agent import RUN_STORE_KEY
+from whitney.container import STARTED
 from whitney.costs import CostCap
 
 TOKEN = "CANARY-COST-CAP-217"
@@ -335,6 +337,22 @@ def test_a_run_that_errored_before_its_agent_started_isnt_one_of_the_three(root,
 
     report = _report()
     assert report.count("the project couldn't be copied") == 6 and SECTION not in report
+
+
+def test_a_run_that_broke_after_its_agent_started_is_one_of_the_three(root, monkeypatch):
+    """As in Docker, where Inspect's bridge can stop part way: what the agent had spent isn't known."""
+
+    async def broken(*args, **kwargs):
+        store().set(RUN_STORE_KEY, STARTED)
+        raise RuntimeError("the bridge stopped")
+
+    monkeypatch.setattr("whitney.claude_code._run", broken)
+
+    assert _run("--max-cost-usd", "5") == 1
+
+    report = _report()
+    assert report.count("the bridge stopped") == 3
+    assert _section(report).startswith("None of the first 3 agent runs to finish recorded a cost, so the cap (`--max-cost-usd 5`) couldn't be applied")
 
 
 def test_one_run_with_a_cost_is_enough_to_go_on(root):

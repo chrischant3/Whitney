@@ -31,7 +31,7 @@ def test_local_run_sets_pwd_to_sandbox_project():
         _run_kilo(sbox, state, "my-proxy/model-a", False, {"KILO_CONFIG": "/tmp/config.json"}, 10)
     )
 
-    assert sbox.calls[1][1]["env"] == {"KILO_CONFIG": "/tmp/config.json", "PWD": "/tmp/eval/project"}
+    assert sbox.calls[1][1]["env"] == {"KILO_CONFIG": "/tmp/config.json", "PWD": "/tmp/eval/project", "AGENT_SESSION": "1"}
     assert run["exit_code"] == 0
 
 
@@ -282,6 +282,54 @@ def test_docker_run_tells_kilo_the_derived_model_and_points_its_provider_at_the_
     assert ran["command"][ran["command"].index("-m") + 1] == "anthropic/claude-haiku-4-5"
     assert ran["bridge_model"] == "inspect"  # every request is answered with the eval's --model
     assert state is bridge_state  # in Docker the bridge records the model's replies itself
+
+
+@pytest.fixture
+def kilo_container(monkeypatch):
+    """A stand-in container for `kilo`. `stored` is the run's record; `breaks` makes Kilo's own command raise."""
+    from contextlib import asynccontextmanager
+
+    from whitney import agent as agent_module
+
+    held = SimpleNamespace(stored={}, breaks=None)
+
+    class Sandbox:
+        async def exec(self, command, **kwargs):
+            if command == ["kilo", "--version"]:
+                return SimpleNamespace(returncode=0, stdout="7.10.0\n", stderr="")
+            if command[0] == "kilo" and held.breaks:
+                raise held.breaks
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        async def write_file(self, path, content):
+            pass
+
+    @asynccontextmanager
+    async def fake_bridge(state, model):
+        yield SimpleNamespace(port=13131, state=state)
+
+    monkeypatch.setattr(agent_module, "sandbox_agent_bridge", fake_bridge)
+    monkeypatch.setattr(agent_module, "sandbox", Sandbox)
+    monkeypatch.setattr(agent_module, "store", lambda: SimpleNamespace(set=held.stored.__setitem__))
+    held.run = lambda: asyncio.run(
+        agent_module.kilo(model="anthropic/claude-haiku-4-5", execution="docker")(AgentState(messages=[ChatMessageUser(content="hi")]))
+    )
+    return held
+
+
+def test_a_docker_runs_record_names_the_containers_kilo(kilo_container):
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"] == {"exit_code": 0, "events": "", "stderr": "", "harness_version": "7.10.0"}
+
+
+def test_a_docker_run_that_breaks_after_kilo_started_still_has_a_record_so_a_cost_cap_counts_it(kilo_container):
+    kilo_container.breaks = RuntimeError("the bridge stopped")
+
+    with pytest.raises(RuntimeError, match="^the bridge stopped$"):
+        kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"] == {"exit_code": None, "events": "", "stderr": ""}
 
 
 def test_the_docker_sandbox_runs_kilo_unprivileged_and_offline():
