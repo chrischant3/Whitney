@@ -37,6 +37,7 @@ import argparse
 import contextlib
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -61,7 +62,7 @@ from whitney.agent import redact, may_hold_login
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
-from whitney.costs import render_cost_markdown, render_estimate
+from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
 from whitney.credentials import CredentialsError, resolve_gateway_credentials
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
@@ -151,6 +152,9 @@ HELP = {
     ),
     "--estimate": "print how many agent runs this would make and what they are likely to cost, going by the earlier runs of "
     "the same model and target in --log-dir, then stop: no model is called",
+    "--max-cost-usd": "start no more agent runs once the finished ones have cost this many US dollars, by the harness's own figures. "
+    "The ones in progress finish, so the total can go over it. The report names what wasn't run, and a run cut short this "
+    f"way exits 1. It stops too if none of the first {UNPRICED_RUNS} to finish recorded a cost (default: no cap)",
     "--epochs": "runs of each scenario",
     "--timeout": "seconds each agent run may take before it is stopped, in place of the eval files' own `timeout` "
     "(default: an eval file's `timeout`, else 300)",
@@ -203,6 +207,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--capture-prompt", action="store_true", help=HELP["--capture-prompt"])
     run.add_argument("--thinking", action="store_true", help=HELP["--thinking"])
     run.add_argument("--estimate", action="store_true", help=HELP["--estimate"])
+    run.add_argument("--max-cost-usd", type=dollars, metavar="USD", help=HELP["--max-cost-usd"])
     run.add_argument("--epochs", type=int, default=3, help=HELP["--epochs"])
     run.add_argument("--timeout", type=int, metavar="SECONDS", help=HELP["--timeout"])
     run.add_argument("--limit", type=int, help=HELP["--limit"])
@@ -376,7 +381,7 @@ def _report(args: argparse.Namespace) -> int:
 
     It applies a run's gate to the logs it reads, and knows no more than they
     hold: not which eval files a run expected and never logged, nor whether
-    it was stopped early, nor the minimums it was given, which must be given
+    it was interrupted, nor the minimums it was given, which must be given
     again. Logs of several runs in one folder are counted together.
 
     Raises:
@@ -493,9 +498,10 @@ def _run(args: argparse.Namespace) -> int:
             done = run(
                 target=args.target, model=args.model, project_path=args.project_path, evals_path=args.evals_path,
                 only=args.only, constraints=args.constraints, execution=args.execution, api_key_env=args.api_key_env,
-                base_url=args.base_url, capture_prompt=args.capture_prompt, thinking=args.thinking, epochs=args.epochs,
-                timeout=args.timeout, limit=args.limit, sample_shuffle=args.sample_shuffle, max_samples=args.max_samples,
-                log_dir=args.log_dir, results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
+                base_url=args.base_url, capture_prompt=args.capture_prompt, thinking=args.thinking,
+                max_cost_usd=args.max_cost_usd, epochs=args.epochs, timeout=args.timeout, limit=args.limit,
+                sample_shuffle=args.sample_shuffle, max_samples=args.max_samples, log_dir=args.log_dir,
+                results_dir=args.results_dir, min_rates=minimums, min_conclusive=args.min_conclusive, findings=sys.stderr,
             )
     except KeyboardInterrupt:  # before the first task, or as the report was being written
         _print("whitney: interrupted, with no report. If an agent had run, `whitney report` makes one from its logs.", sys.stderr)
@@ -593,6 +599,7 @@ def run(
     base_url: str | None = None,
     capture_prompt: bool = False,
     thinking: bool = False,
+    max_cost_usd: float | None = None,
     epochs: int = 3,
     timeout: int | None = None,
     limit: int | None = None,
@@ -619,8 +626,8 @@ def run(
     Args:
         target, model, project_path, evals_path: as `whitney run`'s --target, --model, --project-path and --evals-path.
         only: run only these eval files: paths relative to the evals root, or eval names (--only).
-        constraints, execution, api_key_env, base_url, capture_prompt, thinking, epochs, timeout, limit, sample_shuffle,
-            max_samples, log_dir, results_dir, min_conclusive: as the options of the same names, with their defaults.
+        constraints, execution, api_key_env, base_url, capture_prompt, thinking, max_cost_usd, epochs, timeout, limit,
+            sample_shuffle, max_samples, log_dir, results_dir, min_conclusive: as the options of the same names, with their defaults.
         min_rates: check -> the minimum pass rate replacing its default for this run (--min-rate).
         findings: where to print each problem and warning as it is found, as `whitney run` prints them to
             stderr; None prints none. They are in the result either way.
@@ -641,8 +648,9 @@ def run(
     options = argparse.Namespace(
         target=target, model=model, project_path=project_path, evals_path=evals_path, only=only, constraints=constraints,
         execution=execution, api_key_env=api_key_env, base_url=base_url, capture_prompt=capture_prompt, thinking=thinking,
-        epochs=epochs, timeout=timeout, limit=limit, sample_shuffle=sample_shuffle, max_samples=max_samples, log_dir=log_dir,
-        results_dir=results_dir, min_rates=dict(min_rates or {}), min_conclusive=min_conclusive,
+        max_cost_usd=max_cost_usd, epochs=epochs, timeout=timeout, limit=limit, sample_shuffle=sample_shuffle,
+        max_samples=max_samples, log_dir=log_dir, results_dir=results_dir, min_rates=dict(min_rates or {}),
+        min_conclusive=min_conclusive,
     )
     result = RunResult(exit_code=2)
     try:
@@ -665,6 +673,8 @@ def _check_run_options(options: argparse.Namespace) -> None:
         value = getattr(options, name)
         if value is not None and value < 1:
             raise CannotRun(f"{name} must be positive")
+    if options.max_cost_usd is not None and not 0 < options.max_cost_usd < math.inf:
+        raise CannotRun(f"max_cost_usd needs a number of US dollars above 0, got {options.max_cost_usd!r}")
     if options.execution not in EXECUTIONS:
         raise CannotRun(f"execution must be {' or '.join(EXECUTIONS)}; got {options.execution!r}")
     checks = registry()
@@ -706,10 +716,13 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     secrets = run_secrets(args.target, args.execution, args.api_key_env, base_url=args.base_url)
     version = harness_version(args.target, secrets=secrets) if args.execution == "local" else None
     tasks = _tasks(selected, args, version)
+    cap = CostCap(args.max_cost_usd) if args.max_cost_usd else None
     logs, stopped, cannot_run = [], None, False
     for done, task in enumerate(tasks):
         ran = []
         task.tags = [f"whitney-{uuid4().hex}"]  # says which saved log is this run's (_saved_logs)
+        if cap:
+            cap.watch(task)
         with ctrl_c_noticed() as ctrl_c:
             try:
                 ran = inspect_eval(
@@ -720,7 +733,9 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
                     sample_shuffle=SAMPLE_SHUFFLE_SEED if args.sample_shuffle else None,
                     max_samples=args.max_samples,
                     log_dir=str(args.log_dir),  # Inspect's eval() fails on a Path here (#156)
-                    display="plain",
+                    # A task the cost cap skips is still given to Inspect, so that its log says what wasn't run. Shown, it
+                    # would say that every one of its runs had an error.
+                    display="none" if cap and cap.stopped else "plain",
                     # Inspect keeps the API calls of a sample's first 5 model calls only, unless told otherwise.
                     **({"log_model_api": True} if args.capture_prompt and args.execution == "docker" else {}),
                 )
@@ -1088,13 +1103,15 @@ def render_report(
     The gate fails on an Inspect log that isn't `success`, on any eval file
     whose template falls short (report.check_thresholds), on any `expected`
     eval file no log was read for, so a run that left no logs never passes,
-    and on `stopped`. The report is the header (target, model, the hooks
+    on agent runs a cost cap left unmade (costs.render_cap_markdown), and on
+    `stopped`. The report is the header (target, model, the hooks
     left out, versions, eval files, any replaced minimum and a changed
     min_conclusive), one table per eval file, the runs that errored
     (report.render_errored_markdown), what the runs cost
     (costs.render_cost_markdown),
     the IFEvalCode and Harbor tables if those ran, the
-    files not run for this target and those --only left out, how to improve
+    files not run for this target, those --only left out, the agent runs a
+    cost cap left unmade, how to improve
     each file under test (whitney.improve, or one line naming the error if
     that section can't be built), what was sent to the model if any run
     captured it or its thinking (whitney.capture_report), the staged
@@ -1120,7 +1137,11 @@ def render_report(
     failed_runs = [f"{log.eval.task}: {log.status}" for log in logs if log.status != "success"]
     problems = failed_runs + check_thresholds(summary, min_conclusive=min_conclusive, min_rates=min_rates)
     read = {s.file.eval_name if s.file else key for key, s in summary.items()}
+    # A log with no run in it, because the cost cap came first, was read all the same. The cap's own problem covers it.
+    read |= {log.eval.metadata["eval_name"] for log in core_logs if unmade_runs(log)}
     problems += [f"{name}: no conclusive runs: no log of its runs was read" for name in expected if name not in read]
+    unmade, cap_problems = render_cap_markdown(core_logs)
+    problems += cap_problems
     problems += [stopped] if stopped else []
 
     report = render_markdown(summary)
@@ -1136,6 +1157,8 @@ def render_report(
         report += "\n## Not run for this target\n\n" + "".join(f"- `{path}`: {why}\n" for path, why in not_run.items())
     if left_out:
         report += "\n## Left out by --only\n\n" + "".join(f"- `{path}`\n" for path in left_out)
+    if unmade:
+        report += f"\n{unmade}"
     try:
         improvements = improvement_report(core_logs, min_conclusive, records)
     except Exception as error:  # anything at all: the section advises, so a fault in it costs neither report nor gate
@@ -1200,6 +1223,21 @@ def min_rates(p: argparse.ArgumentParser, given: list[str]) -> dict[str, float]:
         except argparse.ArgumentTypeError:
             p.error(f"--min-rate needs a number from 0 to 1 for {name}, got {value!r}")
     return rates
+
+
+def dollars(text: str) -> float:
+    """--max-cost-usd's value: a number of US dollars above 0.
+
+    Raises:
+        argparse.ArgumentTypeError: anything else, nan and infinity included, which no cost would ever reach.
+    """
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0
+    if not 0 < value < math.inf:
+        raise argparse.ArgumentTypeError(f"needs a number of US dollars above 0, got {text!r}")
+    return value
 
 
 def rate(text: str) -> float:

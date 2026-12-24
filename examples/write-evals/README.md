@@ -21,7 +21,7 @@ Check the eval file without calling a model (each ends `1 eval file(s), 0 proble
     whitney validate --target claude-code --project-path "$build" --evals-path "$build/evals"
     whitney validate --target kilo --project-path "$build" --evals-path "$build/evals"
 
-Run it. This calls a real model and costs money, and Whitney has no cost cap. At one epoch it is 19 agent runs: 5 scenarios × 2 variants, 3 positive prompts × 2, and 3 negative prompts. **It can cost more than those 19.** The agent has your key and the `whitney` command, so it could start a paid run of its own, above all in the baseline variant, which has no skill to tell it not to. Use a key with a spending limit.
+Run it. This calls a real model and costs money. Add `--max-cost-usd` to [stop it at an amount](../../README.md#capping-what-a-run-costs). At one epoch it is 19 agent runs: 5 scenarios × 2 variants, 3 positive prompts × 2, and 3 negative prompts. **It can cost more than those 19.** The agent has your key and the `whitney` command, so it could start a paid run of its own, which the cap can't count, above all in the baseline variant, which has no skill to tell it not to. Use a key with a spending limit.
 
     whitney run --target claude-code --model anthropic/claude-haiku-4-5 \
         --project-path "$build" --evals-path "$build/evals" --epochs 1
