@@ -390,6 +390,7 @@ class Checks:
     def _run_mutmut(self, selection: list[str], stage: str, touched: int, survivors: int, label: str = "") -> bool:
         """`mutmut run` on `selection`, recording what it ran and for how long; False if it failed."""
         cap = ["--max-children", str(self.max_children)] if self.max_children else []
+        self._drop_stale_copies()
         real_home = Path.home()
         before = top_level(real_home)
         started = time.monotonic()
@@ -406,6 +407,17 @@ class Checks:
             self.record("mutation testing", ERROR, output.strip()[-300:])
             return False
         return True
+
+    def _drop_stale_copies(self) -> None:
+        """Delete the copies in mutants/src/ that aren't Python, so mutmut copies them in again.
+
+        It copies a file only when mutants/ doesn't have it, and remakes only the Python ones, so a
+        Dockerfile changed since the last run would be tested as that run left it (#225). The .meta
+        files are mutmut's verdicts, not copies.
+        """
+        for path in list((self.mutants / "src").rglob("*")):
+            if path.is_file() and path.suffix not in (".py", ".meta"):
+                path.unlink()
 
     def judge_mutation(self, ratchets: dict[str, float], prefixes: set[str], cached: bool, measured: bool = True) -> None:
         """Judge the project ratchet and the touched functions from mutmut's results in mutants/.
