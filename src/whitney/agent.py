@@ -786,29 +786,28 @@ async def run_process(
         name: how the timeout message names the command.
         stdin: passed to the subprocess; None inherits the caller's.
     """
-    process = await asyncio.create_subprocess_exec(
-        *command,
+    # Not asyncio's create_subprocess_exec. That gives us the process only once its output is connected, when it may
+    # have started a tool already, and a cancel before then kills the agent alone and leaves the tool (issue #222).
+    with subprocess.Popen(
+        command,
         cwd=cwd,
         env=env,
         stdin=stdin,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so a timeout can stop the tools it started too
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except TimeoutError:
-        # Killing only the agent would leave its tool commands holding the
-        # output pipes, and communicate() would wait for them, past the timeout.
-        _kill_with_its_commands(process)
-        await process.communicate()
-        return {"exit_code": 124, "events": "", "stderr": f"{name} timed out after {timeout}s"}
-    except BaseException:
-        # Cancelled: Ctrl-C, an Inspect time limit, or another sample's error.
-        # The agent is in its own session, so Ctrl-C never reaches it; left
-        # alone it would keep running tools and calling the model.
-        _kill_with_its_commands(process)
-        raise
+    ) as process:
+        try:
+            stdout, stderr = await asyncio.wait_for(_output(process), timeout=timeout)
+        except TimeoutError:
+            _kill_with_its_commands(process)
+            return {"exit_code": 124, "events": "", "stderr": f"{name} timed out after {timeout}s"}
+        except BaseException:
+            # Cancelled: Ctrl-C, an Inspect time limit, or another sample's error.
+            # The agent is in its own session, so Ctrl-C never reaches it; left
+            # alone it would keep running tools and calling the model.
+            _kill_with_its_commands(process)
+            raise
     # A tool the agent started can outlive it, such as a build still writing
     # into the run's temporary HOME, which then can't be removed (issue #125).
     _kill_process_group(process.pid)
@@ -819,7 +818,23 @@ async def run_process(
     }
 
 
-def _kill_with_its_commands(process: asyncio.subprocess.Process) -> None:
+async def _output(process: subprocess.Popen) -> tuple[bytes, bytes]:
+    """All that `process` writes to stdout and stderr, once it has ended and nothing it started holds either open."""
+
+    async def read(pipe) -> bytes:
+        reader = asyncio.StreamReader()
+        connect = asyncio.get_running_loop().connect_read_pipe
+        transport, _ = await connect(lambda: asyncio.StreamReaderProtocol(reader), pipe)
+        with contextlib.closing(transport):
+            return await reader.read()
+
+    stdout, stderr = await asyncio.gather(read(process.stdout), read(process.stderr))
+    while process.poll() is None:  # not process.wait in a thread: asyncio has few, and other runs may need them
+        await asyncio.sleep(0.01)
+    return stdout, stderr
+
+
+def _kill_with_its_commands(process: subprocess.Popen) -> None:
     """Kill a harness, and every command below it, whichever process group each is in.
 
     Claude Code runs each shell command in a session of its own. Once the
@@ -831,7 +846,7 @@ def _kill_with_its_commands(process: asyncio.subprocess.Process) -> None:
     def kill() -> None:
         groups = [process.pid]
         try:
-            if process.returncode is None:  # once it has ended, its pid may be another program's
+            if process.poll() is None:  # once it has ended, its pid may be another program's
                 _kill_process_group(process.pid, signal.SIGSTOP)  # so that it starts no more meanwhile
                 groups += _groups_below(process.pid)
         finally:
