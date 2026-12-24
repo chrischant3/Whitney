@@ -64,7 +64,7 @@ from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
 from whitney.credentials import CredentialsError, resolve_gateway_credentials
-from whitney.docker_model import ANTHROPIC_TOKEN, KEY_VARIABLES
+from whitney.docker_model import ANTHROPIC_TOKEN, KEY_VARIABLES, address_variable
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
@@ -546,6 +546,8 @@ def estimate(args: argparse.Namespace) -> str:
 
     _check_paths(args.project_path, args.evals_path, args.constraints)
     selected, _, _ = _validated(args, found)
+    if args.execution == "docker":  # where a task is built with the model, its key and its address, none of which a count needs
+        args = argparse.Namespace(**vars(args) | {"api_key_env": None, "base_url": None})
     samples = [len(task.dataset) for task in _tasks(selected, args, version=None)]
     runs = args.epochs * sum(min(count, args.limit or count) for count in samples)
     return render_estimate(runs, _earlier_logs(args), target=args.target, model=args.model, log_dir=str(args.log_dir))
@@ -732,7 +734,9 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
             try:
                 ran = inspect_eval(
                     task,
-                    model=args.model if args.execution == "docker" else None,
+                    # Given a model here, Inspect connects to it, though it isn't the one the task runs on. So this is the task's, if it
+                    # has one: --model itself could stop the run for want of its provider's own key.
+                    model=(task.model or args.model) if args.execution == "docker" else None,
                     epochs=args.epochs,
                     limit=args.limit,
                     sample_shuffle=SAMPLE_SHUFFLE_SEED if args.sample_shuffle else None,
@@ -983,7 +987,8 @@ def missing_credential(
     for the model, so it needs the model's provider credentials: the Kilo
     Gateway's for a kilo/ model (credentials.resolve_gateway_credentials,
     reading the login at `auth_path` if given), else the provider's key
-    variable (docker_model.KEY_VARIABLES). A model the bridge can't serve,
+    variable (docker_model.KEY_VARIABLES), or ANTHROPIC_AUTH_TOKEN, which
+    Inspect takes for an Anthropic model. A model the bridge can't serve,
     and a named key that Inspect wouldn't use, are refused when the task is
     built.
     """
@@ -999,6 +1004,8 @@ def missing_credential(
         except CredentialsError as e:
             return str(e)
         return None
+    elif model.startswith("anthropic/") and environ.get(ANTHROPIC_TOKEN):
+        name = ANTHROPIC_TOKEN
     else:
         name = KEY_VARIABLES.get(model.partition("/")[0])
     if name is None:
@@ -1014,7 +1021,7 @@ def refused_credential(
     Only a 401 counts (claude_code.key_refused); the message names the key's
     variable, never its value. A kilo run isn't checked: its key may belong
     to any provider. Nor is a Docker run whose calls Inspect sends to another
-    address (ANTHROPIC_BASE_URL) or makes with ANTHROPIC_AUTH_TOKEN, since
+    address (address_variable) or makes with ANTHROPIC_AUTH_TOKEN, since
     this asks Anthropic itself, with the key. Nor is a subscription
     token (claude_code.SUBSCRIPTION_TOKEN): it isn't an x-api-key, so this
     request would be refused whatever the token. Call after
@@ -1023,7 +1030,7 @@ def refused_credential(
     name = claude_code.key_variable(api_key_env)
     if target != "claude-code" or name == claude_code.SUBSCRIPTION_TOKEN:
         return None
-    if execution == "docker" and (environ.get("ANTHROPIC_BASE_URL") or environ.get(ANTHROPIC_TOKEN)):
+    if execution == "docker" and (address_variable("anthropic", environ) or environ.get(ANTHROPIC_TOKEN)):
         return None
     if not claude_code.key_refused(environ[name]):
         return None

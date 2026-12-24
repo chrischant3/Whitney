@@ -251,6 +251,7 @@ def test_files_staged_on_the_host_are_refused_when_the_agent_is_built():
 
 def test_a_key_named_for_the_run_answers_its_subagents_is_redacted_and_never_reaches_the_container(container, monkeypatch):
     monkeypatch.setenv("TEAM_KEY", "sk-team-key-on-the-host")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     container.reply["stderr"] = "saw sk-team-key-on-the-host"
 
     run(claude_code(model=MODEL, execution="docker", api_key_env="TEAM_KEY"))
@@ -259,6 +260,15 @@ def test_a_key_named_for_the_run_answers_its_subagents_is_redacted_and_never_rea
     assert container.stored[RUN_STORE_KEY]["stderr"] == "saw [redacted]"
     [answers] = container.answers
     assert answers("anthropic/claude-opus-5-6").api.api_key == "sk-team-key-on-the-host"
+
+
+def test_the_hosts_token_is_redacted_from_a_docker_runs_record(container, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "a-token-on-the-host")
+    container.reply["stderr"] = "saw a-token-on-the-host"
+
+    run(claude_code(model=MODEL, execution="docker"))
+
+    assert container.stored[RUN_STORE_KEY]["stderr"] == "saw [redacted]"
 
 
 def test_an_execution_that_is_neither_is_refused():
@@ -332,6 +342,8 @@ def test_a_claude_code_docker_task_records_no_kilo_model_name():
     (None, {"ANTHROPIC_API_KEY": "k"}, None),
     ("TEAM_KEY", {"ANTHROPIC_API_KEY": "k"}, "TEAM_KEY is not set; put it in .env or the environment"),
     ("TEAM_KEY", {"TEAM_KEY": "k"}, None),
+    (None, {"ANTHROPIC_AUTH_TOKEN": "t"}, None),  # Inspect uses it in place of a key
+    ("ANTHROPIC_AUTH_TOKEN", {"ANTHROPIC_AUTH_TOKEN": "t"}, None),
 ])
 def test_a_claude_code_docker_run_needs_the_named_key_or_anthropics_own(api_key_env, environ, expected):
     assert cli.missing_credential("claude-code", "docker", api_key_env, environ, model=MODEL) == expected

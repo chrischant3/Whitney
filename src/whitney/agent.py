@@ -180,17 +180,17 @@ def kilo(
         capture_texts: what to look for in the requests (capture.texts_to_find), redacted.
 
     Side effects: stores the exit code, JSON event stream and stderr under
-    RUN_STORE_KEY, with the values of any keys the run was given redacted,
-    and in Docker mode `harness_version`, the container's Kilo.
+    RUN_STORE_KEY, with the values of any keys the run was given redacted
+    (in Docker mode, which gives it none, the host's: docker_secrets), and
+    in Docker mode `harness_version`, the container's Kilo.
     Docker mode writes a temporary Kilo global config in the sandbox; local
     mode runs Kilo in a temporary HOME (see kilo_home) with a temporary
     KILO_CONFIG overlay (see local_config_overlay), only the environment
     variables in LOCAL_ENV_PASSTHROUGH plus those the overlay references,
     and git without the user's git config (whitney.git_env). With
     capture_prompt or thinking it also stores `sent` (capture only) and
-    `thinking` (capture.run_entries), and in Docker redacts the whole
-    record of the host's keys (docker_secrets), as claude_code does; with
-    neither, a run records only the fields above and starts no proxy.
+    `thinking` (capture.run_entries); with neither, a run records only the
+    fields above and starts no proxy.
 
     Raises:
         ValueError: in Docker mode, a model bridge_kilo_model can't map; or, with
@@ -234,13 +234,14 @@ def kilo(
                 start = len(transcript().events) if watch else 0
                 run = await _run_kilo(sbox, state, kilo_cli_model, auto, env, timeout, **named)
                 run |= {"harness_version": version} if version else {}
-                if watch:  # the run is given no secret, but the record goes into the eval log, so it is redacted as Claude Code's is
-                    secrets = docker_secrets(os.environ, api_key_env)
+                secrets = docker_secrets(os.environ, api_key_env)
+                if watch:
                     sent = capture.from_inspect_log(
                         list(transcript().events)[start:], transcript().attachments, watch.texts, lambda text: redact(text, secrets)
                     )
-                    run = redact_run(run | capture.run_entries(watch, sent, run["events"], docker=True), secrets)
-                store().set(RUN_STORE_KEY, run)
+                    run |= capture.run_entries(watch, sent, run["events"], docker=True)
+                # The run was given no secret, but the record goes into the eval log, so it is redacted as Claude Code's is.
+                store().set(RUN_STORE_KEY, redact_run(run, secrets))
             return bridge.state
 
         if execution != "local":

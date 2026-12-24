@@ -142,13 +142,25 @@ def test_a_provider_key_is_never_given_to_the_container(kilo_container, monkeypa
     assert "sk-team-key" not in given and "proxy.example.com" not in given  # Inspect uses both, on the host
 
 
-def test_an_agents_own_model_is_answered_with_the_runs_key(kilo_container, models_dev, monkeypatch):
+def test_an_agents_own_model_is_answered_with_the_runs_key_and_address(kilo_container, models_dev, monkeypatch):
     monkeypatch.setenv("TEAM_KEY", "sk-team-key")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     kilo_container.config = {"agent": {"reviewer": {"model": "anthropic/claude-opus-5-6"}}}
+
+    kilo_container.run(api_key_env="TEAM_KEY", base_url="https://proxy.example.com/v1")
+
+    answers = kilo_container.answers("anthropic/claude-opus-5-6").api
+    assert (answers.api_key, answers.base_url) == ("sk-team-key", "https://proxy.example.com")
+
+
+def test_a_key_that_a_provider_repeats_in_an_error_is_redacted_from_a_docker_runs_record(kilo_container, monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team-key-on-the-host")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-another-key-on-the-host")
+    kilo_container.stderr = "refused: sk-team-key-on-the-host, not sk-another-key-on-the-host"
 
     kilo_container.run(api_key_env="TEAM_KEY")
 
-    assert kilo_container.answers("anthropic/claude-opus-5-6").api.api_key == "sk-team-key"
+    assert kilo_container.stored["kilo_run"]["stderr"] == "refused: [redacted], not [redacted]"
 
 
 def test_local_agent_gives_kilo_the_provider_key_overlay(monkeypatch):
@@ -283,14 +295,14 @@ def kilo_container(monkeypatch):
     Set `config` to what Kilo makes of the project's own, and `breaks` to raise
     it at the command that begins with `breaks_at`. `stored` is the run's
     record, `files` what was written in the container, `env` what Kilo ran
-    with, and `answers` the model that answers a name Kilo asks the bridge
+    with, `stderr` what it says there, and `answers` the model that answers a name Kilo asks the bridge
     for (None is --model).
     """
     from contextlib import asynccontextmanager
 
     from whitney import agent as agent_module
 
-    held = SimpleNamespace(stored={}, breaks=None, breaks_at=["kilo", "run"], config={}, files={}, env={}, answers=None)
+    held = SimpleNamespace(stored={}, breaks=None, breaks_at=["kilo", "run"], config={}, files={}, env={}, stderr="", answers=None)
 
     class Sandbox:
         async def exec(self, command, **kwargs):
@@ -305,6 +317,7 @@ def kilo_container(monkeypatch):
                 return SimpleNamespace(returncode=0, stdout=json.dumps(held.config), stderr="")
             if command[0] == "kilo":
                 held.env = kwargs["env"]
+                return SimpleNamespace(returncode=0, stdout="", stderr=held.stderr)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         async def write_file(self, path, content):

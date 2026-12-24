@@ -13,7 +13,7 @@ GATEWAY = "kilo/openai/gpt-5.1"
 @pytest.fixture(autouse=True)
 def no_keys_of_the_developers(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))  # where Kilo keeps its login
-    for provider in ("ANTHROPIC", "OPENAI", "KILO"):
+    for provider in ("ANTHROPIC", "OPENAI", "KILO", "INSPECT_EVAL_MODEL"):
         for name in ("API_KEY", "BASE_URL", "AUTH_TOKEN"):
             monkeypatch.delenv(f"{provider}_{name}", raising=False)
 
@@ -51,15 +51,32 @@ def test_a_named_key_that_inspect_would_ignore_is_refused(monkeypatch):
     assert docker_model.answering_model("openai/gpt-5.2", "openai/gpt-5.2", "TEAM_KEY", None).api.api_key == "sk-team"
 
 
+def test_the_token_that_inspect_uses_can_be_the_one_named(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "token")
+
+    client = docker_model.answering_model(HAIKU, HAIKU, "ANTHROPIC_AUTH_TOKEN", None).api.client
+
+    assert (client.auth_token, client.api_key) == ("token", None)
+
+
 @pytest.mark.parametrize("given, called", [
     ("https://proxy.example.com/v1", "https://proxy.example.com"),  # Kilo's Anthropic address ends in /v1, and Anthropic's own client adds it
     ("https://proxy.example.com/v1/", "https://proxy.example.com"),
-    ("https://proxy.example.com/team", "https://proxy.example.com/team"),
+    ("https://proxy.example.com/v1/team/v1", "https://proxy.example.com/v1/team"),
 ])  # fmt: skip
 def test_an_address_means_the_same_to_inspect_as_it_does_to_a_local_kilo(monkeypatch, given, called):
     monkeypatch.setenv("TEAM_KEY", "sk-team")
 
     assert docker_model.answering_model(HAIKU, HAIKU, "TEAM_KEY", given).api.base_url == called
+
+
+@pytest.mark.parametrize("given", ["https://proxy.example.com/team", "https://proxy.example.com/teamv1", "https://proxy.example.com/v1/team", "https://proxy.example.com/v1X"])
+def test_an_anthropic_address_that_inspect_would_call_differently_from_a_local_kilo_is_refused(monkeypatch, given):
+    """Kilo calls /team/messages, and Inspect /team/v1/messages."""
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+
+    with pytest.raises(ValueError, match="^--base-url must end in /v1 for an Anthropic model in Docker mode, where Inspect always calls an address below /v1$"):
+        docker_model.answering_model(HAIKU, HAIKU, "TEAM_KEY", given)
 
 
 def test_an_openai_address_is_used_as_it_is_given(monkeypatch):
@@ -77,6 +94,31 @@ def test_a_gateway_model_needs_no_key_but_the_one_named(monkeypatch, given, call
     model = docker_model.answering_model(GATEWAY, GATEWAY, "TEAM_KEY", given)
 
     assert (model.api.api_key, model.api.base_url) == ("sk-team", called)
+
+
+def test_a_gateway_address_with_a_login_in_it_is_refused_since_inspect_would_log_it(monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setenv("KILO_BASE_URL", "https://me:proxy-password@proxy.example.com/v1")
+
+    with pytest.raises(ValueError) as refused:
+        docker_model.answering_model(GATEWAY, GATEWAY, "TEAM_KEY", None)
+
+    assert str(refused.value) == (
+        "KILO_BASE_URL has a user or password in it, which the log would show in a run with --api-key-env; "
+        "put the key in KILO_API_KEY instead, and leave out --api-key-env"
+    )
+    given = "https://proxy.example.com/v1"
+    assert docker_model.answering_model(GATEWAY, GATEWAY, "TEAM_KEY", given).api.base_url == given
+
+
+def test_a_gateway_address_that_a_key_cant_go_to_is_named_by_where_it_was_given(monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setenv("KILO_BASE_URL", "http://proxy.example.com/v1")
+
+    with pytest.raises(ValueError, match="^KILO_BASE_URL must be an https URL"):
+        docker_model.answering_model(GATEWAY, GATEWAY, "TEAM_KEY", None)
+    with pytest.raises(ValueError, match="^--base-url must be an https URL"):
+        docker_model.answering_model(GATEWAY, GATEWAY, "TEAM_KEY", "http://other.example.com/v1")
 
 
 def test_the_users_kilo_login_is_never_sent_to_an_address_that_isnt_kilos(tmp_path):
@@ -103,6 +145,10 @@ def test_a_subagents_model_has_the_runs_key_if_it_is_the_same_providers(monkeypa
     (HAIKU, (None, None), {"ANTHROPIC_BASE_URL": "https://p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "https://p.example.com"}),
     (HAIKU, (None, None), {"ANTHROPIC_BASE_URL": "https://me:pw@p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "$ANTHROPIC_BASE_URL"}),
     (HAIKU, (None, None), {"OPENAI_BASE_URL": "https://p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": None}),
+    (HAIKU, (None, None), {"INSPECT_EVAL_MODEL_BASE_URL": "https://i.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "https://i.example.com"}),
+    (HAIKU, (None, None), {"INSPECT_EVAL_MODEL_BASE_URL": "https://i.example.com", "ANTHROPIC_BASE_URL": "https://p.example.com"},
+     {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "https://p.example.com"}),
+    (GATEWAY, (None, None), {"INSPECT_EVAL_MODEL_BASE_URL": "https://i.example.com"}, {"api_key_env": None, "base_url": None}),
     ("openai/gpt-5.2", (None, None), {"ANTHROPIC_AUTH_TOKEN": "t"}, {"api_key_env": "OPENAI_API_KEY", "base_url": None}),
     ("kilo/openai/gpt-5.1", (None, None), {"KILO_API_KEY": "k"}, {"api_key_env": "KILO_API_KEY", "base_url": None}),
     ("kilo/openai/gpt-5.1", (None, None), {}, {"api_key_env": None, "base_url": None}),  # the user's Kilo login

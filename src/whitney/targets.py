@@ -16,7 +16,7 @@ from inspect_ai.agent import Agent
 
 from whitney.agent import kilo, may_hold_login
 from whitney.claude_code import claude_code, key_variable
-from whitney.docker_model import ANTHROPIC_TOKEN, KEY_VARIABLES
+from whitney.docker_model import ANTHROPIC_TOKEN, KEY_VARIABLES, address_variable
 from whitney.target_names import TARGETS
 TEMPLATE_ROOT = Path(__file__).resolve().parents[2] / "template"
 
@@ -137,8 +137,8 @@ def docker_access(model: str, api_key_env: str | None, base_url: str | None, env
         variable = ANTHROPIC_TOKEN
     if provider == "kilo" and not environ.get("KILO_API_KEY"):
         variable = None
-    redirect = f"{provider.upper()}_BASE_URL"
-    redirected = environ.get(redirect) or None
+    redirect = address_variable(provider, environ)
+    redirected = environ[redirect] if redirect else None
     if redirected and may_hold_login(redirected):
         redirected = f"${redirect}"
     return {"api_key_env": api_key_env or variable, "base_url": base_url or redirected}

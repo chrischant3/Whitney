@@ -386,7 +386,7 @@ def test_a_key_anthropic_refuses_stops_a_docker_run_too(consumer, monkeypatch, c
     assert "the Anthropic API refused the key in TEAM_KEY (401 Unauthorized)" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("variable", ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"])
+@pytest.mark.parametrize("variable", ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "INSPECT_EVAL_MODEL_BASE_URL"])
 def test_a_docker_runs_key_isnt_checked_with_anthropic_when_its_calls_go_elsewhere_or_use_a_token(
     consumer, monkeypatch, recorded, anthropic_api, variable
 ):
@@ -412,6 +412,44 @@ def test_a_docker_run_gives_inspect_the_model_with_the_key_and_address_it_was_gi
     assert (str(task.model), task.model.api.api_key) == ("anthropic/claude-haiku-4-5", "sk-team")
     assert task.model.api.base_url == "https://proxy.example.com"
     assert task.metadata["model_access"] == {"api_key_env": "TEAM_KEY", "base_url": "https://proxy.example.com/v1"}
+
+
+@pytest.mark.parametrize("target, model", [
+    ("claude-code", "anthropic/claude-haiku-4-5"), ("kilo", "anthropic/claude-haiku-4-5"), ("kilo", "openai/gpt-5.2"), ("kilo", "kilo/openai/gpt-5.1"),
+])  # fmt: skip
+def test_a_docker_run_needs_no_key_but_the_one_named(consumer, monkeypatch, capsys, target, model):
+    """Inspect itself starts the run, up to its first use of Docker, which here isn't running."""
+    for provider in ("ANTHROPIC", "OPENAI", "KILO"):
+        monkeypatch.delenv(f"{provider}_API_KEY", raising=False)
+        monkeypatch.delenv(f"{provider}_BASE_URL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(consumer.root))  # where Kilo keeps its login
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setattr(cli, "refused_credential", lambda *a, **k: None)
+    monkeypatch.setattr(cli.kilo_models, "public_list", lambda: None)
+    docker = consumer.root / "bin/docker"
+    _write(docker.parent, {"docker": "#!/bin/sh\necho no engine >&2\nexit 1\n"})
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{docker.parent}{os.pathsep}{os.environ['PATH']}")
+    args = _run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY")
+    args[args.index("kilo")], args[args.index("test-provider/test-model")] = target, model
+
+    assert cli.main(args) == 1
+
+    assert "stopped after 0 of 1 tasks: PrerequisiteError" in (report := _report(consumer)) and "working Docker Engine" in report
+    assert "sk-team" not in report + "".join(capsys.readouterr())
+
+
+def test_a_docker_run_whose_models_package_is_missing_exits_2(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None if name == "openai" else object())
+    args = _run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY")
+    args[args.index("test-provider/test-model")] = "openai/gpt-5.2"
+
+    assert cli.main(args) == 2
+
+    assert "Docker mode for kilo needs the `openai` package" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("target", ["kilo", "claude-code"])
@@ -488,6 +526,8 @@ def test_a_credential_in_the_current_folders_env_file_counts(consumer, monkeypat
     ("kilo", "docker", None, "openai/gpt-5.1", {}, "OPENAI_API_KEY is not set; put it in .env or the environment"),
     ("kilo", "docker", None, "openai/gpt-5.1", {"OPENAI_API_KEY": "k"}, None),
     ("kilo", "docker", None, "openai/a/b", {}, "OPENAI_API_KEY is not set; put it in .env or the environment"),
+    ("kilo", "docker", None, "openai/gpt-5.1", {"ANTHROPIC_AUTH_TOKEN": "t"}, "OPENAI_API_KEY is not set; put it in .env or the environment"),
+    ("kilo", "docker", None, "anthropic/claude-haiku-4-5", {"ANTHROPIC_AUTH_TOKEN": "t"}, None),  # Inspect uses it in place of a key
     ("kilo", "docker", None, "other/m", {}, None),  # refused when the task is built: the bridge serves Anthropic and OpenAI only
     ("claude-code", "local", None, "anthropic/m", {"ANTHROPIC_API_KEY": "k"}, None),
     ("claude-code", "local", None, "anthropic/m", {}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
@@ -649,6 +689,17 @@ def test_an_estimate_needs_no_credential_and_writes_nothing(consumer, monkeypatc
 
     assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of anthropic/claude-haiku-4-5 on claude-code")
     assert not (consumer.root / "logs").exists() and not (consumer.root / "results").exists()
+
+
+def test_an_estimate_for_docker_needs_neither_the_key_nor_the_address_it_would_use(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    args = _run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY", "--base-url", "https://proxy.example.com/v1")
+    args[args.index("test-provider/test-model")] = "anthropic/claude-haiku-4-5"
+
+    assert cli.main([*args, "--estimate"]) == 0
+
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of anthropic/claude-haiku-4-5 on kilo")
 
 
 def test_an_estimate_keeps_an_earlier_runs_junit_file(consumer, monkeypatch):
