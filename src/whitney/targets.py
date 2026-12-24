@@ -8,12 +8,15 @@
 Either target can run in Docker, where Inspect's bridge answers for the model.
 """
 
+import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from inspect_ai.agent import Agent
 
-from whitney.agent import kilo
+from whitney.agent import kilo, may_hold_login
 from whitney.claude_code import claude_code, key_variable
+from whitney.docker_model import ANTHROPIC_TOKEN, KEY_VARIABLES
 from whitney.target_names import TARGETS
 TEMPLATE_ROOT = Path(__file__).resolve().parents[2] / "template"
 
@@ -60,7 +63,7 @@ def build_agent(
             each in its own harness's format; only `target`'s is used.
         api_key_env: kilo: optional provider key variable (else the global
             Kilo config); claude-code: the Anthropic key variable, default
-            ANTHROPIC_API_KEY. Refused in Docker mode by either agent.
+            ANTHROPIC_API_KEY.
         kilo_agent, kilo_command: kilo only: run with `kilo run --agent NAME`
             or `--command NAME` (the kilo agent's agent_name and command_name).
         capture_prompt, thinking, capture_texts: either agent's (whitney.capture).
@@ -83,7 +86,7 @@ def build_agent(
             harness_permissions=harness_permissions[target],
             local_project_files=local_project_files,
             local_output_targets=local_output_targets,
-            # Docker mode has no key variable of its own: Inspect answers for the model. `execution` is
+            # In Docker mode Inspect answers for the model, so no key is chosen here. `execution` is
             # given only for Docker, so a local run builds the agent as it always did.
             **({"api_key_env": api_key_env, "execution": execution} if execution == "docker"
                else {"api_key_env": key_variable(api_key_env)}),
@@ -103,15 +106,39 @@ def build_agent(
     )
 
 
-def model_access(target: str, api_key_env: str | None, base_url: str | None) -> dict:
+def model_access(target: str, api_key_env: str | None, base_url: str | None, docker_model: str | None = None) -> dict:
     """How the harness reached the model, for the log: env var name and base URL, never the key.
+
+    `docker_model` is a Docker run's --model, which Inspect reached (docker_access).
 
     Raises:
         ValueError: unknown target.
     """
     check_target(target)
+    if docker_model:
+        return docker_access(docker_model, api_key_env, base_url)
     if target == "claude-code":
         return {"api_key_env": key_variable(api_key_env), "base_url": None}
     if api_key_env or base_url:
         return {"api_key_env": api_key_env, "base_url": base_url}
     return {"source": "global Kilo config"}
+
+
+def docker_access(model: str, api_key_env: str | None, base_url: str | None, environ: Mapping[str, str] = os.environ) -> dict:
+    """The variable Inspect takes the key for `model` from and the address it calls. Never a key.
+
+    With no variable, the key is the user's Kilo login's. With no address, it
+    is the provider's own. One from the environment with a login in it is
+    given by its variable.
+    """
+    provider = model.partition("/")[0]
+    variable = KEY_VARIABLES.get(provider)
+    if provider == "anthropic" and environ.get(ANTHROPIC_TOKEN):
+        variable = ANTHROPIC_TOKEN
+    if provider == "kilo" and not environ.get("KILO_API_KEY"):
+        variable = None
+    redirect = f"{provider.upper()}_BASE_URL"
+    redirected = environ.get(redirect) or None
+    if redirected and may_hold_login(redirected):
+        redirected = f"${redirect}"
+    return {"api_key_env": api_key_env or variable, "base_url": base_url or redirected}

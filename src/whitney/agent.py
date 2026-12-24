@@ -28,7 +28,7 @@ from pathlib import Path
 
 from inspect_ai.agent import Agent, AgentState, agent, sandbox_agent_bridge
 from inspect_ai.log import transcript
-from inspect_ai.model import ChatMessageAssistant, ChatMessageUser
+from inspect_ai.model import ChatMessageAssistant, ChatMessageUser, Model
 from inspect_ai.util import SandboxEnvironment, sandbox, store
 
 from whitney import capture, capture_proxy, kilo_models
@@ -36,6 +36,7 @@ from whitney.checks.reply import NO_REPLY
 from whitney.checks.stream import final_reply
 from whitney.container import STARTED, harness_version, run_harness
 from whitney.credentials import kilo_auth_path
+from whitney.docker_model import answering_model
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
@@ -56,7 +57,7 @@ CONFIG_TIMEOUT = 60  # seconds; `kilo debug config` took under 4 on Kilo 7.10.0
 # shell inherits Kilo's environment, and its tool output is stored in the eval
 # log, so provider keys, cloud and CI tokens and GIT_* variables stay out.
 # The host's keys Inspect may answer a bridged Docker call with, which a Docker Kilo run's record is redacted of.
-DOCKER_HOST_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "KILO_API_KEY")
+DOCKER_HOST_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "KILO_API_KEY")
 # Variables the run's config names as {env:NAME} are added to these.
 LOCAL_ENV_PASSTHROUGH = (
     "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "USER", "LOGNAME",
@@ -157,10 +158,13 @@ def kilo(
         auto: pass --auto, which approves every permission not explicitly
             denied, so `ask` behaves like `allow`.
         timeout: seconds before the Kilo run is killed.
-        api_key_env: local mode only. Name of the environment variable (e.g.
+        api_key_env: name of the environment variable (e.g.
             ANTHROPIC_API_KEY, from the shell or .env) holding the API key for
-            model's provider. Unset, the global Kilo config supplies it.
-        base_url: local mode only. Overrides the provider's base URL.
+            model's provider. Unset, the global Kilo config supplies it
+            locally, and Inspect's own choice in Docker. In Docker the task
+            gives Inspect the model with the key (docker_model.answering_model);
+            here it is for the models of the project's agents.
+        base_url: overrides the provider's base URL, in the same way.
         agent_name: run with `--agent NAME`, so that agent is the primary
             agent. Kilo falls back to its default agent, exiting 0, if the
             name isn't a primary agent's (docs/spike-findings.md, "Case 4").
@@ -189,18 +193,11 @@ def kilo(
     neither, a run records only the fields above and starts no proxy.
 
     Raises:
-        ValueError: api_key_env or base_url given in Docker mode, where
-            Inspect serves --model through the bridge instead; or, in Docker
-            mode, a model bridge_kilo_model can't map; or, with
+        ValueError: in Docker mode, a model bridge_kilo_model can't map; or, with
             capture_prompt locally, a base_url, which capture sets, or a
             provider whose address capture_proxy.kilo_upstream doesn't know.
     """
-    if execution == "docker" and (api_key_env or base_url):
-        raise ValueError(
-            "api_key_env and base_url apply to local execution; in Docker mode Inspect serves --model "
-            "through the bridge with its own credentials"
-        )
-    if capture_prompt and base_url:
+    if capture_prompt and base_url and execution == "local":
         raise ValueError("base_url and capture_prompt can't be used together: capture sets the base URL, to its proxy")
     kilo_cli_model = bridge_kilo_model(model) if execution == "docker" else model
     upstream = capture_proxy.kilo_upstream(model, global_provider_settings()) if capture_prompt and execution == "local" else ""
@@ -212,7 +209,7 @@ def kilo(
 
     async def execute(state: AgentState) -> AgentState:
         if execution == "docker":
-            answers: dict[str, str] = {}  # what answers each name Kilo asks for, when it isn't --model
+            answers: dict[str, Model | str] = {}  # what answers each name Kilo asks for, when it isn't --model
             async with sandbox_agent_bridge(state, model="inspect", model_resolver=answers.get) as bridge:
                 sbox = sandbox()
                 served = {"options": {"baseURL": f"http://localhost:{bridge.port}/v1", "apiKey": "sk-none"}}
@@ -225,7 +222,9 @@ def kilo(
                 env = {"HOME": DOCKER_HOME}
                 models = kilo_models.public_list()
                 own = kilo_models.own_models(await _containers_config(sbox, env), models)
-                answers |= {told: named for told, named in own.names.items() if told != kilo_cli_model}
+                for told, own_model in own.names.items():
+                    if told != kilo_cli_model:
+                        answers[told] = answering_model(own_model, model, api_key_env, base_url)
                 if own.config:
                     providers = {told.split("/", 1)[0]: served for told in own.names}
                     env["KILO_CONFIG_CONTENT"] = json.dumps({"provider": providers} | own.config)
@@ -236,7 +235,7 @@ def kilo(
                 run = await _run_kilo(sbox, state, kilo_cli_model, auto, env, timeout, **named)
                 run |= {"harness_version": version} if version else {}
                 if watch:  # the run is given no secret, but the record goes into the eval log, so it is redacted as Claude Code's is
-                    secrets = docker_secrets()
+                    secrets = docker_secrets(os.environ, api_key_env)
                     sent = capture.from_inspect_log(
                         list(transcript().events)[start:], transcript().attachments, watch.texts, lambda text: redact(text, secrets)
                     )
@@ -426,13 +425,14 @@ def kilo_home(environ: Mapping[str, str] = os.environ, inside: Path | None = Non
         )
 
 
-def docker_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
-    """The host's credentials a Docker Kilo run's record is redacted of: the keys in DOCKER_HOST_KEYS and the Kilo login.
+def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | None = None) -> list[str]:
+    """The host's credentials a Docker Kilo run's record is redacted of: the keys in DOCKER_HOST_KEYS and api_key_env, and the Kilo login.
 
     The container is given none of them (Inspect's bridge answers it), so
     this should find nothing; the record goes into the eval log all the same.
     """
-    return [*(environ[name] for name in DOCKER_HOST_KEYS if environ.get(name)), *login_secrets(environ)]
+    names = [*DOCKER_HOST_KEYS, *filter(None, [api_key_env])]
+    return [*(environ[name] for name in names if environ.get(name)), *login_secrets(environ)]
 
 
 def login_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:

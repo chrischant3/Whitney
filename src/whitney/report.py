@@ -1161,19 +1161,25 @@ def _model_access_label(execution: str, access: dict | None, kilo_cli_model: str
     """Where the harness's model connection came from, for the report; never the key itself.
 
     Docker runs are always served by the eval's Inspect model through the
-    bridge, with the name Kilo was told alongside when it was recorded.
+    bridge, with its key's variable, its address if that isn't the provider's
+    own, and the name Kilo was told alongside when they were recorded.
     Local runs use the named API key if one was given, else the global Kilo
     config (also true of local logs written before model_access was recorded).
     """
     if execution == "docker":
-        label = "Inspect model (Docker bridge)"
+        label = ", ".join(["Inspect model (Docker bridge)", *_key_and_address(access or {})])
         return label + (f"; Kilo told `{kilo_cli_model}`" if kilo_cli_model else "")
     if access and access.get("api_key_env"):
-        label = f"key from `{access['api_key_env']}`"
-        return label + (f", base URL `{access['base_url']}`" if access.get("base_url") else "")
+        return ", ".join(_key_and_address(access))
     if execution == "local":
         return "global Kilo config"
     return "unknown"
+
+
+def _key_and_address(access: dict) -> list[str]:
+    """The variable the key came from and the address called, as far as the log names them."""
+    labels = {"api_key_env": "key from", "base_url": "base URL"}
+    return [f"{label} `{access[name]}`" for name, label in labels.items() if access.get(name)]
 
 
 def _row(label: str, cells: dict[str, Cell], variants: tuple[str, ...], others: list[str], neither: str) -> str:

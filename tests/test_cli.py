@@ -257,9 +257,11 @@ def test_a_task_that_cannot_be_built_exits_2(consumer, monkeypatch, capsys):
     monkeypatch.setattr(cli, "harness_version", lambda target, **kwargs: "1")
     monkeypatch.setattr(cli, "inspect_eval", lambda *a, **k: pytest.fail("ran a task"))
 
-    assert cli.main(_run_args(consumer, "--execution", "docker", "--api-key-env", "SOME_KEY")) == 2
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
 
-    assert "whitney: error: api_key_env and base_url apply to local execution" in capsys.readouterr().err
+    assert cli.main(_for_claude_code(_run_args(consumer, "--execution", "docker", "--base-url", "https://proxy.example.com"))) == 2
+
+    assert "whitney: error: base_url applies to the kilo target only" in capsys.readouterr().err
 
 
 def test_claude_code_runs_in_docker_without_checking_the_hosts_claude(consumer, monkeypatch, recorded):
@@ -363,17 +365,69 @@ def test_a_claude_code_key_that_cannot_be_sent_as_a_header_is_never_printed(cons
     assert len(recorded.calls) == 1 and anthropic_api.seen == []
 
 
-@pytest.mark.parametrize("target, extra", [
-    ("kilo", ["--api-key-env", "ANTHROPIC_API_KEY"]),
-    ("claude-code", ["--execution", "docker"]),  # Inspect answers for the model with the key, and says so if it's refused
-])
-def test_only_a_local_claude_code_run_checks_its_key(consumer, monkeypatch, recorded, anthropic_api, target, extra):
+@pytest.mark.parametrize("extra", [[], ["--execution", "docker"]], ids=["local", "docker"])
+def test_a_kilo_run_doesnt_have_its_key_checked(consumer, monkeypatch, recorded, anthropic_api, extra):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-revoked-key-0123")
-    args = _run_args(consumer, *extra)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    args = _run_args(consumer, "--api-key-env", "ANTHROPIC_API_KEY", *extra)
+    args[args.index("test-provider/test-model")] = "anthropic/claude-haiku-4-5"
 
-    assert cli.main(_for_claude_code(args) if target == "claude-code" else args) == 0
+    assert cli.main(args) == 0
 
     assert anthropic_api.seen == []
+
+
+def test_a_key_anthropic_refuses_stops_a_docker_run_too(consumer, monkeypatch, capsys, anthropic_api):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv("TEAM_KEY", "sk-ant-revoked-key-0123")
+
+    assert cli.main(_for_claude_code(_run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY"))) == 2
+
+    assert "the Anthropic API refused the key in TEAM_KEY (401 Unauthorized)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("variable", ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"])
+def test_a_docker_runs_key_isnt_checked_with_anthropic_when_its_calls_go_elsewhere_or_use_a_token(
+    consumer, monkeypatch, recorded, anthropic_api, variable
+):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-revoked-key-0123")
+    monkeypatch.setenv(variable, "https://proxy.example.com")
+
+    assert cli.main(_for_claude_code(_run_args(consumer, "--execution", "docker"))) == 0
+
+    assert anthropic_api.seen == []
+
+
+def test_a_docker_run_gives_inspect_the_model_with_the_key_and_address_it_was_given(consumer, monkeypatch, recorded):
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    options = ["--execution", "docker", "--api-key-env", "TEAM_KEY", "--base-url", "https://proxy.example.com/v1"]
+    args = _run_args(consumer, *options)
+    args[args.index("test-provider/test-model")] = "anthropic/claude-haiku-4-5"
+
+    assert cli.main(args) == 0
+
+    [(task, _)] = recorded.calls
+    assert (str(task.model), task.model.api.api_key) == ("anthropic/claude-haiku-4-5", "sk-team")
+    assert task.model.api.base_url == "https://proxy.example.com"
+    assert task.metadata["model_access"] == {"api_key_env": "TEAM_KEY", "base_url": "https://proxy.example.com/v1"}
+
+
+@pytest.mark.parametrize("target", ["kilo", "claude-code"])
+def test_a_docker_run_whose_named_key_inspect_would_ignore_exits_2(consumer, monkeypatch, capsys, target):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "token-value")
+    args = _run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY")
+    args = _for_claude_code(args)
+    args[args.index("claude-code")] = target
+
+    assert cli.main(args) == 2
+
+    err = capsys.readouterr().err
+    assert "whitney: error: ANTHROPIC_AUTH_TOKEN is set, and Inspect would use it instead of the key in TEAM_KEY" in err
+    assert "token-value" not in err and "sk-team" not in err
 
 
 def test_a_subscription_token_that_is_not_set_exits_2(consumer, monkeypatch, capsys):
@@ -426,7 +480,10 @@ def test_a_credential_in_the_current_folders_env_file_counts(consumer, monkeypat
     ("kilo", "local", None, "p/m", {}, None),  # the global Kilo config, which can't be checked without a model call
     ("kilo", "local", "KEY", "p/m", {"KEY": "k"}, None),
     ("kilo", "local", "KEY", "p/m", {}, "KEY is not set; put it in .env or the environment"),
-    ("kilo", "docker", "UNSET", "anthropic/claude-haiku-4-5", {"ANTHROPIC_API_KEY": "k"}, None),  # api_key_env: refused when built
+    ("kilo", "docker", "KEY", "anthropic/claude-haiku-4-5", {"ANTHROPIC_API_KEY": "k"}, "KEY is not set; put it in .env or the environment"),
+    ("kilo", "docker", "KEY", "anthropic/claude-haiku-4-5", {"KEY": "k"}, None),
+    ("kilo", "docker", "KEY", "kilo/openai/gpt-5.1", {"KEY": "k"}, None),
+    ("claude-code", "docker", "KEY", "anthropic/m", {"KEY": "k"}, None),
     ("kilo", "docker", None, "anthropic/claude-haiku-4-5", {}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
     ("kilo", "docker", None, "openai/gpt-5.1", {}, "OPENAI_API_KEY is not set; put it in .env or the environment"),
     ("kilo", "docker", None, "openai/gpt-5.1", {"OPENAI_API_KEY": "k"}, None),

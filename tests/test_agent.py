@@ -8,7 +8,7 @@ from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
 from whitney import kilo_models
-from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message, redact_run
+from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message, kilo, redact_run
 
 
 def test_local_run_sets_pwd_to_sandbox_project():
@@ -132,13 +132,23 @@ def test_missing_api_key_env_var_is_reported_by_name():
         local_config_overlay("anthropic/claude-haiku-4-5", None, api_key_env="ANTHROPIC_API_KEY", environ={})
 
 
-def test_docker_mode_rejects_a_provider_key():
-    import pytest
+def test_a_provider_key_is_never_given_to_the_container(kilo_container, monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team-key")
 
-    from whitney.agent import kilo
+    kilo_container.run(api_key_env="TEAM_KEY", base_url="https://proxy.example.com/v1")
 
-    with pytest.raises(ValueError, match="--model"):
-        kilo(model="anthropic/claude-haiku-4-5", execution="docker", api_key_env="ANTHROPIC_API_KEY")
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
+    given = json.dumps([kilo_container.files, kilo_container.env])
+    assert "sk-team-key" not in given and "proxy.example.com" not in given  # Inspect uses both, on the host
+
+
+def test_an_agents_own_model_is_answered_with_the_runs_key(kilo_container, models_dev, monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team-key")
+    kilo_container.config = {"agent": {"reviewer": {"model": "anthropic/claude-opus-5-6"}}}
+
+    kilo_container.run(api_key_env="TEAM_KEY")
+
+    assert kilo_container.answers("anthropic/claude-opus-5-6").api.api_key == "sk-team-key"
 
 
 def test_local_agent_gives_kilo_the_provider_key_overlay(monkeypatch):
@@ -309,8 +319,8 @@ def kilo_container(monkeypatch):
     monkeypatch.setattr(agent_module, "sandbox_agent_bridge", fake_bridge)
     monkeypatch.setattr(agent_module, "sandbox", Sandbox)
     monkeypatch.setattr(agent_module, "store", lambda: SimpleNamespace(set=held.stored.__setitem__))
-    held.run = lambda model="anthropic/claude-haiku-4-5": asyncio.run(
-        agent_module.kilo(model=model, execution="docker")(AgentState(messages=[ChatMessageUser(content="hi")]))
+    held.run = lambda model="anthropic/claude-haiku-4-5", **options: asyncio.run(
+        agent_module.kilo(model=model, execution="docker", **options)(AgentState(messages=[ChatMessageUser(content="hi")]))
     )
     return held
 
@@ -759,3 +769,11 @@ def test_only_a_secrets_lines_of_16_characters_or_more_are_redacted_on_their_own
     assert redact_run({"stderr": "type: my account, type: account, version: 1"}, [secret]) == {
         "stderr": "[redacted], type: account, version: 1",
     }
+
+
+def test_a_docker_run_can_capture_its_prompt_and_use_another_address():
+    """Only a local run captures through a proxy, whose address would take the place of the one given."""
+    kilo("anthropic/claude-haiku-4-5", execution="docker", capture_prompt=True, base_url="https://proxy.example.com/v1")
+
+    with pytest.raises(ValueError, match="^base_url and capture_prompt can't be used together"):
+        kilo("anthropic/claude-haiku-4-5", execution="local", capture_prompt=True, base_url="https://proxy.example.com/v1")

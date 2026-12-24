@@ -28,6 +28,7 @@ from pathlib import Path
 
 from inspect_ai.agent import Agent, AgentState, agent, sandbox_agent_bridge
 from inspect_ai.log import transcript
+from inspect_ai.model import Model
 from inspect_ai.util import sandbox, store
 
 from whitney import capture, capture_proxy
@@ -44,6 +45,7 @@ from whitney.agent import (
     staged_project,
 )
 from whitney.container import STARTED, harness_version, run_harness
+from whitney.docker_model import ANTHROPIC_TOKEN, answering_model
 from whitney.git_env import isolated_git_env
 from whitney.refusals import Rule, asked, expected
 from whitney.steady_folders import SteadyFolder, own_temp
@@ -63,7 +65,7 @@ ANTHROPIC_VERSION_HEADER = "2023-06-01"
 # `claude -p` an ANTHROPIC_API_KEY that is set wins over it, so a run gets one or the other, never both.
 SUBSCRIPTION_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
 DOCKER_NEEDS_A_KEY = (
-    f"Docker mode needs an API key: Inspect's bridge calls the model with ANTHROPIC_API_KEY on the host, "
+    f"Docker mode needs an API key: Inspect's bridge calls the model with it on the host, "
     f"and a subscription token ({SUBSCRIPTION_TOKEN}) can't be used for that; run it locally, or use an API key"
 )
 
@@ -99,11 +101,13 @@ def claude_code(
         local_output_targets: files to copy from that staged project into the
             active Inspect sandbox after the run.
         timeout: seconds before the run is killed.
-        api_key_env: local mode: the environment variable holding the
+        api_key_env: the environment variable holding the
             Anthropic API key; it reaches Claude Code as ANTHROPIC_API_KEY.
             SUBSCRIPTION_TOKEN names a `claude setup-token` token instead,
             which reaches it as itself, with no ANTHROPIC_API_KEY.
-            Must be None in Docker mode.
+            In Docker mode the task gives Inspect the model with the key
+            (docker_model.answering_model), and here it is for a subagent's
+            own model; SUBSCRIPTION_TOKEN is refused.
         execution: "local" or "docker".
         capture_prompt: record what was sent to the model (whitney.capture):
             locally through the logging proxy, as ANTHROPIC_BASE_URL; in
@@ -127,7 +131,7 @@ def claude_code(
 
     Raises:
         ValueError: model isn't anthropic/<model>, execution is neither, or
-            Docker mode is given api_key_env or local_project_files (all at
+            Docker mode is given SUBSCRIPTION_TOKEN or local_project_files (all at
             construction); or, in local mode, api_key_env isn't set (when
             the run starts).
     """
@@ -137,10 +141,6 @@ def claude_code(
         raise ValueError("execution must be 'local' or 'docker'")
     if execution == "docker" and api_key_env == SUBSCRIPTION_TOKEN:
         raise ValueError(DOCKER_NEEDS_A_KEY)
-    if execution == "docker" and api_key_env:
-        raise ValueError(
-            "api_key_env applies to local execution; in Docker mode Inspect serves --model through the bridge with its own credentials"
-        )
     if execution == "docker" and local_project_files is not None:
         raise ValueError("files staged on the host can't be used in Docker mode, where the project is the container's")
     command = _claude_command(model.removeprefix(MODEL_PREFIX), harness_permissions or {}, thinking)
@@ -148,12 +148,14 @@ def claude_code(
     told = capture.told_harness(f"--settings {json.dumps(capture.CLAUDE_CODE_THINKING)}", execution == "docker")
     watch = capture.watch_for(capture_prompt, thinking, capture_texts, told, model)
 
-    def another_claude(asked_for: str) -> str | None:
+    def another_claude(asked_for: str) -> Model | str | None:
         """What answers a request for `asked_for`, a subagent's own model say. None is --model, with the eval's settings.
 
         A name in another form could reach a provider with other credentials of the host's.
         """
-        return asked_for if asked_for != model and CLAUDE_MODEL.fullmatch(asked_for) else None
+        if asked_for == model or not CLAUDE_MODEL.fullmatch(asked_for):
+            return None
+        return answering_model(asked_for, model, api_key_env, None)
 
     async def execute_in_docker(state: AgentState) -> AgentState:
         # "inspect" is the bridge's own name for the eval's --model. Claude Code is told the model's real
@@ -170,7 +172,8 @@ def claude_code(
             version = await harness_version(sbox, "claude")
             # The container was never given the host's key, so this should find nothing. The record goes
             # into the eval log, so it is redacted as a local run's is.
-            secrets = list(filter(None, [os.environ.get("ANTHROPIC_API_KEY")]))
+            names = ("ANTHROPIC_API_KEY", ANTHROPIC_TOKEN, key_variable(api_key_env))
+            secrets = [os.environ[name] for name in names if os.environ.get(name)]
             start = len(transcript().events) if watch else 0
             store().set(RUN_STORE_KEY, STARTED)
             run = await run_harness(sbox, [*command, "--", state.messages[-1].text], PROJECT_DIR, env, timeout)

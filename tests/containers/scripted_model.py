@@ -22,12 +22,14 @@ class ScriptedModel:
 
     Attributes:
         url: what ANTHROPIC_BASE_URL should be.
+        keys: every API key it was called with.
         last_reply: the latest reply that gave the tools' results, to show when a test fails.
     """
 
     def __init__(self, calls: list[Call], others: dict[str, str] | None = None):
         self.calls = calls
         self.others = others or {}
+        self.keys: set[str] = set()
         self.last_reply = "(the harness never got through the script)"
 
     def __enter__(self) -> "ScriptedModel":
@@ -73,6 +75,8 @@ def _plain(content: str | list[dict] | None) -> str:
 def _handler(model: ScriptedModel) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
+            bearer = self.headers.get("authorization", "").removeprefix("Bearer ")
+            model.keys.add(self.headers["x-api-key"] or bearer)  # Anthropic takes a key in either
             request = json.loads(self.rfile.read(int(self.headers["content-length"])))
             if self.path.endswith("/chat/completions"):
                 self._send("application/json", json.dumps(_chat_completion(request, model.reply(_from_chat(request)))))

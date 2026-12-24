@@ -244,13 +244,21 @@ def test_the_hosts_key_is_redacted_from_a_docker_runs_record_should_it_ever_appe
     assert record["stderr"] == "saw [redacted]"
 
 
-@pytest.mark.parametrize("options, message", [
-    ({"api_key_env": "TEAM_KEY"}, "api_key_env applies to local execution; in Docker mode Inspect serves --model through the bridge with its own credentials"),
-    ({"api_key_env": None, "local_project_files": {"a.py": ""}}, "files staged on the host can't be used in Docker mode, where the project is the container's"),
-])
-def test_options_that_only_a_local_run_can_use_are_refused_when_the_agent_is_built(options, message):
-    with pytest.raises(ValueError, match=f"^{message}$"):
-        claude_code(model=MODEL, execution="docker", **options)
+def test_files_staged_on_the_host_are_refused_when_the_agent_is_built():
+    with pytest.raises(ValueError, match="^files staged on the host can't be used in Docker mode, where the project is the container's$"):
+        claude_code(model=MODEL, execution="docker", api_key_env=None, local_project_files={"a.py": ""})
+
+
+def test_a_key_named_for_the_run_answers_its_subagents_is_redacted_and_never_reaches_the_container(container, monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team-key-on-the-host")
+    container.reply["stderr"] = "saw sk-team-key-on-the-host"
+
+    run(claude_code(model=MODEL, execution="docker", api_key_env="TEAM_KEY"))
+
+    assert "sk-team-key-on-the-host" not in json.dumps(container.ran, default=str)
+    assert container.stored[RUN_STORE_KEY]["stderr"] == "saw [redacted]"
+    [answers] = container.answers
+    assert answers("anthropic/claude-opus-5-6").api.api_key == "sk-team-key-on-the-host"
 
 
 def test_an_execution_that_is_neither_is_refused():
@@ -269,9 +277,9 @@ def test_the_claude_code_target_accepts_docker():
     assert callable(agent)
 
 
-def test_a_key_variable_named_for_a_claude_code_docker_run_is_refused():
-    with pytest.raises(ValueError, match="^api_key_env applies to local execution"):
-        targets.build_agent("claude-code", MODEL, {"claude-code": {}}, execution="docker", api_key_env="TEAM_KEY")
+def test_a_subscription_token_named_for_a_claude_code_docker_run_is_refused():
+    with pytest.raises(ValueError, match="^Docker mode needs an API key"):
+        targets.build_agent("claude-code", MODEL, {"claude-code": {}}, execution="docker", api_key_env="CLAUDE_CODE_OAUTH_TOKEN")
 
 
 def test_each_target_has_its_own_sandbox_image():
@@ -322,10 +330,10 @@ def test_a_claude_code_docker_task_records_no_kilo_model_name():
 @pytest.mark.parametrize("api_key_env, environ, expected", [
     (None, {}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
     (None, {"ANTHROPIC_API_KEY": "k"}, None),
-    ("TEAM_KEY", {"ANTHROPIC_API_KEY": "k"}, None),  # refused when the agent is built
-    ("TEAM_KEY", {"TEAM_KEY": "k"}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
+    ("TEAM_KEY", {"ANTHROPIC_API_KEY": "k"}, "TEAM_KEY is not set; put it in .env or the environment"),
+    ("TEAM_KEY", {"TEAM_KEY": "k"}, None),
 ])
-def test_a_claude_code_docker_run_needs_inspects_own_anthropic_key(api_key_env, environ, expected):
+def test_a_claude_code_docker_run_needs_the_named_key_or_anthropics_own(api_key_env, environ, expected):
     assert cli.missing_credential("claude-code", "docker", api_key_env, environ, model=MODEL) == expected
 
 
@@ -338,7 +346,23 @@ def test_a_docker_run_without_the_anthropic_package_stops_before_anything_runs(m
         'install it with the gateway extra: pip install "whitney[gateway]"'
     )
     assert cli.missing_package("claude-code", "local") is None
-    assert cli.missing_package("kilo", "docker") is None
+
+
+@pytest.mark.parametrize("model, missing, named", [
+    ("anthropic/claude-haiku-4-5", "anthropic", "`anthropic` package"),
+    ("openai/gpt-5.2", "openai", "`openai` package"),
+    ("kilo/anthropic/claude-haiku-4.5", "openai", "`openai` package"),  # Inspect calls the Kilo Gateway with it
+    ("kilo/anthropic/claude-haiku-4.5", "anthropic", "`anthropic` package"),  # and the bridge answers Kilo with this
+    ("kilo/openai/gpt-5.1", "anthropic", None),
+    ("openai/gpt-5.2", "anthropic", None),
+])  # fmt: skip
+def test_a_kilo_docker_run_names_the_package_its_model_needs(monkeypatch, model, missing, named):
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None if name == missing else object())
+
+    message = cli.missing_package("kilo", "docker", model)
+
+    assert (message is None) if named is None else (named in message and 'pip install "whitney[gateway]"' in message)
+    assert cli.missing_package("kilo", "local", model) is None
 
 
 def test_a_docker_run_with_the_anthropic_package_has_no_package_problem():
@@ -347,7 +371,7 @@ def test_a_docker_run_with_the_anthropic_package_has_no_package_problem():
 
 def test_whitney_run_exits_2_when_the_package_is_missing(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setattr(cli, "missing_package", lambda target, execution: "needs the package")
+    monkeypatch.setattr(cli, "missing_package", lambda target, execution, model: "needs the package")
     monkeypatch.setattr(cli, "inspect_eval", lambda *a, **k: pytest.fail("ran a task"))
     (tmp_path / "AGENTS.md").write_text("- rule\n")
 

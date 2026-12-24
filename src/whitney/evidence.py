@@ -364,12 +364,13 @@ def run_secrets(
     password in base_url, the `--base-url` its overlay gives the provider
     (agent.url_credentials). A Docker kilo run is
     given none: Inspect's bridge answers it, its global config is written
-    fresh and its environment holds no host variable.
+    fresh and its environment holds no host variable. The key named for it
+    with api_key_env, which Inspect uses, is redacted all the same.
     """
     if target == "claude-code":
         return _set_values([api_key_env or "ANTHROPIC_API_KEY"], environ)
     if execution != "local":
-        return []
+        return _set_values(filter(None, [api_key_env]), environ)
     providers = global_provider_settings(environ)
     referenced = ENV_REFERENCE.findall(json.dumps(providers))
     copied = provider_secrets({"provider": providers}) + proxy_secrets(environ) + (url_credentials(base_url) if base_url else [])

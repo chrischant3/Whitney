@@ -266,6 +266,26 @@ def test_model_access_for_docker_and_older_logs():
     ]
 
 
+def test_the_report_says_which_key_and_address_a_docker_runs_calls_used():
+    haiku = {"model": "anthropic/claude-haiku-4-5", "execution": "docker"}
+    logs = [
+        _asset_log("a_key", {"x.txt": "x"}, **haiku, model_access={"api_key_env": "TEAM_KEY", "base_url": None}),
+        _asset_log(
+            "b_address", {"x.txt": "x"}, **haiku, kilo_cli_model="anthropic/claude-haiku-4-5",
+            model_access={"api_key_env": "TEAM_KEY", "base_url": "https://proxy.example.com/v1"},
+        ),
+        _asset_log("c_login", {"x.txt": "x"}, **haiku, model_access={"api_key_env": None, "base_url": None}),
+    ]
+    report = render_asset_provenance_markdown(logs)
+
+    assert "| Inspect model (Docker bridge), key from `TEAM_KEY` | docker |" in report
+    assert (
+        "| Inspect model (Docker bridge), key from `TEAM_KEY`, base URL `https://proxy.example.com/v1`; "
+        "Kilo told `anthropic/claude-haiku-4-5` | docker |"
+    ) in report
+    assert "| Inspect model (Docker bridge) | docker |" in report
+
+
 def test_report_names_each_target_and_the_docker_pairing():
     logs = [
         _asset_log(

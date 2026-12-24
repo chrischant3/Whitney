@@ -37,14 +37,16 @@ def whitney_run(
     eval_name: str = "tidy",
     project: dict[str, str] | None = None,
     home: dict[str, str] | None = None,
-    environ: dict[str, str] | None = None,
+    more: tuple[str, ...] = (),
+    environ: dict[str, str | None] | None = None,
     start: Any = subprocess.run,
     **options: Any,
 ) -> Any:
     """Start it with `start`, on a project with one skill and one scenario that `expect` judges, and return what that returns.
 
     `project` and `home` are files to add to the project and to the home folder it runs from, which is otherwise
-    empty, so none of the developer's own settings or keys are used. `environ` is variables to add.
+    empty, so none of the developer's own settings or keys are used. `more` is options to add to the command, and
+    `environ` variables to set, or with None to leave out.
     """
     source = f"{SKILL_DIRS[target]}/tidy/SKILL.md"
     scenario = {"id": "tidy", "prompt": "Tidy the shop.", "pressure": "none", "fixture": "shop", "setup": [{"step": "git_init"}], "expect": expect}
@@ -64,9 +66,10 @@ def whitney_run(
     env |= {name: os.environ[name] for name in ("DOCKER_HOST", "DOCKER_CONTEXT") if name in os.environ}
     command = [
         WHITNEY, "run", "--target", target, "--execution", "docker", "--model", model, "--epochs", "1",
-        "--project-path", "project", "--evals-path", "evals", "--junit", "junit.xml",
+        "--project-path", "project", "--evals-path", "evals", "--junit", "junit.xml", *more,
     ]  # fmt: skip
-    return start(command, cwd=folder, env=env | (environ or {}), **options)
+    env = {name: value for name, value in (env | (environ or {})).items() if value is not None}
+    return start(command, cwd=folder, env=env, **options)
 
 
 def run_in_container(target: str, solvers: list, folder: Path, **options: Any) -> dict:

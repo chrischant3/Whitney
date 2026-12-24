@@ -45,6 +45,7 @@ from whitney.agent import COMPOSE_FILE, PROJECT_DIR, RUN_STORE_KEY, bridge_kilo_
 from whitney.checks import OUTCOMES, CheckSpec, Evidence, FolderSnapshot, Verdict, combine, registry
 from whitney.checks.skills import was_used
 from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
+from whitney.docker_model import answering_model
 from whitney.evalfile import DEFAULT_SETUP, FIXTURES_FOLDER, V1_COMMIT_SETUP, EvalFile, EvalFileError, Variant
 from whitney.project_files import (
     CONFIG_PATHS,
@@ -214,10 +215,10 @@ def scenario_eval(
         project_path: the project supplying config and instruction files, read
             by the target's loader (whitney.project_files); unset, Whitney's
             own template for the target.
-        api_key_env: local mode only; env var holding the API key for model's
+        api_key_env: env var holding the API key for model's
             provider. For kilo, unset means the global Kilo config;
             claude-code defaults to ANTHROPIC_API_KEY.
-        base_url: kilo local mode only; overrides the provider's base URL.
+        base_url: kilo only; overrides the provider's base URL.
         harness_version: what the harness's `--version` printed, recorded in
             the metadata for the report's header; `whitney run` checks it
             before the first sample. None when nobody checked.
@@ -303,10 +304,10 @@ def agents_md(
         project_path: optional local project supplying config and instruction
             assets, read by the target's loader (whitney.project_files).
             Nothing under EVALS_DIR is staged, even if it is inside the project.
-        api_key_env: local mode only; env var holding the API key for model's
+        api_key_env: env var holding the API key for model's
             provider (e.g. ANTHROPIC_API_KEY). For kilo, unset means the global
             Kilo config; claude-code defaults to ANTHROPIC_API_KEY.
-        base_url: kilo local mode only; overrides the provider's base URL.
+        base_url: kilo only; overrides the provider's base URL.
     """
     plan = _wrapper_plan(
         EVALS_DIR / AGENTS_MD_EVALS,
@@ -347,9 +348,9 @@ def kilo_jsonc(
         execution: "local" uses the user's Kilo config; "docker" uses Inspect's model bridge.
         project_path: optional local project supplying Kilo config and instruction
             assets. Nothing under EVALS_DIR is staged, even if it is inside the project.
-        api_key_env: local mode only; env var holding the API key for model's
+        api_key_env: env var holding the API key for model's
             provider (e.g. ANTHROPIC_API_KEY). Unset, the global Kilo config is used.
-        base_url: local mode only; overrides the provider's base URL.
+        base_url: overrides the provider's base URL.
     """
     targets.check_target(target, execution, base_url)
     if target != "kilo":
@@ -612,12 +613,14 @@ def _scenario_task(
         continue_on_fail=True,
         # In Docker the bridge drops the harness's own thinking setting, and applies the eval's.
         **({"config": GenerateConfig(reasoning_tokens=capture.DOCKER_THINKING_TOKENS)} if thinking and execution == "docker" else {}),
+        # In Docker Inspect calls the model, so the key and address are for it. Unset, the task leaves the model to --model.
+        **({"model": answering_model(model, model, api_key_env, base_url)} if execution == "docker" and (api_key_env or base_url) else {}),
         metadata={
             "variant": variant,
             "target": target,
             "execution": execution,
             "model": model,
-            "model_access": targets.model_access(target, api_key_env, base_url),
+            "model_access": targets.model_access(target, api_key_env, base_url, model if execution == "docker" else None),
             "asset_source": "local project" if project_path else "template",
             "evaluation_assets": {path: redact(text, secrets) for path, text in staged.items()},
             "renamed": files_renamed(target, project_path, staged) if project_path else {},

@@ -64,6 +64,7 @@ from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
 from whitney.credentials import CredentialsError, resolve_gateway_credentials
+from whitney.docker_model import ANTHROPIC_TOKEN, KEY_VARIABLES
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
@@ -106,8 +107,6 @@ EXECUTIONS = ("local", "docker")
 # The CLI each target runs, checked with `<name> --version` before a run.
 HARNESS_COMMANDS = {"kilo": "kilo", "claude-code": "claude"}
 MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something else, kept out of every report
-# In Docker mode Inspect answers for the model: the key variable of each provider the bridge serves, besides kilo/.
-DOCKER_KEY_VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
@@ -137,11 +136,12 @@ HELP = {
     "--only": "run only these eval files: paths relative to the evals root, or eval names",
     "--constraints": "a CONSTRAINTS.md-style file; each known_gap's ID must be a row in its Exceptions table",
     "--execution": "local, or docker: the harness in a container with no network, served by Inspect's model bridge",
-    "--api-key-env": "local mode: the variable (shell or .env) holding the API key for --model's provider; "
-    "kilo without it uses your global Kilo config, claude-code defaults to ANTHROPIC_API_KEY. "
+    "--api-key-env": "the variable (shell or .env) holding the API key for --model's provider; "
+    "kilo without it uses your global Kilo config, or in Docker the provider's usual variable or your Kilo login; "
+    "claude-code defaults to ANTHROPIC_API_KEY. "
     "For claude-code on a Claude Pro or Max plan, CLAUDE_CODE_OAUTH_TOKEN names a `claude setup-token` token "
     "instead (local mode only; runs count against the plan's usage limits)",
-    "--base-url": "kilo local mode: base URL for --model's provider (e.g. a proxy)",
+    "--base-url": "kilo: base URL for --model's provider (e.g. a proxy)",
     "--capture-prompt": (
         "record what was sent to the model in each run, and say in the report whether each file's source text was in it: "
         "locally through a proxy on 127.0.0.1, in Docker from Inspect's log of every model call. Off by default"
@@ -712,7 +712,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     refused = refused_credential(args.target, args.execution, args.api_key_env)
     if refused:
         raise CannotRun(refused)
-    no_package = missing_package(args.target, args.execution)
+    no_package = missing_package(args.target, args.execution, args.model)
     if no_package:
         raise CannotRun(no_package)
     # In Docker mode the harness is the image's, not the host's, so the host has nothing to check.
@@ -977,20 +977,21 @@ def missing_credential(
 
     A local claude-code run needs its key variable (api_key_env, default
     ANTHROPIC_API_KEY); a Docker one can't use a subscription token
-    (claude_code.SUBSCRIPTION_TOKEN). A local kilo run needs api_key_env if it names one.
+    (claude_code.SUBSCRIPTION_TOKEN). Any other run needs api_key_env if it names one.
     A local kilo run without one uses the global Kilo config, which Whitney
     can't check without calling the model. In Docker mode Inspect answers
     for the model, so it needs the model's provider credentials: the Kilo
     Gateway's for a kilo/ model (credentials.resolve_gateway_credentials,
     reading the login at `auth_path` if given), else the provider's key
-    variable (DOCKER_KEY_VARIABLES). A model the bridge can't serve, and
-    api_key_env, are refused when the task is built.
+    variable (docker_model.KEY_VARIABLES). A model the bridge can't serve,
+    and a named key that Inspect wouldn't use, are refused when the task is
+    built.
     """
     if target == "claude-code" and execution == "docker" and api_key_env == claude_code.SUBSCRIPTION_TOKEN:
         return claude_code.DOCKER_NEEDS_A_KEY
     if target == "claude-code" and execution == "local":
         name = claude_code.key_variable(api_key_env)
-    elif execution == "local":
+    elif execution == "local" or api_key_env:
         name = api_key_env
     elif model.startswith("kilo/"):
         try:
@@ -999,7 +1000,7 @@ def missing_credential(
             return str(e)
         return None
     else:
-        name = DOCKER_KEY_VARIABLES.get(model.partition("/")[0])
+        name = KEY_VARIABLES.get(model.partition("/")[0])
     if name is None:
         return None
     return None if environ.get(name) else f"{name} is not set; put it in .env or the environment"
@@ -1008,36 +1009,45 @@ def missing_credential(
 def refused_credential(
     target: str, execution: str, api_key_env: str | None, environ: Mapping[str, str] = os.environ
 ) -> str | None:
-    """Why the Anthropic API won't take a local claude-code run's key, or None.
+    """Why the Anthropic API won't take a claude-code run's key, or None.
 
     Only a 401 counts (claude_code.key_refused); the message names the key's
-    variable, never its value. Other runs aren't checked: in Docker mode
-    Inspect calls the model with the key itself and reports a refusal, and
-    a kilo run's key may belong to any provider. Nor is a subscription
+    variable, never its value. A kilo run isn't checked: its key may belong
+    to any provider. Nor is a Docker run whose calls Inspect sends to another
+    address (ANTHROPIC_BASE_URL) or makes with ANTHROPIC_AUTH_TOKEN, since
+    this asks Anthropic itself, with the key. Nor is a subscription
     token (claude_code.SUBSCRIPTION_TOKEN): it isn't an x-api-key, so this
     request would be refused whatever the token. Call after
     missing_credential, which makes sure the variable is set.
     """
     name = claude_code.key_variable(api_key_env)
-    if target != "claude-code" or execution != "local" or name == claude_code.SUBSCRIPTION_TOKEN:
+    if target != "claude-code" or name == claude_code.SUBSCRIPTION_TOKEN:
+        return None
+    if execution == "docker" and (environ.get("ANTHROPIC_BASE_URL") or environ.get(ANTHROPIC_TOKEN)):
         return None
     if not claude_code.key_refused(environ[name]):
         return None
     return f"the Anthropic API refused the key in {name} (401 Unauthorized); check it, or name another variable with --api-key-env"
 
 
-def missing_package(target: str, execution: str) -> str | None:
-    """Why a Docker run of claude-code can't start for want of a package, or None.
+def missing_package(target: str, execution: str, model: str = "") -> str | None:
+    """Why a Docker run can't start for want of a package, or None.
 
-    Inspect's bridge answers Claude Code with the `anthropic` package, which
-    only the `gateway` extra installs. Without it the run would fail inside
-    Inspect, after the image was built. A local run never needs it.
+    Inspect's bridge answers Claude Code with the `anthropic` package, and
+    Kilo with the one for its model's vendor. It calls the Kilo Gateway with
+    `openai`. Only the `gateway` extra installs them. Without one the run
+    would fail inside Inspect, after the image was built. A local run never
+    needs them.
     """
-    if target == "claude-code" and execution == "docker" and importlib.util.find_spec("anthropic") is None:
-        return (
-            "Docker mode for claude-code needs the `anthropic` package, which Inspect's bridge uses; "
-            'install it with the gateway extra: pip install "whitney[gateway]"'
-        )
+    if execution != "docker":
+        return None
+    called = ["anthropic"] if target == "claude-code" else model.split("/")[:-1]
+    for package in ("openai" if name == "kilo" else name for name in called):
+        if package in ("anthropic", "openai") and importlib.util.find_spec(package) is None:
+            return (
+                f"Docker mode for {target} needs the `{package}` package, which Inspect's bridge uses; "
+                'install it with the gateway extra: pip install "whitney[gateway]"'
+            )
     return None
 
 
