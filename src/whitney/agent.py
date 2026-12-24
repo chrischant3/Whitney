@@ -795,6 +795,7 @@ async def run_process(
     """
     # Not asyncio's create_subprocess_exec. That gives us the process only once its output is connected, when it may
     # have started a tool already, and a cancel before then kills the agent alone and leaves the tool (issue #222).
+    # measured for #161
     with subprocess.Popen(
         command,
         cwd=cwd,

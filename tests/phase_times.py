@@ -1,0 +1,27 @@
+"""For a measuring branch only: when each of mutmut's own pytest runs starts and ends, and what each clean test costs."""
+import json, os, time
+
+_tests = {}
+
+
+def _phase():
+    name = os.environ.get("MUTANT_UNDER_TEST")
+    return None if name is None or "__mutmut_" in name else name or "clean"
+
+
+def pytest_sessionstart(session):
+    session.config._started = time.time()
+
+
+def pytest_report_teststatus(report):
+    if _phase() in ("clean", "stats"):
+        _tests.setdefault(report.nodeid, {})[report.when] = round(report.duration, 4)
+
+
+def pytest_unconfigure(config):
+    phase = _phase()
+    if phase and hasattr(config, "_started") and not hasattr(config, "workerinput") and config.rootpath.name == "mutants":
+        with open(config.rootpath / "phases.txt", "a") as file:
+            file.write(json.dumps([phase, config._started, time.time(), len(_tests)]) + "\n")
+        if _tests:
+            (config.rootpath / f"times-{phase}.json").write_text(json.dumps(_tests))

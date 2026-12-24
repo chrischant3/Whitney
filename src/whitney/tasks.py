@@ -548,6 +548,7 @@ def _scenario_task(
     Raises:
         ValueError: as scenario_eval.
     """
+    # measured for #161
     _check_variant(variant, {TEMPLATE, *plan.variants})
     targets.check_target(target)  # build_agent checks the target's options below
     checks = _named_checks(plan)
@@ -739,6 +740,7 @@ def _before_snapshots(
             be redacted of the secrets the run is given (evidence.run_secrets).
     """
 
+    # measured for #161
     async def solve(state: TaskState, generate) -> TaskState:
         secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
         await _take_before(state, folders[str(state.sample_id)], python, secrets)
@@ -752,6 +754,7 @@ async def _take_before(state: TaskState, folders: list[str], python: str, secret
 
     If keeping their text would pass MAX_HELD_BYTES, only their hashes and sizes are kept.
     """
+    # measured for #161
     if not folders:
         return
     taken = await evidence.snapshot(sandbox(), folders, python, secrets=secrets)
@@ -793,6 +796,7 @@ def _checks_scorer(
         permissions: the eval file's harness_permissions for `target`, whose deny rules for a
             named skill or agent the score reports on (whitney.refusals).
     """
+    # measured for #161
     asked_for = refusals.asked(target, permissions or {})
 
     async def score(state: TaskState, _target: Target) -> Score:

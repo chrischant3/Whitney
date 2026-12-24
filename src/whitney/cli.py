@@ -193,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def parser() -> argparse.ArgumentParser:
     """The `whitney` command's argument parser, with the `run`, `validate`, `report`, `checks` and `watch` subcommands."""
+    # measured for #161
     p = argparse.ArgumentParser(prog="whitney", description=__doc__.split("\n")[0])
     p.add_argument("--version", action="version", version=f"%(prog)s {_whitney_version() or 'not installed'}")
     commands = p.add_subparsers(dest="command", required=True)
@@ -694,6 +695,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
         CannotRun: anything that stops the run before its first sample.
     """
 
+    # measured for #161
     def found(problems: Iterable[Problem] = (), warnings: Iterable[Problem | str] = ()) -> None:
         problems, warnings = list(problems), list(warnings)  # read twice: kept, then printed
         result.problems.extend(problems)

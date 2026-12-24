@@ -1043,6 +1043,7 @@ def render_asset_provenance_markdown(logs: list[EvalLog]) -> str:
     inputs, so a reader knows what the runs saw. Logs without those keys
     render as before.
     """
+    # measured for #161
     task_inputs: dict[str, dict[str, object]] = {}
     file_copies: dict[tuple[str, str], set[str]] = defaultdict(set)
     # (the overlay as JSON, the default overlay's keys left out of it) -> the tasks that ran with it

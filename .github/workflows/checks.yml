@@ -160,6 +160,9 @@ jobs:
           name: mutation-shard-${{ matrix.shard }}
           path: |
             mutants/shard.json
+            mutants/phases.txt
+            mutants/times-*.json
+            mutants/killers/*.json
             mutants/src/**/*.meta
           retention-days: 7
 

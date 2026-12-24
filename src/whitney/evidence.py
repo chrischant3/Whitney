@@ -234,6 +234,7 @@ async def snapshot(
         RuntimeError: a snapshot command failed, as when `python` isn't there.
         TimeoutError: a command took longer than `timeout`.
     """
+    # measured for #161
     folders = list(folders)
     if not folders:
         return {}
@@ -297,6 +298,7 @@ def _worth_reading(path: str, found: Mapping[str, Any], max_file_bytes: int) -> 
 
 def _text(content: str) -> str | None:
     """The base64 `content` as UTF-8 text, or None if it isn't UTF-8."""
+    # measured for #161
     try:
         return base64.b64decode(content).decode("utf-8")
     except UnicodeDecodeError:
@@ -305,6 +307,7 @@ def _text(content: str) -> str | None:
 
 def _batches(sized: list[tuple[str, int]], limit: int) -> list[list[str]]:
     """The paths in order, grouped so each group's sizes and path lengths add up to at most `limit` (or one file, if it alone is larger)."""
+    # measured for #161
     batches: list[list[str]] = []
     totals: list[int] = []
     for path, size in sized:
