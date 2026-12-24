@@ -23,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from inspect_ai._control import server as inspects_server
 from inspect_ai.log import write_eval_log
 
 import test_cli
@@ -120,6 +121,19 @@ def stopping(consumer, monkeypatch, signals, short_home):
     return stop
 
 
+def _read_what_ended_inspects_server() -> None:
+    """Read the KeyboardInterrupt that ended Inspect's control server, because Inspect doesn't.
+
+    That server catches the `kill` and raises it again inside its own task, so
+    what Whitney raises ends the task. asyncio logs an error nobody has read
+    once Python collects its task. That happens during a later test, and
+    Inspect prints the log to stdout, which fails a test that expects no output
+    (#213). gc.collect() here wouldn't help: Inspect keeps its last server until
+    it starts another.
+    """
+    inspects_server._app.state.server._serve_task.exception()
+
+
 def _press_ctrl_c() -> None:
     """Ctrl-C while asyncio runs a task that ends as Inspect's do, as if nothing had happened."""
 
@@ -214,6 +228,7 @@ def test_kill_stops_a_run_whose_shell_ignores_ctrl_c(consumer, stopping):
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # as a shell script does for a command it starts with &
 
     stopped = stopping(signal.SIGTERM)
+    _read_what_ended_inspects_server()
 
     assert (stopped.code, stopped.started, stopped.left) == (1, 1, [])
     assert "- stopped after 0 of 2 tasks: interrupted\n" in _problems(consumer)
