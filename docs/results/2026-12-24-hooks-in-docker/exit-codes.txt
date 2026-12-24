@@ -1,0 +1,33 @@
+What a broken hook script's interpreter exits with, in the image Whitney ships for claude-code.
+Run on 2026-12-24 with no network, outside Claude Code: docker run --rm -i --network none claude-code-evals-sandbox:2.1.322-node.2 sh -s < broken.sh
+
+## broken.sh
+
+cd /tmp
+printf 'case x in y) echo; ;;\n' > broken.sh
+printf 'print(\n' > broken.py
+printf 'let = = 1\n' > broken.js
+printf '#!/bin/sh\nexit 0\n' > plain.sh
+code() { "$@" > /dev/null 2>&1; echo "$? : $*"; }
+echo "the script isn't there"
+code sh missing.sh; code bash missing.sh; code python3 missing.py; code node missing.js; code ./missing.sh
+echo "the script has a syntax error"
+code sh broken.sh; code bash broken.sh; code python3 broken.py; code node broken.js
+echo "the script is run directly and isn't executable"
+code ./plain.sh
+
+## Output: the exit code, then the command
+
+the script isn't there
+2 : sh missing.sh
+127 : bash missing.sh
+2 : python3 missing.py
+1 : node missing.js
+127 : ./missing.sh
+the script has a syntax error
+2 : sh broken.sh
+2 : bash broken.sh
+1 : python3 broken.py
+1 : node broken.js
+the script is run directly and isn't executable
+126 : ./plain.sh

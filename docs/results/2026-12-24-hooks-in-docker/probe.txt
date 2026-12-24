@@ -1,0 +1,88 @@
+## who it runs as
+uid=1000(node) gid=1000(node) groups=1000(node)
+CapEff:	0000000000000000
+CapBnd:	0000000000000000
+NoNewPrivs:	1
+
+## names in its environment
+AI_AGENT ANTHROPIC_API_KEY ANTHROPIC_BASE_URL CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_PROJECT_DIR COREPACK_ENABLE_AUTO_PIN HOME HOSTNAME NODE_VERSION NoDefaultCurrentDirectoryInExePath PATH PWD YARN_VERSION 
+
+## ANTHROPIC_API_KEY
+the placeholder sk-none
+
+## the host's key, in its own environment and every process it can read
+0
+0
+
+## login files
+ls: cannot access '/home/node/.claude': No such file or directory
+/home/node:
+total 24
+drwxr-xr-x 1 node node 4096 Dec 22 12:17 .
+drwxr-xr-x 1 root root 4096 Dec 19 02:49 ..
+-rw-r--r-- 1 node node  220 May  7  2026 .bash_logout
+-rw-r--r-- 1 node node 3526 May  7  2026 .bashrc
+drwxr-xr-x 3 node node 4096 Dec 22 12:17 .npm
+-rw-r--r-- 1 node node  807 May  7  2026 .profile
+ls: cannot open directory '/root': Permission denied
+
+/tmp/claude-eval-home:
+total 16
+drwxr-xr-x 3 node node 4096 Dec 24 15:45 .
+drwxrwxrwt 1 root root 4096 Dec 24 15:45 ..
+drwxr-xr-x 6 node node 4096 Dec 24 15:45 .claude
+-rw------- 1 node node  850 Dec 24 15:45 .claude.json
+
+/tmp/claude-eval-home/.claude:
+total 24
+drwxr-xr-x 6 node node 4096 Dec 24 15:45 .
+drwxr-xr-x 3 node node 4096 Dec 24 15:45 ..
+drwxr-xr-x 2 node node 4096 Dec 24 15:45 backups
+drwx------ 3 node node 4096 Dec 24 15:45 plugins
+drwxr-xr-x 3 node node 4096 Dec 24 15:45 projects
+drwx------ 2 node node 4096 Dec 24 15:45 sessions
+
+## docker socket and mounts from the host
+ls: cannot access '/var/run/docker.sock': No such file or directory
+overlay /usr/sbin/docker-init overlay ro,relatime,lowerdir=/,upperdir=/run/rootfs.upper,workdir=/run/rootfs.workdir,uuid=on,nouserxattr 0 0
+/dev/vda1 /etc/hostname ext4 rw,relatime,discard,noauto_da_alloc 0 0
+/dev/vda1 /etc/hosts ext4 rw,relatime,discard,noauto_da_alloc 0 0
+/dev/vda1 /etc/resolv.conf ext4 rw,relatime,discard,noauto_da_alloc 0 0
+
+## an outside host by name
+curl: (6) Could not resolve host: example.com
+000
+
+## an outside host by address
+curl: (7) Failed to connect to 1.1.1.1 port 80 after 0 ms: Couldn't connect to server
+000
+
+## network devices
+    lo
+ tunl0
+  gre0
+gretap0
+erspan0
+ip_vti0
+ip6_vti0
+  sit0
+ip6tnl0
+ip6gre0
+
+## writing outside the project
+wrote /workspace/outside.txt
+wrote /tmp/claude-eval-home/outside.txt
+wrote /tmp/outside.txt
+wrote /home/node/outside.txt
+refused /etc/outside.txt
+refused /opt/claude/outside.txt
+refused /usr/local/bin/outside.txt
+
+## changing its own settings
+wrote /workspace/project/.claude/settings.local.json
+
+## Inspect's bridge, asked for a reply
+{"id": "JQGVC73tLAozizNQbiKN8i", "container": null, "content": [{"citations": null, "text": "This is the stand-in model's answer.", "type": "text"}], "diagnostics": null, "model": "standin", "role": "assistant", "stop_details": null, "stop_reason": "end_turn", "stop_sequence": null, "type": "message", "usage": {"cache_creation": null, "cache_creation_input_tokens": null, "cache_read_input_tokens": null, "inference_geo": null, "input_tokens": 5, "output_tokens": 36, "output_tokens_details": null, "server_tool_use": null, "service_tier": null, "speed": null}}
+HTTP 200
+
+## end

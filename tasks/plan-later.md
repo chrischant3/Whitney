@@ -192,6 +192,8 @@ One item in the Later list needs no task: **Claude Code skills and agents**, str
 - [ ] A hook that tries to read the login file and reach the network, with what it got. This shows the sandbox holds, or doesn't.
 - [ ] Christopher's decisions, recorded here, dated.
 
+**Claude Code half run 2026-12-24 (#183):** [Later Task 44](../docs/spike-findings.md#later-task-44-a-teams-claude-code-hooks-in-docker-2026-12-24) has the runs, made with a scripted stand-in for the model at no cost, and twelve recommendations that wait for Christopher. The Kilo half isn't started and has no issue yet.
+
 **Dependencies:** Task 36a (Claude Code in Docker, done). **Size:** M. **Cost:** a dollar or so, with Christopher's go-ahead.
 
 ### Task 45: Claude Code hooks: stage them and show they ran
