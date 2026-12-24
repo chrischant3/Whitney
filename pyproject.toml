@@ -10,6 +10,7 @@ dependencies = [
     # 0.3.292 gave the private sandboxenv_context a required task_dir, which two test files call without (#166)
     "inspect-ai==0.3.291",
     "pydantic>=2,<3",  # scenario validation; already required by inspect-ai
+    "psutil>=5.9",  # finds commands an agent left running (steady_folders.py); already required by inspect-ai
     "agent-client-protocol>=0.12,<1",  # held below 1 by tests/test_packaging.py; inspect-ai stopped importing acp.helpers, which 1.0.0 removed, in 0.3.289
 ]
 

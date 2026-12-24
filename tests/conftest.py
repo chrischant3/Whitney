@@ -33,6 +33,18 @@ def remove_reported_home(reported: str, prefix: str) -> None:
     remove_tree(path, ignore_errors_because="a tool the agent left behind can still be writing there (#125)")
 
 
+@pytest.fixture
+def private_temp(tmp_path, monkeypatch) -> Path:
+    """A temporary directory of the test's own.
+
+    Whitney's folder names repeat (whitney.steady_folders), so in the shared
+    one a real run could take the name a test's run has just given up, and a
+    teardown that removes the test's folder would remove that run's.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    return tmp_path
+
+
 @pytest.fixture(autouse=True)
 def no_system_proxy_lookup(request, monkeypatch):
     """Proxy settings from the environment only, never from the machine's network settings.
