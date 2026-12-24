@@ -101,6 +101,8 @@ def test_a_run_with_no_mutant_keeps_the_order_it_was_given_and_records_nothing(s
 
 def test_the_clean_run_shares_the_tests_between_the_cores_and_runs_each_once(suite):
     (suite.folder / "test_it.py").write_text(SUITE + """
+Path("mutmut").write_text(str(os.getpid()))  # the process that collects the tests, which mutants are forked from
+
 @pytest.mark.parametrize("n", range(20))
 def test_many(n):
     ran(f"many-{n}", seconds=0.05)
@@ -112,12 +114,17 @@ def test_many(n):
     assert code == 0
     assert sorted(ran.split()) == sorted(["a", "b", "c", "d", *(f"many-{n}" for n in range(20))])
     assert len(list(suite.folder.glob("process-*"))) == min(os.cpu_count(), 20)
+    # It runs a share too, so what the tests import is ready for every mutant.
+    assert (suite.folder / f"process-{(suite.folder / 'mutmut').read_text()}").exists()
 
 
-def test_a_test_that_fails_in_the_clean_run_stops_mutmut_and_is_named(suite):
+@pytest.mark.parametrize("place", [0, 1], ids=["in mutmut's process", "in a forked one"])
+def test_a_test_that_fails_in_the_clean_run_stops_mutmut_and_is_named(suite, place):
     (suite.folder / "test_it.py").write_text(SUITE + "\ndef test_broken(): assert 'left' == 'right'\n")
+    names = ["a", "b"]
+    names.insert(place, "broken")
 
-    code, _ = suite("")
+    code, _ = suite("", *names)
 
     assert code == 1
     assert "FAILED test_it.py::test_broken - AssertionError: assert 'left' == 'right'" in suite.printed[-1]
