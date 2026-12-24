@@ -1,0 +1,92 @@
+date,model,runs,tokens_sent_again,from_cache,share
+2026-11-02,anthropic/claude-haiku-4-5,2,59925,59919,1.000
+2026-11-02,anthropic/claude-haiku-4-5,5,362512,362452,1.000
+2026-11-02,anthropic/claude-haiku-4-5,5,363661,363603,1.000
+2026-11-02,anthropic/claude-haiku-4-5,6,210537,210513,1.000
+2026-11-02,anthropic/claude-sonnet-5-5,1,40338,40334,1.000
+2026-11-02,anthropic/claude-sonnet-5-5,18,2023874,2023738,1.000
+2026-11-02,anthropic/claude-sonnet-5-5,18,2028931,2028795,1.000
+2026-11-02,azurefoundry/DeepSeek-V4-Flash,2,1304927,1055465,0.809
+2026-11-02,azurefoundry/DeepSeek-V4-Flash,4,925334,766845,0.829
+2026-11-02,azurefoundry/gpt-6-luna,2,48198,47138,0.978
+2026-11-02,azurefoundry/gpt-6-luna,5,463495,421200,0.909
+2026-11-02,azurefoundry/gpt-6-luna,6,127205,125704,0.988
+2026-11-02,azurefoundry/gpt-6-luna,6,645867,581399,0.900
+2026-11-02,azurefoundry/gpt-6-luna,18,1427675,1326000,0.929
+2026-11-02,azurefoundry/gpt-6-luna,18,1743229,1602767,0.919
+2026-11-02,not recorded (Inspect: anthropic/claude-haiku-4-5),1,33267,33257,1.000
+2026-11-02,not recorded (Inspect: anthropic/claude-haiku-4-5),3,49161,49152,1.000
+2026-11-02,not recorded (Inspect: anthropic/claude-haiku-4-5),4,81619,81601,1.000
+2026-11-02,not recorded (Inspect: anthropic/claude-haiku-4-5),16,278717,278663,1.000
+2026-11-02,not recorded (Inspect: anthropic/claude-haiku-4-5),16,615728,615552,1.000
+2026-11-02,not recorded (Inspect: anthropic/claude-haiku-4-5),17,496687,496553,1.000
+2026-11-02,not recorded (Inspect: anthropic/claude-haiku-4-5),18,558335,558182,1.000
+2026-11-02,not recorded (Inspect: anthropic/claude-haiku-4-5),18,626330,626151,1.000
+2026-11-02,not recorded (Inspect: none/none),10,316285,316225,1.000
+2026-11-02,not recorded (Inspect: none/none),12,329026,328963,1.000
+2026-11-02,not recorded (Inspect: none/none),16,691267,691132,1.000
+2026-11-02,not recorded (Inspect: none/none),16,852427,852262,1.000
+2026-11-02,not recorded (Inspect: openai-api/kilo/anthropic/claude-haiku-4.5),1,32768,32758,1.000
+2026-11-03,anthropic/claude-haiku-4-5,3,352894,352836,1.000
+2026-11-03,anthropic/claude-haiku-4-5,3,417818,417746,1.000
+2026-11-03,kilo/anthropic/claude-haiku-4.5,4,122122,121594,0.996
+2026-11-03,kilo/anthropic/claude-haiku-4.5,15,1012014,1009939,0.998
+2026-11-03,kilo/anthropic/claude-haiku-4.5,16,488332,486228,0.996
+2026-11-03,kilo/anthropic/claude-haiku-4.5,18,1326881,1324370,0.998
+2026-11-10,kilo/anthropic/claude-haiku-4.5,2,196302,196124,0.999
+2026-11-10,kilo/anthropic/claude-haiku-4.5,3,183695,183263,0.998
+2026-11-10,kilo/anthropic/claude-haiku-4.5,3,465117,464604,0.999
+2026-11-10,kilo/anthropic/claude-haiku-4.5,4,199444,198881,0.997
+2026-11-10,kilo/anthropic/claude-haiku-4.5,5,290618,289888,0.997
+2026-11-10,kilo/anthropic/claude-haiku-4.5,5,347326,346579,0.998
+2026-11-10,kilo/anthropic/claude-haiku-4.5,6,422119,421256,0.998
+2026-11-10,kilo/anthropic/claude-haiku-4.5,7,608576,607522,0.998
+2026-11-10,kilo/anthropic/claude-haiku-4.5,8,793489,792264,0.998
+2026-11-10,kilo/anthropic/claude-haiku-4.5,10,862810,861292,0.998
+2026-11-10,kilo/anthropic/claude-haiku-4.5,13,950365,948449,0.998
+2026-11-10,kilo/anthropic/claude-haiku-4.5,18,7438341,7434540,0.999
+2026-11-10,kilo/anthropic/claude-haiku-4.5,24,9920281,9915157,0.999
+2026-12-22,kilogw/anthropic/claude-sonnet-5.5,1,46218,0,0.000
+2026-12-22,kilogw/anthropic/claude-sonnet-5.5,1,70577,47965,0.680
+2026-12-22,kilogw/anthropic/claude-sonnet-5.5,1,93233,46342,0.497
+2026-12-22,kilogw/anthropic/claude-sonnet-5.5,1,93290,24052,0.258
+2026-12-22,kilogw/anthropic/claude-sonnet-5.5,1,178202,151028,0.848
+2026-12-22,kilogw/anthropic/claude-sonnet-5.5,1,180295,153110,0.849
+2026-12-22,kilogw/anthropic/claude-sonnet-5.5,3,282324,188745,0.669
+2026-12-22,kilogw/anthropic/claude-sonnet-5.5,10,612493,284903,0.465
+2026-12-22,kilogw/anthropic/claude-sonnet-5.5,16,1807855,1299927,0.719
+2026-12-22,kilogw/openai/gpt-6.1-terra,1,27447,27441,1.000
+2026-12-22,kilogw/openai/gpt-6.1-terra,1,41058,41049,1.000
+2026-12-22,kilogw/openai/gpt-6.1-terra,1,139915,139897,1.000
+2026-12-22,kilogw/openai/gpt-6.1-terra,3,269532,269478,1.000
+2026-12-22,kilogw/openai/gpt-6.1-terra,10,1499115,1498839,1.000
+2026-12-22,kilogw/openai/gpt-6.1-terra,16,2552804,2552486,1.000
+2026-12-23,anthropic/claude-haiku-4-5,17,635787,635609,1.000
+2026-12-23,anthropic/claude-haiku-4-5,18,305314,305260,1.000
+2026-12-23,anthropic/claude-haiku-4-5,18,735368,735156,1.000
+2026-12-23,anthropic/claude-haiku-4-5,33,559737,559638,1.000
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,1,112675,112512,0.999
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,1,139210,89023,0.639
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,1,144287,94015,0.652
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,1,144883,94642,0.653
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,1,145022,117677,0.811
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,1,170710,120338,0.705
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,1,318413,268213,0.842
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,3,208687,94540,0.453
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,4,233249,22412,0.096
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,4,441149,294305,0.667
+2026-12-23,kilogw/anthropic/claude-sonnet-5.5,14,1548002,1005843,0.650
+2026-12-23,kilogw/openai/gpt-6.1-terra,1,47740,47731,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,1,52346,52337,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,1,52366,52357,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,1,132337,132319,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,1,132999,132981,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,1,246086,246056,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,1,286013,285980,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,1,312036,312000,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,2,404619,404568,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,2,413881,413827,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,3,273720,273663,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,4,641009,640883,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,4,644039,643958,1.000
+2026-12-23,kilogw/openai/gpt-6.1-terra,14,1780995,1780755,1.000

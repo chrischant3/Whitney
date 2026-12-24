@@ -21,6 +21,8 @@ its API key, or in Docker through the same bridge.
 
 import base64
 import os
+import shlex
+import stat
 import sys
 import warnings
 from collections.abc import Callable, Iterable
@@ -52,7 +54,7 @@ from whitney.project_files import (
     load_project_files_for,
     project_hooks,
 )
-from whitney.scenarios import load_scenarios
+from whitney.scenarios import _default_fixtures_dir, load_scenarios
 from whitney.scoring import GIT_STATE_SCRIPT, OUTSIDE_DIR, parse_git_state, run_completed, run_timed_out
 from whitney.setup_steps import SetupError, SetupStep
 from whitney.target_names import DEFAULT_TIMEOUT, TARGETS
@@ -561,6 +563,7 @@ def _scenario_task(
             chosen_variant = for_kilo_skill_copies(chosen_variant, staged, plan.source)
         staged = apply_variant(staged, plan.adjust(chosen_variant, staged, plan.source))
     secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
+    project_dir, fixtures_dir = _project_folder(project_path, target), plan.fixtures_dir or _default_fixtures_dir(plan.path)
     samples = []
     chosen: dict[str, dict[str, str]] = {}  # scenario id -> its `kilo run` option in this variant
     for sample in _scenario_samples(plan.path, plan.fixtures_dir):
@@ -577,6 +580,7 @@ def _scenario_task(
         # Recorded for the log only. A scenario's own metadata of that name is dropped, so the log can't mislead.
         sample = sample.model_copy(update={"metadata": {k: v for k, v in sample.metadata.items() if k != "kilo_options"}})
         extra = {**(sample_metadata(sample) if sample_metadata else {}), **({"kilo_options": option} if option else {})}
+        sample = _executable_as_on_disk(sample, fixtures_dir / sample.metadata["fixture"], project_dir, staged)
         samples.append(_with_project_files(sample, staged, **extra))
     python = sys.executable if execution == "local" else "python3"  # the sandbox's own: the host's, or the image's
     folders = {
@@ -1015,6 +1019,26 @@ def _with_project_files(sample: Sample, extra: dict[str, str], **metadata) -> Sa
     return sample.model_copy(update={"files": inlined, "metadata": {**sample.metadata, **metadata}})
 
 
+def _executable_as_on_disk(sample: Sample, fixture_dir: Path, project_dir: Path, staged: Iterable[str]) -> Sample:
+    """`sample` with its setup first marking executable each file that is in the fixture or the project.
+
+    Files are staged as text, which drops the bit, and an agent then can't
+    run a skill's script by its path. The setup script is the one place that
+    reaches the files in both a local run and a container. It goes first, so
+    what the setup commits has the bit too.
+
+    Args:
+        staged: the project files in this variant, which replace the fixture's of the same name.
+    """
+    on_disk = {path: fixture_dir / path for path in sample.files} | {f"{PROJECT_DIR}/{name}": project_dir / name for name in staged}
+    # The owner's bit, which is the one git records.
+    executable = [path for path, source in on_disk.items() if source.stat().st_mode & stat.S_IXUSR]
+    if not executable:
+        return sample
+    mark = f"set -e\nchmod -- +x {' '.join(map(shlex.quote, sorted(executable)))}\n"
+    return sample.model_copy(update={"setup": mark + (sample.setup or "")})
+
+
 def _inline(text: str) -> str:
     """`text` as a data URI. Inspect reads any other Sample.files value as a host path or URL
     first, so an asset whose whole content is ".env" or a URL would stage the host's file or
@@ -1030,14 +1054,18 @@ def _docker_model_names(model: str, execution: str, target: str = "kilo") -> dic
     return {"kilo_cli_model": bridge_kilo_model(model)} if execution == "docker" and target == "kilo" else {}
 
 
+def _project_folder(project_path: str | None, target: str) -> Path:
+    """The project whose files are staged: `project_path`, its `~` expanded as the loader does, or else Whitney's own template."""
+    return Path(project_path).expanduser() if project_path else targets.template_dir(target)
+
+
 def _source_files(project_path: str | None, target: str, evals_dir: Path | None = None) -> dict[str, str]:
     """What the target's loader stages from `project_path`, or else from Whitney's own template, leaving out evals_dir.
 
     The template goes through the same loader as any project, so every staged
     file obeys the same rules; its kilo.jsonc is re-serialised without comments.
     """
-    folder = Path(project_path) if project_path else targets.template_dir(target)
-    return load_project_files_for(target, folder, evals_path=evals_dir or EVALS_DIR)
+    return load_project_files_for(target, _project_folder(project_path, target), evals_path=evals_dir or EVALS_DIR)
 
 
 def model_access(api_key_env: str | None, base_url: str | None) -> dict:

@@ -235,7 +235,7 @@ What a run costs (issue #95, 2026-12-23) adds 10. `header_only=True` as `None`,
 `False` or left out in `cli._earlier_logs` and `cli._saved_logs` (six): the whole
 log holds the same metadata and tags as its header, and takes longer to read.
 `getattr(args, "estimate", None)` for `False` in `_check_args`, read only as a truth
-value. In `costs`: `value >= 0` for `> 0` in `_dollars`, since a cost of 0 and an
+value. In `costs`: `value >= 0` for `> 0` in `_amount` (`_dollars` until #219), since a cost of 0 and an
 unusable one both count as 0.0; a missing event stream read as `"XXXX"` in `_runs`, as
 with the other missing streams above; and `getattr(log.eval, "metadata")` without its
 default in `_on_subscription`, since every log Inspect reads has the field.
@@ -247,6 +247,11 @@ The 0.3.0 release (issue #91, 2026-12-24) adds two. `ensure_ascii=None` for `Fal
 `false`, and a project's own monitor stayed off under either spelling (git 2.55.0 and
 2.56.1). One moved: `_check_target(args.target, None)`, above in `cli._run_steps`, is now
 in `cli._validated`.
+The shared prompt cache (issue #219, 2026-12-24) adds four in `steady_folders`. `dir=None`, and
+`dir` left out, in `SteadyFolder.__init__` (two): the folder made there is renamed to its numbered
+name straight away, and either place is in the temporary directory. `exist_ok=None` for `False` in
+`_claim`, read only as a truth value. And `"T"` for `"t"` in `own_temp`, the case of a folder's name
+that nothing else spells out.
 
 ## Not covered, on purpose
 
@@ -332,7 +337,9 @@ holds only warns. `full` deletes mutmut's map of which tests reach which
 function (`mutants/mutmut-stats.json`), because mutmut 3.8.1 adds a test to it
 only when the test is new, then reruns every mutant against the current tests
 and judges the ratchet from that, so a weakened or newly reaching test is
-measured too.
+measured too. Every run first deletes the copies in `mutants/src/` that aren't
+Python, such as a Dockerfile: mutmut copies a file in only when `mutants/`
+doesn't have it, so a changed one would be tested as the last run left it.
 
 A new worktree starts cold: its first `full` runs every mutant, and until
 then `task`'s cached project score covers only the mutants run so far. To start
