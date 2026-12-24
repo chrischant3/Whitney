@@ -251,3 +251,111 @@ def test_the_cost_is_read_from_a_log_inspect_wrote(tmp_path):
     logs = inspect_eval(priced(), model=None, log_dir=str(tmp_path), display="none")
 
     assert "This agent run cost $0.25" in render_cost_markdown(logs)
+
+
+# --- Prompt caching --------------------------------------------------------------------------
+
+
+def cached_step(fresh: int, read: int, write: int = 0) -> dict:
+    tokens = {"input": fresh, "output": 50, "reasoning": 0, "cache": {"read": read, "write": write}}
+    return {"type": "step_finish", "part": {"type": "step-finish", "reason": "stop", "cost": 0.05, "tokens": tokens}}
+
+
+UNCACHED_RUN = stream(cached_step(22_000, 0), cached_step(23_000, 0), cached_step(25_000, 0))
+CACHED_RUN = stream(cached_step(200, 0, 22_000), cached_step(0, 22_200, 800), cached_step(0, 23_000, 2_000))
+WARNING = "A route that caches prompts well gives nearly all of it"
+
+
+def test_the_report_says_when_the_route_doesnt_cache_prompts():
+    text = render_cost_markdown([log(UNCACHED_RUN, UNCACHED_RUN)])
+
+    assert WARNING in text
+    assert "0% of what these runs sent again came from the provider's prompt cache" in text
+    assert "prompt cache. That cache reuses the reading of a prompt, not an answer" in text  # auditors read this as evidence
+
+
+def test_the_estimate_says_the_earlier_runs_werent_cached():
+    text = render_estimate(63, [log(UNCACHED_RUN)], target="kilo", model="kilo/m", log_dir="logs")
+
+    assert text.startswith("63 agent runs, estimated at about $9.45: 1 earlier run of kilo/m on kilo in logs averaged $0.150 each. ")
+    assert WARNING in text
+    assert "If you have fixed it since, estimate from a new --log-dir." in text
+
+
+def unpriced(run: str) -> str:
+    """The same run from a model Kilo has no price for, such as a company proxy's without `cost`."""
+    return run.replace('"cost": 0.05', '"cost": 0')
+
+
+def test_runs_with_no_price_still_show_that_the_route_doesnt_cache():
+    logs = [log(unpriced(UNCACHED_RUN))]
+
+    report = render_cost_markdown(logs)
+    assert report.startswith("## Cost\n\nNo run recorded a cost. ") and WARNING in report
+    estimate = render_estimate(63, logs, target="kilo", model="kilo/m", log_dir="logs")
+    assert "No cost estimate" in estimate and WARNING in estimate
+
+
+def test_a_route_that_caches_gets_its_share_and_no_warning():
+    # The figure shows a fix worked; a missing warning could also mean that no run had a second step.
+    text = render_cost_markdown([log(CACHED_RUN)])
+    assert "100% of what these runs sent again came from the provider's prompt cache." in text
+    assert WARNING not in text
+    assert WARNING not in render_estimate(63, [log(CACHED_RUN)], target="kilo", model="kilo/m", log_dir="logs")
+
+
+def test_a_runs_first_request_isnt_held_against_the_route():
+    # Nothing has been sent before it, so a cache has nothing to give.
+    text = render_cost_markdown([log(stream(cached_step(22_000, 0)), stream(cached_step(22_000, 0)))])
+
+    assert text == "## Cost\n\nThese 2 agent runs cost $0.10, about $0.050 each, by the harness's own figures.\n"
+
+
+def test_a_route_that_writes_the_prompt_to_its_cache_but_seldom_reads_it_back_is_warned_about():
+    # As one does that sends each request to another server: what a request writes to the cache was sent too.
+    text = render_cost_markdown([log(stream(cached_step(200, 0, 19_800), cached_step(0, 5_000, 16_000)))])
+
+    assert "25% of what these runs sent again" in text and WARNING in text
+
+
+def test_a_first_request_the_cache_answered_isnt_counted_for_the_route():
+    # The run before had paid for it: what this run sent again is what shows whether the route caches.
+    text = render_cost_markdown([log(stream(cached_step(0, 22_000), cached_step(23_000, 0)))])
+
+    assert "0% of what these runs sent again" in text and WARNING in text
+
+
+@pytest.mark.parametrize(("read", "share", "warned"), [(14_999, "74%", True), (15_000, "75%", False)])
+def test_a_cache_that_misses_more_than_a_quarter_of_what_is_sent_again_is_warned_about(read, share, warned):
+    logs = [log(stream(cached_step(20_000, 0), cached_step(21_000 - read, read)))]
+
+    report = render_cost_markdown(logs)
+    assert f"{share} of what these runs sent again" in report
+    assert (WARNING in report) is warned
+    assert ("sent again" in render_estimate(63, logs, target="kilo", model="kilo/m", log_dir="logs")) is warned
+
+
+def test_the_estimate_gives_its_own_caveat_before_the_advice_on_caching():
+    logs = [log(UNCACHED_RUN, unpriced(UNCACHED_RUN))]
+    text = render_estimate(63, logs, target="kilo", model="kilo/m", log_dir="logs")
+
+    assert "averaged $0.150 each. It may be low: 1 more recorded no cost, such as a run that timed out. Each step of a run" in text
+    assert text.endswith("estimate from a new --log-dir.")
+
+
+def test_a_conversation_kilo_shortened_counts_only_what_was_sent_again():
+    # Kilo compacts a long conversation, so the next request is smaller and can't read all of the last one from the cache.
+    text = render_cost_markdown([log(stream(cached_step(100_000, 0), cached_step(1_000, 9_000)))])
+
+    assert WARNING not in text
+
+
+@pytest.mark.parametrize("tokens", [None, "many", {"input": "x"}, {"input": True, "cache": 3}, {"input": -5, "cache": {"read": None}}], ids=repr)
+def test_a_step_with_unusable_token_counts_says_nothing_about_the_cache(tokens):
+    bad = {"type": "step_finish", "part": {"cost": 0.05, "tokens": tokens}}
+
+    assert "sent again" not in render_cost_markdown([log(stream(bad, bad))])
+
+
+def test_a_real_kilo_run_through_a_caching_route_gets_no_warning():
+    assert WARNING not in render_cost_markdown([log(events("kilo", "tests-then-commit"))])

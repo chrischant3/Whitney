@@ -20,7 +20,6 @@ import http.client
 import importlib.resources
 import json
 import os
-import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
@@ -40,11 +39,13 @@ from whitney.agent import (
     redact,
     redact_run,
     run_process,
+    sandbox_project,
     staged_project,
 )
 from whitney.container import STARTED, harness_version, run_harness
 from whitney.git_env import isolated_git_env
 from whitney.refusals import Rule, asked, expected
+from whitney.steady_folders import SteadyFolder, own_temp
 from whitney.version_managers import copy_global_versions, version_manager_env
 
 MODEL_PREFIX = "anthropic/"
@@ -183,7 +184,7 @@ def claude_code(
         sbox = sandbox()
         prompt = [*command, "--", state.messages[-1].text]  # "--": a prompt such as "--version" stays the prompt
         if local_project_files is None:
-            project_dir = Path((await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip())
+            project_dir = await sandbox_project(sbox)
             run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
         else:
             with staged_project(local_project_files) as project_dir:
@@ -252,12 +253,11 @@ async def _run(
 ) -> dict:
     check_no_inherited_instructions(project_dir, claude_code=True)
     proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, [key]))
-    # A process that left the run's process group can still be writing into HOME; failing to
-    # remove HOME would error the sample, and with it the whole variant (issue #125).
-    home_dir = tempfile.TemporaryDirectory(prefix="claude-eval-home-", ignore_cleanup_errors=True)
-    with home_dir as home, proxy as (origin, captured):
+    # Claude Code writes this path near the start of the prompt, so its name repeats (whitney.steady_folders).
+    with SteadyFolder("claude-eval-home-", inside=project_dir.parent) as home, proxy as (origin, captured):
         copy_global_versions(Path(home))
         env = {**version_manager_env(), "PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), given_as: key}
+        env["TMPDIR"] = env["CLAUDE_CODE_TMPDIR"] = own_temp(project_dir)  # Claude Code ignores TMPDIR for its session files
         if origin:
             env["ANTHROPIC_BASE_URL"] = origin
         # stdin closed: with it open, claude -p waits for piped input before starting.

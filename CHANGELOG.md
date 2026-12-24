@@ -4,10 +4,17 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 
 ## Unreleased
 
+### Changed
+
+- **Local runs share the provider's prompt cache, so they cost less.** A run's temporary folder now has a name that repeats (`work-1`, with HOME inside it as `kilo-eval-home-1` or `claude-eval-home-1`) instead of a random one, which Kilo and Claude Code write near the start of every prompt. Replaying a real evaluation on `kilo`, a run went from $0.103 to $0.059 on a route that caches prompts, worked out from Claude Sonnet 5.5's prices. Nothing needs updating, unless a script of yours looks for the old names. [docs/prompt-caching.md](docs/prompt-caching.md) says what it means for results. *(Issue #219.)*
+- **Each local run has a temporary folder of its own.** `TMPDIR` points at it, and so does `CLAUDE_CODE_TMPDIR` on `claude-code`, and it is deleted after the run. Until now runs shared yours, so one could find files another had left. *(Issue #219.)*
+- **Comparisons with older results.** Only the names of temporary folders changed in the prompt, so results can be compared. The exception is an older run that read files another run had left in the shared temporary folder, which now starts empty. The cost of a run can't be compared: `--estimate` averages the runs already in `--log-dir`, so use a new folder after upgrading, or it will come out high.
+
 ### New
 
 - **A cap on what a run costs.** `whitney run --max-cost-usd 5` starts no more agent runs once the finished ones have cost $5, by the harness's own figures. The ones in progress finish, so the total can go slightly over. The report lists what wasn't run, and the run exits 1. `whitney.run` takes it as `max_cost_usd`. What it can't count is in the README, "Capping what a run costs". *(Issue #217.)*
 - **The report and `whitney validate` say when a project's hooks were left out.** Whitney doesn't run the hooks in a project's `.claude/settings.json`, so a rule only a hook enforces looks weaker in a `claude-code` run than it is. The report now says so once, above its tables, and `whitney validate` gives the same line as a warning, each naming the hooks' events and matchers. No exit code changes. *(Issue #85.)*
+- **How well a route caches prompts.** For `kilo` runs, the report's Cost section says how much of what was sent again came from the provider's prompt cache. If that's little, it and `--estimate` link to how to fix it: by our estimate the same runs cost nearly five times as much on a route that never caches. `whitney report` shows it for logs you already have. *(Issue #219.)*
 
 ### Fixed
 
@@ -21,6 +28,8 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
   - **What the agent started is stopped before the project is read.** A command that Kilo had started kept changing the project while it was scored. A command that clears its own environment, as `env -i` does, isn't found, and can run until the container is removed.
   - **The report names the Kilo that ran.** It did for Claude Code only.
   - **`--max-cost-usd` notices a run that breaks part way.** Its cost isn't known. If none of the first 3 runs recorded a cost, no more start.
+- **Stopping a run just as an agent starts stops its commands too.** Ctrl-C, `kill` or a closed terminal in the few milliseconds a local run's agent takes to start stopped the agent, but could leave a command it had already started running. *(Issue #222.)*
+- **A local run ends at its time limit.** If the agent had finished but left something in the background that held its output open, such as a dev server, the run went on past its limit until that ended. It is recorded as timed out, as before. *(Issue #222.)*
 
 Both images have new names, so the next Docker run on each target builds one. Docker results from before and after this change come from different tools, so don't compare them.
 

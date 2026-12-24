@@ -100,3 +100,5 @@ In the last two rows nothing Inspect returns shows that Ctrl-C was pressed, so a
 - Windows, which wasn't tried. It has no closed-terminal signal.
 - The first second or two, while Python loads Whitney. Nothing has started by then, so the signal ends Whitney as it would any program.
 - `kill` in the first 2 ms of an agent run, when a script started Whitney with `&`. Ctrl-C is ignored there, so `kill` ends the run another way, which can leave that one agent running. The script above sends `kill` half a second into a run.
+
+**Changed on 2026-12-24 (#222).** `kill` in the first 2 ms now stops the agent and its commands too. A run that has timed out no longer waits for something left in the background that holds the agent's output open. That something can still run on. `tests/test_stopping_a_harness.py` has a test of each.
