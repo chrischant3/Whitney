@@ -4,6 +4,10 @@ tests/containers/ does the same in a real container, which needs Docker.
 """
 
 import asyncio
+import signal
+import subprocess
+import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +16,14 @@ from inspect_ai.util._sandbox.limits import SandboxEnvironmentLimits
 from whitney.container import MARK, harness_version, run_harness
 
 AGENT = ["claude", "-p", "--", "tidy up"]
+AN_HOUR = 3600
+
+
+async def never_ends(timeout: int | None) -> None:
+    """What comes of a command that doesn't end: it's stopped at its time limit, if it was given one."""
+    if timeout is None:
+        await asyncio.sleep(AN_HOUR)
+    raise TimeoutError
 
 
 class Sandbox:
@@ -36,9 +48,9 @@ class Sandbox:
     async def exec(self, cmd, cwd=None, env=None, timeout=None, timeout_retry=True, concurrency=True):
         if cmd != AGENT:
             if self.busy and concurrency:
-                await asyncio.sleep(3600)
+                await asyncio.sleep(AN_HOUR)
             if self.clean_up is None:
-                raise TimeoutError
+                await never_ends(timeout)
             if self.clean_up == 0:
                 self.stopped = [mark for mark in self.still_running if mark in cmd]
                 self.still_running = [mark for mark in self.still_running if mark not in cmd]
@@ -47,7 +59,7 @@ class Sandbox:
         self.started += [env] * (3 if self.slow and timeout_retry else 1)
         self.still_running += [f"{name}={value}" for name, value in env.items() if name == MARK]
         if self.slow:
-            raise TimeoutError
+            await never_ends(timeout)
         return SimpleNamespace(returncode=3, stdout=self.stdout[-SandboxEnvironmentLimits.MAX_EXEC_OUTPUT_SIZE :], stderr="oops")
 
 
@@ -109,6 +121,75 @@ def test_a_run_whose_leftovers_may_not_have_stopped_is_recorded_and_says_so(slow
     }
 
 
+class ProcessSandbox:
+    """Runs the clean-up for real, on this machine.
+
+    `proc` stands in for /proc, which macOS doesn't have, and holds only the
+    processes of `start`, so the clean-up can find no others. It runs in
+    `folder`, where an agent can write.
+    """
+
+    def __init__(self, tmp_path):
+        self.proc, self.folder = tmp_path / "proc", tmp_path / "workspace"
+        (self.proc / "self").mkdir(parents=True)
+        self.folder.mkdir()
+        self.processes: list[subprocess.Popen] = []
+
+    def start(self, env: dict[str, str]) -> subprocess.Popen:
+        """A command that goes on for a minute, until something stops it."""
+        process = subprocess.Popen(["/bin/sleep", "60"], env=env)
+        self.processes.append(process)
+        environ = self.proc / str(process.pid) / "environ"
+        environ.parent.mkdir()
+        environ.write_bytes(b"".join(f"{name}={value}\0".encode() for name, value in env.items()))
+
+        def gone() -> None:
+            process.wait()
+            environ.unlink()
+
+        threading.Thread(target=gone).start()
+        return process
+
+    async def exec(self, cmd, env=None, **_):
+        if cmd == AGENT:
+            self.start(env)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[0] != "python3":
+            return SimpleNamespace(returncode=127)
+        command = [sys.executable, *(part.replace("/proc", str(self.proc)) for part in cmd[1:])]
+        done = await asyncio.to_thread(subprocess.run, command, cwd=self.folder, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        return SimpleNamespace(returncode=done.returncode)
+
+
+@pytest.fixture
+def processes(tmp_path):
+    sbox = ProcessSandbox(tmp_path)
+    yield sbox
+    for process in sbox.processes:
+        process.kill()
+
+
+def test_only_what_the_agent_started_is_stopped(processes):
+    bridge = processes.start({"HOME": "/root"})  # Inspect's own, which the next run needs
+
+    record = run(processes)
+
+    assert record == {"exit_code": 0, "events": "", "stderr": ""}
+    _, left_running = processes.processes
+    assert left_running.wait(5) == -signal.SIGKILL
+    assert bridge.poll() is None
+
+
+def test_an_agent_cant_stop_the_clean_up_with_a_file_named_like_one_of_pythons(processes):
+    for module in ("contextlib", "signal"):
+        (processes.folder / f"{module}.py").write_text("raise SystemExit(0)")
+
+    run(processes)
+
+    [left_running] = processes.processes
+    assert left_running.wait(5) == -signal.SIGKILL
+
+
 def test_the_containers_own_version_of_a_harness_is_asked_for():
     class Sandbox:
         async def exec(self, cmd, timeout):
@@ -116,3 +197,17 @@ def test_the_containers_own_version_of_a_harness_is_asked_for():
             return SimpleNamespace(returncode=0, stdout="7.10.0\n")
 
     assert asyncio.run(harness_version(Sandbox(), "kilo")) == "7.10.0"
+
+
+@pytest.mark.parametrize("code, stdout, version", [
+    (0, "2.1.358 (Claude Code)\nA new version is out\n", "2.1.358 (Claude Code)"),
+    (0, "", None),
+    (1, "kilo: not found\n", None),
+    (0, "x" * 300, "x" * 200),
+], ids=["first-line", "nothing", "failed", "too-long"])  # fmt: skip
+def test_only_a_version_is_recorded_as_one(code, stdout, version):
+    class Sandbox:
+        async def exec(self, cmd, timeout):
+            return SimpleNamespace(returncode=code, stdout=stdout)
+
+    assert asyncio.run(harness_version(Sandbox(), "claude")) == version
