@@ -46,8 +46,10 @@ Claude Code users can run `/release <version>`, which works through these steps 
       --project-path template/claude-code --evals-path evals --epochs 3
   ```
 
+  On Kilo 7.10.0 or later, Whitney can't use a Kilo login ([#200](https://github.com/chrischant3/Whitney/issues/200)), so give the `kilo` run a provider's key instead: `--model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY`.
+
   Save each report from `results/` under `docs/results/`. A `known_gap` scenario is reported, not gated, so check its finding is still open.
-- If a template or Kilo's version changed since the last release, run [the VS Code extension check](vscode-manual-check.md) again and add a row to its results. For 0.3.0 it is due whatever changed: it was moved from 0.2.0 and has no row yet (`tasks/todo-phase5.md`, Task 30).
+- If a template or Kilo's version changed since the last release, run [the VS Code extension check](vscode-manual-check.md) again and add a row to its results. It has no row yet: it was moved from 0.2.0 to 0.3.0, and on 2026-12-22 to the release after that (`tasks/todo-phase5.md`, Task 30), which is due it whatever changed.
 
 ## 4. A new user can get started
 
@@ -70,7 +72,7 @@ Before a release with large changes, have a reviewer that didn't write them audi
 Sign the tag with your own key, as for approvals in CONSTRAINTS.md. Run this step in your own terminal: the Claude Code git workflow gate refuses every push from main, tags included.
 
 ```bash
-VERSION=0.3.0   # the next release (decided 2026-11-11)
+VERSION=0.3.0   # the version you are releasing
 git tag -s "v$VERSION" -m "Whitney $VERSION"
 git push origin "v$VERSION"
 gh release create "v$VERSION" --verify-tag --title "Whitney $VERSION" --notes-file notes.md   # notes.md: the version's CHANGELOG section
@@ -81,3 +83,4 @@ gh release create "v$VERSION" --verify-tag --title "Whitney $VERSION" --notes-fi
 | Date | Version | Who | 1. Disclosure | 2. `check.py full` | 3. Evals (kilo, claude-code) | 4. Fresh clone | 5. Project files | 6. Security read |
 |---|---|---|---|---|---|---|---|---|
 | 2026-11-10 | 0.2.0 | Christopher Chant; checks run by Claude Code | Pass: gitleaks clean; only the audit file tracked; no machine paths; finding 001 reported as Kilo-Org/kilocode#16028 | Pass on `35eeaa4` (mutation 99.5%, coverage 99.6%); not re-run on the release commit (Christopher) | Pass: kilo 15/18 rule, 15/15 permission; claude-code 16/18 (Haiku, 3 epochs). VS Code extension check moved to the next release (Christopher) | Pass after fixes: a fresh clone found the README's install broken and step 7 needing a Kilo login, both fixed before the tag; install from the tag still to check | Pass | Not done (optional) |
+| 2026-12-23, before the tag | 0.3.0 | Checks run by Claude Code | Pass, with one part to do: gitleaks clean; only the audit file tracked; no machine paths; finding 001 reported as Kilo-Org/kilocode#16028; finding 002 mostly known as Kilo-Org/kilocode#16666, and what that leaves out is for the maintainer to add in their own words, which doesn't hold up the tag | To do on the release commit. Last full pass on `main`: 2026-11-29. No exception has expired | Pass: kilo 15/18 rule, 14/14 permission (1 not attempted); claude-code 17/18 (Haiku 4.5, 3 epochs; [results](results/2026-12-23-release-0.3.0.md)). All four `whitney validate` commands exit 0. VS Code extension check moved to the next release (2026-12-22) | Pass after fixes: a fresh clone reached a first run and finished the walkthrough, with a stand-in for the model; what its reader stumbled on is fixed in the docs; install from the tag still to check | Pass | Done by AI reviewers, each finding checked by a second one. What would have blocked the release is fixed; the maintainer has the rest privately |

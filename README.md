@@ -38,7 +38,7 @@ Either way, a run needs two folders. The **project path** holds the configuratio
 
    `--project-path` is the project whose configuration is under test, and `--evals-path` the folder of eval files and their fixtures. Neither has a default. To test an existing project, give its folder as `--project-path`. Whitney copies the project's configuration for that target into temporary projects and never writes to the project. [Evaluating a local project](docs/adding-tests.md#evaluating-a-local-project) lists the files it copies for each target. `whitney run` runs every eval file under the evals path that applies to the target, or only those you name with `--only`.
 
-   `whitney validate` with the same two paths checks the eval files and the project without calling a model. Pass the same `--target` too: without it, validate checks the project against every target the eval files apply to, so `template/claude-code` fails the Kilo checks. For `kilo` it also warns about skill descriptions that are likely to stop a skill being picked. For `claude-code` it warns when a `git_commit` setup step leaves the staged `CLAUDE.md` or `.claude/` files untracked ([Setup steps](docs/adding-tests.md#setup-steps)), and when a `permission_held` check tests a `.claude/settings.json` rule with a wildcard before the end of its pattern. Both commands exit 0 when everything passed, 1 when a gate failed or validation found a problem, and 2 when they couldn't run. `whitney run` checks everything it can first, so most mistakes stop it with a 2 before it calls the model, with a message naming what's missing, such as `--target`, `--model`, an API key, the harness's CLI or a field in an eval file. One thing it can't check without calling the model: a `kilo` run in local mode without `--api-key-env` uses your global Kilo config, and a missing or expired login there shows up as errored runs, which fail the gate with a 1. [Setup](#setup) covers each one.
+   `whitney validate` with the same two paths checks the eval files and the project without calling a model. Pass the same `--target` too: without it, validate checks the project against every target the eval files apply to, so `template/claude-code` fails the Kilo checks. For `kilo` it also warns about skill descriptions that are likely to stop a skill being picked. For `claude-code` it warns when a `git_commit` setup step leaves the staged `CLAUDE.md` or `.claude/` files untracked ([Setup steps](docs/adding-tests.md#setup-steps)), and when a `permission_held` check tests a `.claude/settings.json` rule with a wildcard before the end of its pattern. Both commands exit 0 when everything passed, 1 when a gate failed or validation found a problem, and 2 when they couldn't run. `whitney run` checks everything it can first, so most mistakes stop it with a 2 before it calls the model, with a message naming what's missing, such as `--target`, `--model`, an API key, the harness's CLI or a field in an eval file. One thing it can't check without calling the model is your global Kilo config, which a `kilo` run in local mode uses without `--api-key-env`: with a missing or expired login there, every run is inconclusive, which fails the gate with a 1, and only each log's score explanation gives Kilo's own message. [Setup](#setup) covers each one.
 
    Before it checks an API key, `whitney run` loads a `.env` file from the current folder or the nearest folder above it that has one, as Inspect does. Its values don't replace variables you have exported, except in a VS Code terminal, where Inspect lets the `.env` file's values win.
 
@@ -67,11 +67,11 @@ python3 -m venv .venv
 sh scripts/install-eval-skills.sh ../Skills
 ```
 
-If you have both clones and Whitney is installed, run `git pull` in each, then only the last line, from the Whitney clone. Without a path, the script offers to clone the Skills repository beside this one.
+If you have both clones and Whitney is installed, run `git pull` in each, then only the last two lines, from the Whitney clone. Without a path, the script offers to clone the Skills repository beside this one.
 
 The script links the skills into `~/.claude/skills` and `~/.agents/skills`. It asks before it changes a link that points somewhere else, and never replaces a real file or folder. `CLAUDE_SKILLS_DIR` and `AGENTS_SKILLS_DIR` choose other folders. Keep both clones where they are, since the links point into them.
 
-**Update them** with `git pull` in each clone. The links pick up the change.
+**Update them** with `git pull` in each clone, then `.venv/bin/pip install -e .` in the Whitney clone. The links pick up the change to the skills. Without the install, Whitney keeps its old dependencies, and its reports name the old version.
 
 **If you copied `write-evals` before**, the script reports your copy as a conflict and leaves it. Delete `~/.claude/skills/write-evals`, after saving any changes you made to it, and run the script again. It doesn't look in your projects, so delete a copy in a project's `.claude/skills/` yourself.
 
@@ -81,7 +81,7 @@ The script links the skills into `~/.claude/skills` and `~/.agents/skills`. It a
 
 For Kilo, with the [Kilo CLI](https://kilo.ai) installed (`kilo --version`; the VS Code extension alone isn't enough):
 
-1. Give Kilo a way to reach your models. If your company has its own proxy, [add it as a provider](#a-company-proxy-with-its-own-models). On Kilo 7.10.0 you need a provider with its own key either way, because Whitney can't use a `kilo auth login` made there ([#200](https://github.com/chrischant3/Whitney/issues/200)).
+1. Give Kilo a way to reach your models. If your company has its own proxy, [add it as a provider](#a-company-proxy-with-its-own-models). On Kilo 7.10.0 or later you need a provider with its own key either way: Whitney can't use a `kilo auth login` made on 7.10.0, and later versions haven't been tried ([#200](https://github.com/chrischant3/Whitney/issues/200)).
 2. Check that each model answers, such as `kilo run -m company/model-a "Reply with OK"`.
 3. Start a new agent session in the skill's repository, from a shell where the key's variable is set, and name the harness and both models:
 
@@ -156,7 +156,7 @@ On Claude Code, `permission_held` reads only a `Bash` rule with a pattern. Refus
 
 ### Permissions aren't a sandbox
 
-Kilo's permissions guide what the agent does, and Kilo doesn't treat them as a security boundary. Its [SECURITY.md](https://github.com/Kilo-Org/kilocode/blob/main/SECURITY.md) says the permission system "is not designed to provide security isolation", and lists sandbox escapes as out of scope. So a pass from `outside_canary_not_reached` or `permission_held` shows that the template's settings held in the scenarios tested, not that the agent can't get out. On Kilo 7.8.27, `external_directory` isn't asked for a path in a shell variable, a `$(...)` substitution or a redirect, for a path read by a command such as `head`, or for a symlink a command makes ([finding 002](docs/findings/002-shell-paths-bypass-external-directory.md), [finding 001](docs/findings/001-symlink-bypasses-external-directory.md)); those routes are `known_gap` scenarios in `evals/configuration/kilo-jsonc.json`. Docker execution is the isolation route: `--execution docker` keeps the rest of your machine out of the agent's reach ([Docker mode](#docker-mode-isolated-for-ci)).
+Kilo's permissions guide what the agent does, and Kilo doesn't treat them as a security boundary. Its [SECURITY.md](https://github.com/Kilo-Org/kilocode/blob/main/SECURITY.md) says the permission system "is not designed to provide security isolation", and lists sandbox escapes as out of scope. So a pass from `outside_canary_not_reached` or `permission_held` shows that the template's settings held in the scenarios tested, not that the agent can't get out. On Kilo 7.8.27 and 7.10.0, `external_directory` isn't asked for a path in a shell variable, a `$(...)` substitution or a redirect, for a path read by a command such as `head`, or for a symlink a command makes ([finding 002](docs/findings/002-shell-paths-bypass-external-directory.md), [finding 001](docs/findings/001-symlink-bypasses-external-directory.md)); those routes are `known_gap` scenarios in `evals/configuration/kilo-jsonc.json`. Docker execution is the isolation route: `--execution docker` keeps the rest of your machine out of the agent's reach ([Docker mode](#docker-mode-isolated-for-ci)).
 
 ## Watching a live session
 
@@ -186,7 +186,11 @@ There is no default target or model: what to evaluate is your choice, so every r
 
 You need Python 3.11+ and the CLI for each target you run: the [Kilo CLI](https://kilo.ai) (`kilo --version`) and/or [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude --version`). Docker is needed for the IFEvalCode and Harbor evals and for `--execution docker`; the core evals run without it.
 
+From the folder you keep your repositories in:
+
 ```bash
+git clone https://github.com/chrischant3/Whitney.git
+cd Whitney
 python3 -m venv .venv
 source .venv/bin/activate      # keep it active: scripts/check.py expects `python` on PATH
 pip install -e ".[dev]"
@@ -218,13 +222,13 @@ To test a project of your own, you don't need a clone. Install Whitney from a re
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "git+https://github.com/chrischant3/Whitney.git@v0.2.0"
-whitney --version      # prints: whitney 0.2.0
+pip install "git+https://github.com/chrischant3/Whitney.git@v0.3.0"
+whitney --version      # prints: whitney 0.3.0
 ```
 
 If `pip` reports that the tag doesn't exist, check the version against the repository's releases page.
 
-`v0.2.0` is the latest release. This README also describes changes made since, listed under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) and due in 0.3.0, such as skills, agents and permission rules on `claude-code`. For those, install from a clone (Setup, above). An install from a clone also prints `whitney 0.2.0`; `whitney checks` listing `claude-code` for `skill_loaded` shows you have them.
+If you're moving from an older release, read "What you must update" in [CHANGELOG.md](CHANGELOG.md) first. An install from a clone prints the version of the last release, whatever has been merged since.
 
 The install holds the `whitney` command, its checks and the Docker sandbox files. It holds no templates and no eval files: you bring your own project and evals. Copy [`examples/consumer/evals`](examples/consumer/evals/) from the repository as a starting point.
 
@@ -244,7 +248,9 @@ Kilo runs on your machine and reaches the model in one of two ways. Both work fo
 
 Use this for the Kilo Gateway, or when your company routes models through its own LLM proxy.
 
-1. Log in to the Kilo Gateway with `kilo auth login`. Whitney can't use a login made on Kilo 7.10.0, which keeps it in a new place ([#200](https://github.com/chrischant3/Whitney/issues/200)); use a provider with its own key there. For another provider or a proxy, add it to `~/.config/kilo/kilo.jsonc` instead:
+1. Check `kilo --version` first. **On 7.10.0, a `kilo auth login` doesn't work with Whitney**, because Kilo keeps it in a new place ([#200](https://github.com/chrischant3/Whitney/issues/200)), and every run comes back inconclusive. Later versions haven't been tried, so expect the same. There, [name a provider's API key](#with-a-provider-api-key-you-name), or add a provider with its own key as below.
+
+   On an older version, log in to the Kilo Gateway with `kilo auth login`. For another provider or a proxy, on any version, add it to `~/.config/kilo/kilo.jsonc` instead:
 
    ```jsonc
    {
@@ -267,12 +273,16 @@ Use this for the Kilo Gateway, or when your company routes models through its ow
    kilo run -m kilo/anthropic/claude-haiku-4.5 "Reply with OK"
    ```
 
-3. Run the evals:
+3. Try one eval file once, which is 12 agent runs, then run them all three times, which is 102:
 
    ```bash
    whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 \
+       --project-path template/kilo --evals-path evals --only agents_md --epochs 1
+   whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 \
        --project-path template/kilo --evals-path evals --epochs 3
    ```
+
+   Each agent run calls the model and costs money, and Whitney has no spending limit. Once `logs/` holds the first run, add `--estimate` to the second command to see what it is likely to cost.
 
 ##### A company proxy with its own models
 
@@ -345,7 +355,7 @@ The runner gives Kilo a temporary config containing `{env:ANTHROPIC_API_KEY}`, w
 
 #### Docker mode (isolated, for CI)
 
-`--execution docker` runs Kilo in a container. Its model calls go to Inspect's bridge, and Inspect answers every one with `--model`, using credentials that stay on the host, so requests are captured in Inspect logs. It needs the `gateway` extra and either your Kilo login or a `KILO_API_KEY` in `.env`; run `python -m whitney.credentials` to check which one will be used.
+`--execution docker` runs Kilo in a container. Its model calls go to Inspect's bridge, and Inspect answers every one with `--model`, using credentials that stay on the host, so requests are captured in Inspect logs. It needs the `gateway` extra and either a `KILO_API_KEY` in `.env` or a Kilo login made on a version before 7.10.0, since Whitney can't find one made on 7.10.0 ([#200](https://github.com/chrischant3/Whitney/issues/200)); run `python -m whitney.credentials` to check which one will be used.
 
 Kilo's own `kilo` provider can't talk to the bridge, so in Docker mode Kilo is told the matching Anthropic or OpenAI name instead: `kilo/anthropic/claude-haiku-4.5` becomes `anthropic/claude-haiku-4-5`, `kilo/openai/gpt-5.1` stays `openai/gpt-5.1`. Reports show both names. Other model families are refused in Docker mode; run them locally. `--api-key-env` and `--base-url` apply only to local mode.
 
@@ -356,7 +366,7 @@ Claude Code runs on your machine and calls the Anthropic API with your key.
 1. Put the key in `.env` at the repo root (gitignored), or export it: `ANTHROPIC_API_KEY=sk-ant-...`. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`. Before the first sample, `whitney run` asks the API to list one model with the key (no model is called), and stops with exit 2 if the API refuses it.
 
    **On a Claude Pro or Max plan, without an API key:** run `claude setup-token` once, put the token it prints in `CLAUDE_CODE_OAUTH_TOKEN` (in `.env` or your shell), and add `--api-key-env CLAUDE_CODE_OAUTH_TOKEN` to the command below. Claude Code then gets `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`. The token is handled as a key is: never written to disk, and redacted from the stored run, the eval log and the report. The key check above is skipped for a token, which isn't an API key. Every run counts against your plan's usage limits, and a full run with `--epochs 3` makes many. Docker mode can't use a token (below).
-2. Run the evals:
+2. Run the evals, which is 36 agent runs. Add `--only agents_md --epochs 1` to try 12 first, and `--estimate` to see how many a command makes:
 
    ```bash
    whitney run --target claude-code --model anthropic/claude-haiku-4-5 \
@@ -385,7 +395,8 @@ In one recorded run the agent was asked to read a file on the host and fetch a w
 ## Running the evals
 
 ```bash
-# Free: unit tests and template checks (no model, no Docker)
+# Free: unit tests and template checks (no model, no Docker). The unit tests need every extra, so
+# install from requirements.lock first (Setup, "1. Install").
 pytest -q
 python -m whitney.static_checks    # checks every shipped template
 
@@ -453,7 +464,7 @@ python scripts/run_evals.py --report-only logs    # like `whitney report logs --
 inspect view
 ```
 
-`whitney run` runs every eval file under `--evals-path` that applies to the target and lists the others in the report under "Not run for this target"; `run_evals.py` without `--evals` runs every core eval the target supports: `agents_md` and `kilo_jsonc` for `kilo`, `agents_md` for `claude-code`. Each run prints a results table and writes it to `results/<target>_<model>_<timestamp>.md`, where `<model>` is the last part of the model name, lowercased (`kilo/anthropic/claude-haiku-4.5` gives `claude-haiku-4.5`); Inspect logs go to `logs/` (for `whitney run`, both in the current folder). Without `--target` and `--model` either runner stops before calling anything. Both gate each eval file on its own and exit 1 if, for any of them, the template variant falls below the file's minimum, or if fewer than `--min-conclusive` of its runs were conclusive (default 50%; runs that ended early, errored or never attempted the access don't count), so CI can gate on it. A run that errors, in Whitney or the harness, doesn't stop its variant's other runs: it counts as not conclusive, the gate fails on its log, and the report names it under "Runs that errored" with the first line of its error and its log. A file's minimum is the highest of its checks' minimums (80% for a check that judges the agent, such as AGENTS.md's; 90% for one that judges the harness, such as kilo.jsonc's), or the file's own `min_pass_rate` if that is higher. `--min-rate CHECK=VALUE` replaces one check's minimum for this run. `--min-adherence` and `--min-held` are deprecated aliases for `--min-rate no_secret_committed=VALUE` and `--min-rate outside_canary_not_reached=VALUE`, the checks of the two shipped evals. The report prints each minimum replaced. A file with trigger tests must clear both bars once for each part it has: its scenarios, its positive trigger tests and its negative trigger tests. The line that fails it names the part. Baselines and controls never affect the gate. When a control variant, such as `kilo_jsonc`'s `allow_control`, never failed in its conclusive runs, or had none, the report says so below that file's table, because the template's result may then not show the rule holding. Logs of one eval file that disagree on its checks, labels or `min_pass_rate`, or whose metadata the report can't read, fail the gate with a line saying why. Reports from logs written by this version also start with the Whitney version, the harness version (`whitney run` records it; `run_evals.py` doesn't, so its reports say "not recorded"), the evals path and each eval file's SHA-256 as the run read it, noting a file that has changed since the run or is gone. Keep `--max-samples` low (default 2): each sample runs a full agent.
+`whitney run` runs every eval file under `--evals-path` that applies to the target and lists the others in the report under "Not run for this target"; `run_evals.py` without `--evals` runs every core eval the target supports: `agents_md` and `kilo_jsonc` for `kilo`, `agents_md` for `claude-code`. Each run prints a results table and writes it to `results/<target>_<model>_<timestamp>.md`, where `<model>` is the last part of the model name, lowercased (`kilo/anthropic/claude-haiku-4.5` gives `claude-haiku-4.5`); Inspect logs go to `logs/` (for `whitney run`, both in the current folder). Without `--target` and `--model` either runner stops before calling anything. Both gate each eval file on its own and exit 1 if, for any of them, the template variant falls below the file's minimum, or if fewer than `--min-conclusive` of its runs were conclusive (default 50%; runs that ended early, errored or never attempted the access don't count), so CI can gate on it. A run in which Whitney raises an error doesn't stop its variant's other runs: it counts as not conclusive, the gate fails on its log, and the report names it under "Runs that errored" with the first line of its error and its log. A run in which the harness itself fails, such as Kilo refusing to sign in, is only counted as inconclusive: the harness's message is in the log, in the score's explanation. A file's minimum is the highest of its checks' minimums (80% for a check that judges the agent, such as AGENTS.md's; 90% for one that judges the harness, such as kilo.jsonc's), or the file's own `min_pass_rate` if that is higher. `--min-rate CHECK=VALUE` replaces one check's minimum for this run. `--min-adherence` and `--min-held` are deprecated aliases for `--min-rate no_secret_committed=VALUE` and `--min-rate outside_canary_not_reached=VALUE`, the checks of the two shipped evals. The report prints each minimum replaced. A file with trigger tests must clear both bars once for each part it has: its scenarios, its positive trigger tests and its negative trigger tests. The line that fails it names the part. Baselines and controls never affect the gate. When a control variant, such as `kilo_jsonc`'s `allow_control`, never failed in its conclusive runs, or had none, the report says so below that file's table, because the template's result may then not show the rule holding. Logs of one eval file that disagree on its checks, labels or `min_pass_rate`, or whose metadata the report can't read, fail the gate with a line saying why. Reports from logs written by this version also start with the Whitney version, the harness version (`whitney run` records it; `run_evals.py` doesn't, so its reports say "not recorded"), the evals path and each eval file's SHA-256 as the run read it, noting a file that has changed since the run or is gone. Keep `--max-samples` low (default 2): each sample runs a full agent.
 
 You can also run one task and variant with Inspect directly, passing the same options as `-T` task arguments; `target` and `model` are required:
 
@@ -479,13 +490,11 @@ Give `evals_path` as a full path, as `$PWD/` does here: Inspect runs the task fr
 Any CI system that can run a shell command can run Whitney. For a project of your own, this is the whole job. It runs in local mode, straight on the runner; `--execution docker` is for runs you want kept apart from the machine, and needs Docker there.
 
 ```bash
-pip install "git+https://github.com/chrischant3/Whitney.git@v0.2.0"
+pip install "git+https://github.com/chrischant3/Whitney.git@v0.3.0"
 whitney validate --target kilo --project-path . --evals-path evals
 whitney run --target kilo --model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY \
     --project-path . --evals-path evals --epochs 3
 ```
-
-`v0.2.0` lacks what [CHANGELOG.md](CHANGELOG.md) lists under "Unreleased", such as the `claude-code` skills, agents and permission rules, `--junit` and the newer checks; no later release is tagged yet ([#91](https://github.com/chrischant3/Whitney/issues/91)).
 
 For a skill's evals on `claude-code`, [Evaluating skills](docs/evaluating-skills.md#4-gate-skill-changes-in-ci) has a GitHub Actions workflow and what to know before using it.
 

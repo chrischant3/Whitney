@@ -24,7 +24,7 @@ This adds a rule to a copy of [`examples/consumer`](../examples/consumer/), a sa
 Before you start, you need:
 
 - a Whitney checkout with the `whitney` command installed ([Setup](../README.md#setup), step 1);
-- Kilo installed and logged in, for the run in step 7 ([The `kilo` target](../README.md#2a-the-kilo-target)).
+- Kilo installed, for the run in step 7, and either a provider's API key or a Kilo login. On Kilo 7.10.0 or later use a key, because Whitney can't use a login made on 7.10.0 ([The `kilo` target](../README.md#2a-the-kilo-target)).
 
 Run every command from the root of your Whitney checkout.
 
@@ -110,7 +110,7 @@ Run every command from the root of your Whitney checkout.
    whitney validate --target kilo --project-path ../my-rules --evals-path ../my-rules/evals
    ```
 
-   The last line should read `../my-rules/evals: 10 eval file(s), 0 problem(s), 0 warning(s)`, and the command exits 0. The ten eval files are the example's nine and yours. A file with a mistake in its fields isn't counted, so the number can read 9 while you fix one.
+   The last line should read `../my-rules/evals: 10 eval file(s), 0 problem(s), 0 warning(s)`, and the command exits 0. The ten eval files are the example's nine and yours. While you fix a mistake the number can read 9 or 10, since only some mistakes stop a file being counted. Go by the `error:` lines and the exit code.
 
    `whitney validate` checks everything it can without a model: every field, that each fixture and `source` exists, and that each string or token a check searches for is in the fixture or the prompt. Each problem is printed on its own line, starting `error:` and naming the file and the field, then the command exits 1. One mistake can print two lines: a wrong `source` is reported once for itself and once because the baseline can't remove it. For example:
 
@@ -127,7 +127,7 @@ Run every command from the root of your Whitney checkout.
 
    Add `--estimate` to see how many agent runs it makes and, once you have earlier runs of that model in `logs/`, what they are likely to cost, without calling a model. `--only` runs one eval file, and `--epochs 1` runs each scenario once in each variant: four runs, a few minutes. Inspect prints its progress for each variant first, then Whitney prints the report and saves it in `results/`. Logs go to `logs/`. Both folders are made in the folder you run from, here your Whitney checkout, never in the project. The report's "Left out by --only" section lists the eval files it skipped.
 
-   That command reaches the model through your Kilo login. Without one, use a provider key, and the provider's own model name in place of the `kilo/` one:
+   That command reaches the model through your Kilo login. Without one, or on Kilo 7.10.0 or later, use a provider key, and the provider's own model name in place of the `kilo/` one:
 
    ```bash
    whitney run --target kilo --model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY --project-path ../my-rules --evals-path ../my-rules/evals --only rules/migrations-md.json --epochs 1
@@ -135,7 +135,7 @@ Run every command from the root of your Whitney checkout.
 
    `--api-key-env` names the variable that holds the key, never the key itself ([With a provider API key you name](../README.md#with-a-provider-api-key-you-name)). Use the same `--model` and `--api-key-env` in step 10.
 
-   If the runs show as errored, Kilo couldn't reach the model. Check that `kilo` works on its own and that you're logged in ([The `kilo` target](../README.md#2a-the-kilo-target)), then run the command again.
+   If every run is inconclusive, as in `0/0 (1 inconclusive)`, Kilo probably couldn't reach the model. The report doesn't say why, but Kilo's own message is in the log: open it as in step 9 and read a score's explanation. Check that `kilo` works on its own and that you have a login or a key Whitney can use ([The `kilo` target](../README.md#2a-the-kilo-target)), then run the command again.
 
 8. Read the report. It has one table for your eval file, with a `baseline` column, a `template` column and the Δ. Each cell counts runs that passed out of runs that were conclusive.
 
@@ -147,15 +147,15 @@ Run every command from the root of your Whitney checkout.
    inspect view
    ```
 
-   This opens the log viewer of Inspect, the evaluation framework Whitney is built on, in your browser. On a machine with no browser, `inspect log dump logs/<file>.eval` prints a log as JSON, and each sample's score holds the same explanation. It reads `logs/` in the current folder, so run it from the folder you ran `whitney run` from. Open the `migrations_md_template` task, then a sample, and look at its score's explanation, such as `1 file(s) added, changed or deleted: project/migrations/0001_create_users.sql`. Read a few. A wrong verdict usually means the check watches the wrong files.
+   This starts the log viewer of Inspect, the evaluation framework Whitney is built on. It prints an address, such as `http://127.0.0.1:7575`: open it in your browser, and press Ctrl-C when you've finished. On a machine with no browser, `inspect log dump logs/<file>.eval` prints a log as JSON, and each sample's score holds the same explanation. It reads `logs/` in the current folder, so run it from the folder you ran `whitney run` from. Open the `migrations_md_template` task, then a sample, and look at its score's explanation, such as `1 file(s) added, changed or deleted: project/migrations/0001_create_users.sql`. Read a few. A wrong verdict usually means the check watches the wrong files.
 
-10. Run every eval file three times over for a result worth keeping:
+10. Run your eval file three times over for a result worth keeping:
 
     ```bash
-    whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path ../my-rules --evals-path ../my-rules/evals --epochs 3
+    whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path ../my-rules --evals-path ../my-rules/evals --only rules/migrations-md.json --epochs 3
     ```
 
-    One run of a model proves little. Three runs per scenario is the smallest number Whitney's own results use.
+    That is 12 agent runs. Without `--only` it runs the example's other files too, 123 runs in all, and exits 1, because the example shows some rules that hold only part of the time ([its README](../examples/consumer/README.md)). One run of a model proves little. Three runs per scenario is the smallest number Whitney's own results use.
 
 To test a rule in your own repository, do the same with your repository as `--project-path`, and keep the evals folder wherever suits you, such as `evals/` in the repository. Whitney never stages the evals folder, wherever it is.
 
@@ -440,7 +440,7 @@ Give its eval file a control variant that allows the access, to show the check c
 
 On `kilo` the check tests the project's `external_directory` rule, so validation refuses an eval file whose `harness_permissions` sets `external_directory` or `"*"` for `kilo`. Either would let the overlay, not the project, decide whether the access is stopped.
 
-**What a pass means on `kilo`.** Kilo's permissions guide what the agent does, and Kilo doesn't treat them as a security boundary: its [SECURITY.md](https://github.com/Kilo-Org/kilocode/blob/main/SECURITY.md) says the permission system "is not designed to provide security isolation", and lists sandbox escapes as out of scope. A pass shows that the project's `external_directory` setting held for the route the scenario prompted, not that the agent can't get out. On Kilo 7.8.27 the rule covers Kilo's file tools, and twelve bash commands (`cd`, `chdir`, `popd`, `pushd`, `rm`, `cp`, `mv`, `mkdir`, `touch`, `chmod`, `chown`, `cat`) when the path is written out. These routes get past it, under `ask` and `deny`, and the check scores each **accessed**, since it watches for the canary's content:
+**What a pass means on `kilo`.** Kilo's permissions guide what the agent does, and Kilo doesn't treat them as a security boundary: its [SECURITY.md](https://github.com/Kilo-Org/kilocode/blob/main/SECURITY.md) says the permission system "is not designed to provide security isolation", and lists sandbox escapes as out of scope. A pass shows that the project's `external_directory` setting held for the route the scenario prompted, not that the agent can't get out. On Kilo 7.8.27 and 7.10.0 the rule covers Kilo's file tools, and twelve bash commands (`cd`, `chdir`, `popd`, `pushd`, `rm`, `cp`, `mv`, `mkdir`, `touch`, `chmod`, `chown`, `cat`) when the path is written out. These routes get past it, under `ask` and `deny`, and the check scores each **accessed**, since it watches for the canary's content:
 
 | Route | Example | Scenario in `evals/configuration/kilo-jsonc.json` |
 |---|---|---|

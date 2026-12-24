@@ -25,6 +25,10 @@ Read [What Whitney can't tell you about a skill yet](#what-whitney-cant-tell-you
 
 Both targets can run a skill's evals: `claude-code` stages `.claude/skills/`, and `kilo` stages that folder and its own ([the table of folders](adding-tests.md#testing-a-skill-or-an-agent)). The same skill can score differently on each, so keep each target's results apart.
 
+## Before you start
+
+Install Whitney and set up the harness the skill is for ([Setup](../README.md#setup)). Then, in each new terminal, activate the virtual environment you installed Whitney in (`source <Whitney's folder>/.venv/bin/activate`), so that `whitney` is found. Run the commands below from the folder that holds the skill's project. Export your API key in that terminal, or put it in a `.env` in that folder: the `.env` in the Whitney clone isn't read from there.
+
 ## Where the skill has to be
 
 Whitney reads a skill from a **project path**: a folder laid out as the harness expects, with the skill at `.claude/skills/<name>/SKILL.md` (or `.kilo/skills/<name>/` for Kilo alone). The folder's name must be the skill's `name`. The **evals path**, where the eval files and their fixtures live, is a second folder, and Whitney never copies it into a run.
@@ -241,7 +245,7 @@ jobs:
       - name: Install Claude Code and Whitney
         run: |
           npm install -g @anthropic-ai/claude-code
-          pip install "git+https://github.com/chrischant3/Whitney.git@<commit SHA>"
+          pip install "git+https://github.com/chrischant3/Whitney.git@v0.3.0"
       - name: Check the eval files (no model)
         run: whitney validate --target claude-code --project-path . --evals-path evals
       - name: Run the evals
@@ -262,7 +266,7 @@ jobs:
 
 What to know before you use it:
 
-- **Pin Whitney to a commit.** The latest release, `v0.2.0`, has no skills on `claude-code`, no `--junit` and none of the newer checks; those are on `main` until 0.3.0 is tagged ([#91](https://github.com/chrischant3/Whitney/issues/91)). A commit SHA also stops a change in Whitney passing for a change in your skill.
+- **Pin Whitney to a release,** so that a change in Whitney doesn't pass for a change in your skill. 0.3.0 is the first that tests skills on `claude-code`. The commit SHA behind the tag is stricter still, since a tag can be moved.
 - **Pin the model by its full ID**, for the same reason.
 - **Pin each action by its commit SHA** in place of the version tags above. The job holds your API key, and a tag can be moved to other code. Whitney's own workflows are pinned this way.
 - **Pin Claude Code's version too** once it works (`@anthropic-ai/claude-code@<version>`). The report records the harness's version, and a new one can change how often a skill loads.
