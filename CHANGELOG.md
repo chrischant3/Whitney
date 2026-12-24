@@ -6,6 +6,7 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 
 ### Changed
 
+- **How `whitney run` works through its tasks is rewritten,** to make room for `--max-samples auto`. Without `auto` nothing should look different: it still gives Inspect one eval file and variant at a time, in the same order, with the same options. *(Issue #243.)*
 - **Local runs share the provider's prompt cache, so they cost less.** A run's temporary folder now has a name that repeats (`work-1`, with HOME inside it as `kilo-eval-home-1` or `claude-eval-home-1`) instead of a random one, which Kilo and Claude Code write near the start of every prompt. Replaying a real evaluation on `kilo`, a run went from $0.103 to $0.059 on a route that caches prompts, worked out from Claude Sonnet 5.5's prices. Nothing needs updating, unless a script of yours looks for the old names. [docs/prompt-caching.md](docs/prompt-caching.md) says what it means for results. *(Issue #219.)*
 - **Each local run has a temporary folder of its own.** `TMPDIR` points at it, and so does `CLAUDE_CODE_TMPDIR` on `claude-code`, and it is deleted after the run. Until now runs shared yours, so one could find files another had left. *(Issue #219.)*
 - **Comparisons with older results.** Only the names of temporary folders changed in the prompt, so results can be compared. The exception is an older run that read files another run had left in the shared temporary folder, which now starts empty. The cost of a run can't be compared: `--estimate` averages the runs already in `--log-dir`, so use a new folder after upgrading, or it will come out high.
@@ -19,8 +20,8 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 
 ### Fixed
 
-- **A run with up to 128 MB of text keeps it, whatever runs beside it.** Whitney keeps the text of a project's files from before each run, up to 256 MB for all the runs in progress. A run that would pass that kept none, and a check that needed the text came back inconclusive. *(Issue #243.)*
-- **Pressing Ctrl-C again and again no longer leaves agents running.** With 8 local runs at once, three quick presses could end Whitney before it had stopped them all. The rest carried on, using your key, with no time limit. *(Issue #243.)*
+- **A run with up to 128 MB of text keeps it, whatever runs beside it.** Whitney keeps the text of a project's files from before each run, up to 256 MB for all the runs in progress. A run that would pass that kept none, and a check that needed the text came back inconclusive. The cost is memory: with many large runs at once Whitney can hold more than 256 MB, up to about 1 GB with 8. *(Issue #243.)*
+- **An agent still running as Whitney exits is stopped.** With 8 local runs at once, three quick presses of Ctrl-C could end Whitney before it had stopped them all. The rest carried on, using your key, with no time limit. *(Issue #243.)*
 - **A script that's executable in your project or fixture is executable in the run.** Whitney dropped the bit, so an agent that ran a skill's script by its path got `Permission denied`, on both targets. A skill that runs its own scripts can score higher now, so don't compare its results with older ones.
 - **`jq` is in the Claude Code image,** for the scripts that read JSON with it. The image has a new name, so the next Docker run builds it.
 
