@@ -182,6 +182,15 @@ def test_a_run_that_breaks_after_claude_started_still_has_a_record_so_a_cost_cap
     assert container.stored[RUN_STORE_KEY] == {"exit_code": None, "events": "", "stderr": ""}
 
 
+def test_a_run_that_breaks_before_claude_starts_has_no_record_so_a_cost_cap_doesnt_count_it(container):
+    container.version.update(raises=RuntimeError("the container has gone"))
+
+    with pytest.raises(RuntimeError, match="^the container has gone$"):
+        run(claude_code(model=MODEL, execution="docker", api_key_env=None))
+
+    assert container.stored == {}
+
+
 @pytest.mark.parametrize("change, expected", [
     ({"stdout": "2.1.400 (Claude Code)\nand a second line\n"}, "2.1.400 (Claude Code)"),
     ({"stdout": "v" * 300 + "\n"}, "v" * 200),

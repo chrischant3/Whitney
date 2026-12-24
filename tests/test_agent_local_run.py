@@ -295,6 +295,8 @@ def test_docker_run_executes_kilo_in_the_sandbox_project_and_records_the_result(
             self.calls.append((command, kwargs))
             if command == ["pwd"]:
                 return SimpleNamespace(stdout="/workspace/project\n")
+            if command[0] == "python3":  # stops what Kilo left running (tests/test_container.py)
+                return SimpleNamespace(returncode=0)
             return SimpleNamespace(returncode=3, stdout="events", stderr="oops")
 
     sbox = Sandbox()
@@ -303,7 +305,8 @@ def test_docker_run_executes_kilo_in_the_sandbox_project_and_records_the_result(
     run = asyncio.run(_run_kilo(sbox, state, "anthropic/claude", True, {"HOME": "/root"}, 42))
 
     assert run == {"exit_code": 3, "events": "events", "stderr": "oops"}
-    assert sbox.calls[:2] == [  # what it runs after Kilo has ended is in tests/test_container.py
+    assert [command[0] for command, _ in sbox.calls] == ["pwd", "kilo", "python3"]
+    assert sbox.calls[:2] == [
         (["pwd"], {"cwd": "project"}),
         (
             ["kilo", "run", "--pure", "--format", "json", "-m", "anthropic/claude", "--auto", "--", "do it"],
@@ -324,6 +327,8 @@ def test_docker_run_timeout_is_recorded():
         async def exec(self, command, **kwargs):
             if command == ["pwd"]:
                 return SimpleNamespace(stdout="/workspace/project\n")
+            if command[0] == "python3":
+                return SimpleNamespace(returncode=0)
             raise TimeoutError
 
     state = SimpleNamespace(messages=[SimpleNamespace(text="x")])

@@ -183,7 +183,8 @@ def kilo(
         capture_texts: what to look for in the requests (capture.texts_to_find), redacted.
 
     Side effects: stores the exit code, JSON event stream and stderr under
-    RUN_STORE_KEY, with the values of any keys the run was given redacted.
+    RUN_STORE_KEY, with the values of any keys the run was given redacted,
+    and in Docker mode `harness_version`, the container's Kilo.
     Docker mode writes a temporary Kilo global config in the sandbox; local
     mode runs Kilo in a temporary HOME (see kilo_home) with a temporary
     KILO_CONFIG overlay (see local_config_overlay), only the environment
@@ -231,7 +232,6 @@ def kilo(
                 await sbox.write_file(f"{DOCKER_HOME}/.config/kilo/kilo.json", json.dumps(global_config))
                 version = await harness_version(sbox, "kilo")
                 start = len(transcript().events) if watch else 0
-                store().set(RUN_STORE_KEY, STARTED)
                 run = await _run_kilo(sbox, state, kilo_cli_model, auto, {"HOME": DOCKER_HOME}, timeout, **named)
                 run |= {"harness_version": version} if version else {}
                 if watch:  # the run is given no secret, but the record goes into the eval log, so it is redacted as Claude Code's is
@@ -622,6 +622,7 @@ async def _run_kilo(
     sbox, state: AgentState, model: str, auto: bool, env: dict | None, timeout: int, named: dict[str, str] | None = None
 ) -> dict:
     cwd = (await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip()
+    store().set(RUN_STORE_KEY, STARTED)  # only now: a run that breaks before Kilo starts has spent nothing
     return await run_harness(sbox, _kilo_command(state, model, auto, **(named or {})), PROJECT_DIR, {**(env or {}), "PWD": cwd}, timeout)
 
 

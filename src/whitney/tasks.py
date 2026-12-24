@@ -869,7 +869,7 @@ def _scenario_score(
         metadata={
             "checks": [_check_record(spec, verdict, secrets) for spec, verdict in verdicts],
             **used,
-            # A Docker run's harness is the image's, so its version comes from the run, not the host (claude_code).
+            # A Docker run's harness is the image's, so its version comes from the run, not the host.
             **({"harness_version": redact(run["harness_version"], secrets)} if run.get("harness_version") else {}),
             **({"refusals": [_redacted_refusal(item, secrets) for item in refused]} if refused is not None else {}),
             **capture.score_entries(run),

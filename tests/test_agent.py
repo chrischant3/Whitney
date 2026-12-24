@@ -286,19 +286,19 @@ def test_docker_run_tells_kilo_the_derived_model_and_points_its_provider_at_the_
 
 @pytest.fixture
 def kilo_container(monkeypatch):
-    """A stand-in container for `kilo`. `stored` is the run's record; `breaks` makes Kilo's own command raise."""
+    """A stand-in container for `kilo`. `stored` is the run's record; `breaks` is raised by the command that begins with `breaks_at`."""
     from contextlib import asynccontextmanager
 
     from whitney import agent as agent_module
 
-    held = SimpleNamespace(stored={}, breaks=None)
+    held = SimpleNamespace(stored={}, breaks=None, breaks_at=["kilo", "run"])
 
     class Sandbox:
         async def exec(self, command, **kwargs):
+            if held.breaks and command[: len(held.breaks_at)] == held.breaks_at:
+                raise held.breaks
             if command == ["kilo", "--version"]:
                 return SimpleNamespace(returncode=0, stdout="7.10.0\n", stderr="")
-            if command[0] == "kilo" and held.breaks:
-                raise held.breaks
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         async def write_file(self, path, content):
@@ -330,6 +330,16 @@ def test_a_docker_run_that_breaks_after_kilo_started_still_has_a_record_so_a_cos
         kilo_container.run()
 
     assert kilo_container.stored["kilo_run"] == {"exit_code": None, "events": "", "stderr": ""}
+
+
+@pytest.mark.parametrize("command", [["mkdir"], ["kilo", "--version"], ["pwd"]], ids=" ".join)
+def test_a_docker_run_that_breaks_before_kilo_starts_has_no_record_so_a_cost_cap_doesnt_count_it(kilo_container, command):
+    kilo_container.breaks, kilo_container.breaks_at = RuntimeError("the container has gone"), command
+
+    with pytest.raises(RuntimeError, match="^the container has gone$"):
+        kilo_container.run()
+
+    assert kilo_container.stored == {}
 
 
 def test_the_docker_sandbox_runs_kilo_unprivileged_and_offline():

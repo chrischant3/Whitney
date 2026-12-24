@@ -35,6 +35,7 @@ while found:
                 found = True
 """
 KILL_TIMEOUT = 30  # seconds
+MAY_BE_RUNNING = "whitney: something the agent started may still be running, and changing the project"
 
 
 async def run_harness(sbox: SandboxEnvironment, command: list[str], cwd: str, env: dict[str, str], timeout: int) -> dict:
@@ -42,8 +43,9 @@ async def run_harness(sbox: SandboxEnvironment, command: list[str], cwd: str, en
 
     Nothing it started is still running when this returns, so the project
     stays as it is while the run is scored. The exception is a process that was
-    started with an environment of its own, as by `env -i`. If Docker is too
-    slow to find out, the run is recorded all the same.
+    started with an environment of its own, as by `env -i`. If that can't be
+    checked, because Docker is too slow, the run is recorded all the same and
+    its stderr says so.
     """
     try:
         with override_sandbox_output_limit(OUTPUT_LIMIT, "exec"):
@@ -51,8 +53,14 @@ async def run_harness(sbox: SandboxEnvironment, command: list[str], cwd: str, en
         run = {"exit_code": done.returncode, "events": done.stdout, "stderr": done.stderr}
     except TimeoutError:  # a local run records the same (agent.run_process)
         run = {"exit_code": 124, "events": "", "stderr": f"{' '.join(command[:2])} timed out after {timeout}s"}
+    stopped = False
     with contextlib.suppress(TimeoutError):
-        await sbox.exec(["python3", "-I", "-c", KILL_MARKED, f"{MARK}=1"], timeout=KILL_TIMEOUT)
+        # Inspect runs only as many `docker` commands at once as there are processors, and each agent is one for as long
+        # as it runs. Queued, this could wait for another agent to finish, with the project still changing.
+        clean_up = await sbox.exec(["python3", "-I", "-c", KILL_MARKED, f"{MARK}=1"], timeout=KILL_TIMEOUT, concurrency=False)
+        stopped = clean_up.returncode == 0
+    if not stopped:
+        run["stderr"] += f"\n{MAY_BE_RUNNING}"
     return run
 
 
