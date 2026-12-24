@@ -7,6 +7,7 @@ Code 2.1.322 printed there (fixture docker-bridge-tools).
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ import pytest
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
+from whitney import agent as agent_module
 from whitney import claude_code as claude_module
 from whitney import cli, targets, tasks
 from whitney.agent import PROJECT_DIR, RUN_STORE_KEY
@@ -252,21 +254,25 @@ def test_the_claude_code_image_pins_claude_code_and_has_no_network():
     compose, dockerfile = claude_module.COMPOSE_FILE.read_text(), (folder / "Dockerfile").read_text()
 
     assert "network_mode: none" in compose and "cap_drop: [ALL]" in compose and "no-new-privileges:true" in compose
-    assert "ARG CLAUDE_CODE_VERSION=2.1.322" in dockerfile
+    assert "ARG CLAUDE_CODE_VERSION=2.1.358" in dockerfile
     assert '"@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"' in dockerfile
-    assert "image: claude-code-evals-sandbox:2.1.322-" in compose
+    assert "image: claude-code-evals-sandbox:2.1.358-" in compose
     users = [line.split()[1] for line in dockerfile.splitlines() if line.startswith("USER ")]
     assert users[-1] == "node"  # the agent doesn't run as root
     assert "FROM node:22-bookworm-slim@sha256:" in dockerfile  # the base image is pinned by digest
     assert "ANTHROPIC" not in dockerfile and "ANTHROPIC" not in compose  # no key is built into the image
 
 
-def test_the_claude_code_image_has_the_tools_a_projects_scripts_call():
-    folder = claude_module.COMPOSE_FILE.parent
-    [install] = [line for line in (folder / "Dockerfile").read_text().splitlines() if "apt-get install" in line]
+@pytest.mark.parametrize("compose_file, image", [
+    (agent_module.COMPOSE_FILE, "kilo-evals-sandbox:7.10.0-node.2"),
+    (claude_module.COMPOSE_FILE, "claude-code-evals-sandbox:2.1.358-node.1"),
+], ids=["kilo", "claude-code"])  # fmt: skip
+def test_both_images_have_the_tools_an_agent_and_a_projects_scripts_call(compose_file, image):
+    """tests/containers/ runs them in the real images, which needs Docker. Without ripgrep, no Kilo skill loads."""
+    [install] = re.findall(r"apt-get install.*?&&", (compose_file.parent / "Dockerfile").read_text(), re.S)
 
-    assert {"git", "python3", "curl", "jq"} <= set(install.split())
-    assert "image: claude-code-evals-sandbox:2.1.322-node.3" in claude_module.COMPOSE_FILE.read_text()  # an older image has no jq
+    assert {"git", "python3", "python-is-python3", "python3-pytest", "ripgrep", "curl", "jq", "make"} <= set(install.split())
+    assert f"image: {image}" in compose_file.read_text()  # a new name, so an image built before they were added isn't used
 
 
 def test_a_claude_code_docker_task_records_no_kilo_model_name():
