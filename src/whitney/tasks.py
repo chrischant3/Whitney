@@ -50,6 +50,7 @@ from whitney.project_files import (
     files_not_staged_reasons,
     files_renamed,
     load_project_files_for,
+    project_hooks,
 )
 from whitney.scenarios import load_scenarios
 from whitney.scoring import GIT_STATE_SCRIPT, OUTSIDE_DIR, parse_git_state, run_completed, run_timed_out
@@ -618,6 +619,7 @@ def _scenario_task(
             "renamed": files_renamed(target, project_path, staged) if project_path else {},
             "not_staged": files_not_staged(target, project_path, evals_path=plan.evals_dir) if project_path else [],
             "not_staged_reasons": files_not_staged_reasons(target, project_path, evals_path=plan.evals_dir) if project_path else {},
+            "project_hooks": project_hooks(target, project_path) if project_path else [],
             "harness_permissions": plan.harness_permissions[target],
             "harness_permissions_left_out": list(plan.left_out) if target == "kilo" else [],
             **_docker_model_names(model, execution, target),

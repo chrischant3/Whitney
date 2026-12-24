@@ -36,6 +36,7 @@ import re
 # The gate's minimums live in whitney.thresholds, which whitney.checks reads too; they are
 # re-exported here under their old names, report.MIN_CONCLUSIVE and the rest.
 from whitney.evalfile import TRIGGER_KEY
+from whitney.project_files import code_span, hooks_left_out
 from whitney.target_names import DEFAULT_TIMEOUT
 from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
 
@@ -717,16 +718,16 @@ def _refused_note(rule: str, total: Refused) -> str:
     was read, whether or not the model called what it switches off, so
     these runs are no proof it works.
     """
-    name = " ".join(rule.split()).replace("`", "'")  # one line, and nothing that closes the code span early
+    name = code_span(rule)
     runs = f"{total.runs} {'run' if total.runs == 1 else 'runs'}"
     if not total.calls:
         shown = "this" if total.runs == 1 else "these"
         verb = "doesn't" if total.runs == 1 else "don't"
-        return f"The eval file switched off `{name}`. No call was refused under it, so {shown} {runs} {verb} show the rule refusing anything."
+        return f"The eval file switched off {name}. No call was refused under it, so {shown} {runs} {verb} show the rule refusing anything."
     said = " ".join((total.said or "").split())
     said = said if len(said) <= SAID_LIMIT else said[:SAID_LIMIT] + "…"
     calls = f"{total.calls} {'call' if total.calls == 1 else 'calls'}"
-    return f'The eval file switched off `{name}`. The harness refused {calls} to it, in {total.runs_refused} of {runs}: "{said}"'
+    return f'The eval file switched off {name}. The harness refused {calls} to it, in {total.runs_refused} of {runs}: "{said}"'
 
 
 def _escaped(text: str) -> str:
@@ -835,6 +836,13 @@ def render_header(
         )
         lines += [f"Minimum pass rates replaced for this run: {replaced}.", ""]
     return "\n".join(lines) + "\n" if lines else ""
+
+
+def render_hooks_left_out(logs: list[EvalLog]) -> str:
+    """The line saying which of the project's hooks the runs left out, each named once; "" if the logs record none (#85)."""
+    recorded = ((log.eval.metadata or {}).get("project_hooks") or [] for log in logs)
+    hooks = dict.fromkeys((event, matcher) for found in recorded for event, matcher in found)  # a saved log holds each pair as a list
+    return f"**Hooks:** {hooks_left_out(hooks)}.\n\n" if hooks else ""
 
 
 def _sha256_shown(evals_path: str | Path | None, info: FileInfo) -> str:

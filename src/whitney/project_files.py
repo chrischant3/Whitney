@@ -13,7 +13,7 @@ import re
 import stat
 import sys
 from collections import deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -837,6 +837,49 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
     return _not_staged(target, project_dir, evals_path)[1]
 
 
+def project_hooks(target: str, project_dir: Path) -> list[tuple[str, str]]:
+    """The (event, matcher) of each hook in the project's .claude/settings.json, since no run includes them (#85).
+
+    Entries that share an event and a matcher are given once.
+
+    Returns:
+        Pairs such as ("PreToolUse", "Bash"), in the file's order, or
+        ("Stop", "") for a hook with no matcher. Empty for kilo, and for
+        settings that hold no hook, can't be read or aren't read
+        (_read_claude_settings).
+
+    Raises:
+        FileNotFoundError, ValueError: project_dir is missing or isn't a folder.
+    """
+    root = _project_root(project_dir)
+    if target != "claude-code":
+        return []
+    try:
+        settings = _read_claude_settings(root) or {}
+    except ValueError:  # files_not_staged_reasons says why
+        return []
+    hooks = settings.get("hooks")
+    found = []
+    for event, entries in hooks.items() if isinstance(hooks, dict) else ():
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict):
+                matcher = entry.get("matcher")
+                found.append((event, matcher.strip() if isinstance(matcher, str) else ""))
+    return list(dict.fromkeys(found))
+
+
+def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
+    """What the report and `whitney validate` say about the hooks project_hooks found."""
+    names = (code_span(event) + (f" with matcher {code_span(matcher)}" if matcher else "") for event, matcher in hooks)
+    return f"this project's hooks would have run here; results exclude them: {', '.join(names)}"
+
+
+def code_span(text: str) -> str:
+    """`text` as a Markdown code span: on one line, with no backtick to close it early and nothing UTF-8 can't write."""
+    line = " ".join(text.split()).replace("`", "'").encode(errors="replace").decode()
+    return f"`{line or '(empty)'}`"
+
+
 def not_staged_reason(
     target: str, project_dir: Path, relative: str, staged: dict[str, str], *, evals_path: Path | None = None
 ) -> str | None:
@@ -1186,18 +1229,13 @@ def _claude_code_settings(root: Path, evals: "_EvalsFolder | None") -> tuple[dic
     key of the block that isn't a list of rules (CLAUDE_RULE_LISTS) as
     "<file> (permissions.<key>)".
     """
-    path = root / CLAUDE_SETTINGS
-    linked = (root / CLAUDE_CODE_DIR).is_symlink()
-    if not _is_staged_claude_code_file(root, CLAUDE_SETTINGS, linked) or _under(path, evals):
+    if _under(root / CLAUDE_SETTINGS, evals):
         return {}, []
-    unreadable: tuple[dict[str, str], list[tuple[str, str]]] = ({}, [(CLAUDE_SETTINGS, NOT_SETTINGS_REASON)])
     try:
-        settings = json.loads(path.read_bytes())
-    except (OSError, ValueError):  # not UTF-8 and not JSON are both a ValueError
-        return unreadable
-    if not isinstance(settings, dict):
-        return unreadable
-    if CLAUDE_PERMISSIONS not in settings:
+        settings = _read_claude_settings(root)
+    except ValueError as e:
+        return {}, [(CLAUDE_SETTINGS, str(e))]
+    if settings is None or CLAUDE_PERMISSIONS not in settings:
         return {}, []
     permissions = settings[CLAUDE_PERMISSIONS]
     if not isinstance(permissions, dict):
@@ -1209,6 +1247,24 @@ def _claude_code_settings(root: Path, evals: "_EvalsFolder | None") -> tuple[dic
     ]
     left_out += [(f"{CLAUDE_SETTINGS} ({CLAUDE_PERMISSIONS}.{key})", RULE_LISTS_REASON) for key in permissions if key not in rules]
     return {CLAUDE_SETTINGS: json.dumps({CLAUDE_PERMISSIONS: rules}, indent=2) + "\n"}, left_out
+
+
+def _read_claude_settings(root: Path) -> dict | None:
+    """The whole of the project's .claude/settings.json, or None if there is no such regular file or it is reached by a symlink.
+
+    Raises:
+        ValueError: the file can't be read as a JSON object, in the words the report uses.
+    """
+    linked = (root / CLAUDE_CODE_DIR).is_symlink()
+    if not _is_staged_claude_code_file(root, CLAUDE_SETTINGS, linked):
+        return None
+    try:
+        settings = json.loads((root / CLAUDE_SETTINGS).read_bytes())
+    except (OSError, ValueError) as e:  # not UTF-8 and not JSON are both a ValueError
+        raise ValueError(NOT_SETTINGS_REASON) from e
+    if not isinstance(settings, dict):
+        raise ValueError(NOT_SETTINGS_REASON)
+    return settings
 
 
 def _is_staged_claude_code_file(root: Path, relative: str, linked: bool = False) -> bool:
