@@ -9,10 +9,6 @@ from inspect_ai.model import ChatMessageUser
 
 from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message, redact_run
 
-# Above any pid Linux (whose limit is 4,194,304) or macOS (99,998) gives out, so killing the
-# process group the runner kills after a run (agent.run_process) finds no group.
-NO_SUCH_PROCESS = 4_194_305
-
 
 def test_local_run_sets_pwd_to_sandbox_project():
     class Sandbox:
@@ -53,21 +49,13 @@ def test_local_agent_materializes_config_files_and_sets_pwd(monkeypatch):
         async def write_file(self, path, content):
             self.writes.append((path, content))
 
-    class Process:
-        returncode = 0
-        pid = NO_SUCH_PROCESS
-
-        async def communicate(self):
-            return b"event", b""
-
-    async def fake_create_subprocess_exec(*command, **kwargs):
-        captured.update(command=command, **kwargs)
-        project = kwargs["cwd"]
+    async def fake_run_process(command, project, env, *_):
+        captured.update(cwd=project, env=env)
         captured["agents"] = (project / "AGENTS.md").read_text()
         (project / "solution.py").write_text("def answer(): return 42\n")
-        return Process()
+        return {"exit_code": 0, "events": "event", "stderr": ""}
 
-    monkeypatch.setattr("whitney.agent.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("whitney.agent.run_process", fake_run_process)
     state = SimpleNamespace(messages=[SimpleNamespace(text="test prompt")])
     sbox = Sandbox()
 
@@ -157,21 +145,14 @@ def test_local_agent_gives_kilo_the_provider_key_overlay(monkeypatch):
 
     seen = {}
 
-    class Process:
-        returncode = 0
-        pid = NO_SUCH_PROCESS
-
-        async def communicate(self):
-            return b"", b""
-
-    async def fake_create_subprocess_exec(*command, **kwargs):
-        seen["command"] = command
-        seen["overlay"] = json.loads(Path(kwargs["env"]["KILO_CONFIG"]).read_text())
-        seen["key_in_env"] = kwargs["env"].get("ANTHROPIC_API_KEY")
-        return Process()
+    async def fake_run_process(command, project, env, *_):
+        seen["command"] = tuple(command)
+        seen["overlay"] = json.loads(Path(env["KILO_CONFIG"]).read_text())
+        seen["key_in_env"] = env.get("ANTHROPIC_API_KEY")
+        return {"exit_code": 0, "events": "", "stderr": ""}
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret")
-    monkeypatch.setattr("whitney.agent.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("whitney.agent.run_process", fake_run_process)
     monkeypatch.setattr("whitney.agent.sandbox", lambda: SimpleNamespace())
     monkeypatch.setattr("whitney.agent.store", lambda: SimpleNamespace(set=lambda *a: None))
     agent = kilo(
@@ -315,18 +296,11 @@ def test_the_docker_image_runs_npm_install_scripts_as_the_unprivileged_user():
 def test_a_named_agent_reaches_kilo_when_the_project_is_staged_locally(monkeypatch):
     commands = []
 
-    class Process:
-        returncode = 0
-        pid = NO_SUCH_PROCESS
-
-        async def communicate(self):
-            return b"", b""
-
-    async def fake_create_subprocess_exec(*command, **kwargs):
+    async def fake_run_process(command, *_):
         commands.append(command)
-        return Process()
+        return {"exit_code": 0, "events": "", "stderr": ""}
 
-    monkeypatch.setattr("whitney.agent.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr("whitney.agent.run_process", fake_run_process)
     state = SimpleNamespace(messages=[SimpleNamespace(text="test prompt")])
 
     asyncio.run(_run_local(None, state, "my-proxy/model-a", False, {}, 10, {"AGENTS.md": "x"}, named={"agent_name": "reviewer"}))
