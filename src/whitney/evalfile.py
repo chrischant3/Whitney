@@ -35,6 +35,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, field_validator, model_validator
 
+from whitney.project_files import reaches_the_host
+
 # SETUP_STEPS is imported here for older callers; whitney.setup_steps owns it.
 from whitney.setup_steps import SETUP_STEPS, SetupStep
 from whitney.target_names import TARGETS
@@ -768,7 +770,8 @@ def fixture_files(fixtures_dir: Path, name: str) -> dict[str, str]:
             fixtures_dir, holds a symlink (it would stage whatever host file
             it points to), holds a file that isn't UTF-8 text, or holds a
             `.git` (git runs the commands that its hooks and config name, and
-            a local run's setup calls git on the machine running the eval).
+            a local run's setup calls git on the machine running the eval),
+            or has the harness run or reach something else on that machine.
     """
     fixtures_dir = Path(fixtures_dir)
     folder = fixtures_dir / name
@@ -790,4 +793,9 @@ def fixture_files(fixtures_dir: Path, name: str) -> dict[str, str]:
                 raise FixtureError(
                     f"fixture '{name}' holds {relative.as_posix()}, which isn't UTF-8 text; fixtures are text files"
                 ) from e
+            if relative.parts[0].lower() in ("project", "pending") and (found := reaches_the_host("/".join(relative.parts[1:]), files[relative.as_posix()])):
+                raise FixtureError(
+                    f"fixture '{name}' holds {relative.as_posix()} with {', '.join(found)}, which the harness could use to run commands "
+                    "on this machine, or to send your key elsewhere; leave it out"
+                )
     return files

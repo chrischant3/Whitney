@@ -62,6 +62,7 @@ CONNECTION_CONFIG_KEYS = {"provider", "enabled_providers", "disabled_providers",
 # such an entry is stripped from the staged config, and named in the report. An entry without one is kept.
 COMMAND_CONFIG_KEYS = ("formatter", "lsp")
 COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the machine running the eval"
+KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
@@ -84,6 +85,7 @@ CLAUDE_CODE_DIR = ".claude"
 CLAUDE_CODE_ASSET_DIRS = (f"{CLAUDE_CODE_DIR}/skills", f"{CLAUDE_CODE_DIR}/agents")
 CLAUDE_SETTINGS = f"{CLAUDE_CODE_DIR}/settings.json"
 CLAUDE_PERMISSIONS = "permissions"  # the one key of CLAUDE_SETTINGS that is staged
+CLAUDE_INERT_KEYS = {CLAUDE_PERMISSIONS, "hooks", "$schema"}  # those that a fixture's may have, since every run turns hooks off
 # The keys of that block that are staged, each a list of rules. Its others, such as defaultMode and
 # additionalDirectories, could let a run do more than the eval's own grant allows on the machine running it.
 CLAUDE_RULE_LISTS = ("allow", "ask", "deny")
@@ -293,13 +295,43 @@ def instructions_in(config: dict) -> list[str]:
     return [item for item in listed if isinstance(item, str)]
 
 
+def reaches_the_host(relative: str, text: str) -> list[str]:
+    """What the file `relative` of a fixture's project would have a harness run, or connect to, on the machine running the eval.
+
+    These are the settings that the loaders leave out of a project's own. An
+    eval's fixture is copied whole, so whitney.evalfile refuses one that has any.
+    """
+    name = relative.lower()  # as a Mac's disk reads it
+    if name.startswith(KILO_CODE_DIRS):
+        return ["code"]
+    if name not in (*CONFIG_PATHS, CLAUDE_SETTINGS):
+        return []
+    try:
+        config = parse_jsonc(text)
+    except (ValueError, RecursionError):
+        return ["settings that aren't JSON"]
+    if not isinstance(config, dict):
+        return []
+    if name == CLAUDE_SETTINGS:
+        return [key for key in config if key not in CLAUDE_INERT_KEYS]
+    skills = config.get(SKILLS_KEY)
+    paths = [f"{SKILLS_KEY}.{SKILL_PATHS_KEY}"] if isinstance(skills, dict) and SKILL_PATHS_KEY in skills else []
+    commands = [f"{key}.{entry}" for key in COMMAND_CONFIG_KEYS for entry in _with_a_command(config, key)]
+    return [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands]
+
+
+def _with_a_command(config: dict, key: str) -> list[str]:
+    entries = config.get(key)
+    return [name for name, entry in entries.items() if isinstance(entry, dict) and "command" in entry] if isinstance(entries, dict) else []
+
+
 def _strip_commands(config: dict, key: str) -> list[str]:
     """Remove each entry of `config[key]` that has a `command`, and `key` if that leaves it empty; returns their names.
 
     One that is turned off keeps only its `disabled`, so that Kilo's own of that name stays off.
     """
     entries = config.get(key)
-    names = [name for name, entry in entries.items() if isinstance(entry, dict) and "command" in entry] if isinstance(entries, dict) else []
+    names = _with_a_command(config, key)
     for name in names:
         if entries[name].get("disabled") is True:
             entries[name] = {"disabled": True}
