@@ -13,6 +13,9 @@ The clean run, of the unchanged code: mutmut runs the tests one at a time. Here 
 The forced-fail run, which checks that a broken function fails a test: mutmut runs the suite from the top until
 one fails, and the first files hold tests that call no function of Whitney's. Here the tests that do go first.
 
+All of them: Inspect draws each error's traceback for its log, with the code around every frame. That takes seconds
+in mutmut's copies of Whitney's modules, tens of thousands of lines long, so here it leaves the code out.
+
 `tests/conftest.py` registers this module as a plugin, because pytest doesn't call a conftest's own hooks for
 a session-scoped fixture. The hooks do nothing outside mutmut's runs.
 """
@@ -30,12 +33,14 @@ from typing import NoReturn
 
 import pytest
 from _pytest.main import pytest_runtestloop as run_tests_in_turn
+from rich.traceback import Traceback
 
 # A test starts as if it had caught this many mutants in the time it took in the clean run, and this many seconds
 # more. So a quick one not tried yet goes ahead of one that takes over a second for each mutant it catches, a slow
 # one doesn't, and any falls back if it keeps catching nothing.
 FIRST_CATCHES = FIRST_SECONDS = 0.02
 
+_draw = Traceback.__init__
 _record: Path | None = None  # what caught this function's mutants: {test: [mutants caught, seconds spent]}
 _seconds: defaultdict[str, float] = defaultdict(float)  # by test, in this run
 _failed: list[pytest.TestReport] = []  # in this run
@@ -58,6 +63,21 @@ def _read(record: Path) -> dict[str, tuple[float, float]]:
         return {test: (float(catches), float(seconds)) for test, (catches, seconds) in entries}
     except Exception:
         return {}
+
+
+def pytest_sessionstart(session) -> None:
+    """In mutmut's runs, draw a traceback with each frame's file and line but not its code, for files in mutmut's folder.
+
+    To show a few lines of a file, rich copies the rest of it once for every line before them.
+    """
+    if _run() is None:
+        return
+    folder = str(session.config.rootpath)
+
+    def draw_without_code(self, *args, suppress=(), **options) -> None:
+        _draw(self, *args, suppress=[*suppress, folder], **options)
+
+    setattr(Traceback, "__init__", draw_without_code)
 
 
 @pytest.hookimpl(trylast=True)

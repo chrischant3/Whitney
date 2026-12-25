@@ -99,6 +99,33 @@ def test_a_run_with_no_mutant_keeps_the_order_it_was_given_and_records_nothing(s
     assert not (suite.folder / "killers").exists()
 
 
+DRAWS_A_TRACEBACK = """
+import os
+from rich.console import Console
+from rich.traceback import Traceback
+
+def test_it():
+    console = Console(width=200)
+    with console.capture() as drawn:
+        try:
+            1 / 0
+        except ZeroDivisionError:
+            console.print(Traceback(suppress=["/elsewhere"]))
+    assert "in test_it" in drawn.get() and "ZeroDivisionError" in drawn.get()
+    assert ("1 / 0" in drawn.get()) == (os.environ.get("MUTANT_UNDER_TEST") is None)
+"""
+
+
+@pytest.mark.parametrize("run", [None, "stats", "", "whitney.cli.x_parser__mutmut_9"], ids=["plain", "stats", "clean", "mutant"])
+def test_a_traceback_drawn_in_mutmuts_runs_leaves_out_the_code(suite, run):
+    """Or drawing it goes through mutmut's copy of the module, tens of thousands of lines, once for every frame."""
+    (suite.folder / "test_draws.py").write_text(DRAWS_A_TRACEBACK)
+
+    code, _ = suite(run, files=["test_draws.py"])
+
+    assert code == 0, suite.printed
+
+
 # The clean run, which mutmut starts with MUTANT_UNDER_TEST empty.
 
 
