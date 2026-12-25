@@ -15,7 +15,10 @@ no trailing newline, as Kilo configs have always been written for a control.
 
 Only the part of JSON Pointer that setting a value needs is here: the
 `~0` and `~1` escapes, and objects only. A pointer through an array, a
-string or a missing key is refused rather than guessed at.
+string or a missing key is refused rather than guessed at. So is a value
+that gives a harness's config what the loader leaves out of a project's own,
+such as an MCP server or a provider's address: a variant is applied after
+that cut, on the machine that holds the key.
 
 Problems are (location, message) pairs, the location relative to the
 variant, such as ("remove", 1) or ("set", "kilo.jsonc", "/permission/bash"),
@@ -35,6 +38,7 @@ from whitney.project_files import (
     CONFIG_PATHS,
     KILO_SKILL_FOLDERS,
     claude_code_instructions,
+    unsafe_settings,
 )
 from whitney.static_checks import parse_jsonc
 
@@ -173,7 +177,9 @@ def apply_variant(files: Mapping[str, str], variant: Variant) -> dict[str, str]:
     Raises:
         VariantError: a `remove` path or `set` file isn't staged, a `set`
             file isn't JSON or JSONC or is also removed, a pointer can't be
-            set, or a value can't be written as JSON (NaN, Infinity). Every
+            set, a value can't be written as JSON (NaN, Infinity), or `set`
+            gives a harness's config what the loader leaves out of a
+            project's own (project_files.unsafe_settings). Every
             problem is listed, not only the first. A path two `remove`
             entries both cover is removed once (see repeated_removes).
     """
@@ -211,6 +217,8 @@ def apply_variant(files: Mapping[str, str], variant: Variant) -> dict[str, str]:
                 problems.append((("set", path), (
                     f"'{path}' can't be written as JSON after set ({e}); set values must be JSON: no NaN or Infinity"
                 )))
+            if unsafe := unsafe_settings(path, updated[path], before=files[path]):
+                problems.append((("set", path), f"this gives '{path}' {unsafe}"))
     if problems:
         raise VariantError(problems)
     return updated

@@ -833,7 +833,7 @@ Every eval file runs the `template` variant: your staged files as they are. A va
 |---|---|
 | `role` | `baseline` (the default) shows what your files add, and comes before `template` in the report. `control` proves a check can fail, and comes after. |
 | `remove` | Staged paths to leave out. A path ending in `/` leaves out everything under it. |
-| `set` | For a staged JSON or JSONC config file (JSONC is JSON with comments, as `kilo.jsonc` is), the values to put in it. Each key is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901), a path through the file's keys such as `/permission/external_directory`. The file is written again as plain JSON, without its comments. |
+| `set` | For a staged JSON or JSONC config file (JSONC is JSON with comments, as `kilo.jsonc` is), the values to put in it. Each key is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901), a path through the file's keys such as `/permission/external_directory`. The file is written again as plain JSON, without its comments. It can't put back what is left out of a project's own config ([Evaluating a local project](#evaluating-a-local-project)), such as `/mcp`, `/provider` or a formatter's `command`: `whitney validate` reports it, and the run doesn't start. |
 
 - Left out, `variants` is a baseline that removes `source`. The example's `rules/data-handling-md.json` writes out this default, and the default `harness_permissions`, so you can see them; leaving both out would run the same: `{"baseline": {"role": "baseline", "remove": ["<source>"]}}`.
 - `"variants": {}` runs `template` only. The report shows no Δ and says why.

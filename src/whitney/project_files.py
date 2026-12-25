@@ -68,6 +68,7 @@ OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(
 KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DIRS)
 KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
 KILO_SETTINGS_REASON = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
+RUNS_OR_SENDS = "which the harness could use to run commands on this machine, or to send your key elsewhere"  # why unsafe_settings refuses a setting
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
@@ -309,11 +310,34 @@ def instructions_in(config: dict) -> list[str]:
     return [item for item in listed if isinstance(item, str)]
 
 
-def reaches_the_host(relative: str, text: str) -> list[str]:
-    """What the file `relative` of a fixture's project would have a harness run, or connect to, on the machine running the eval.
+def unsafe_settings(relative: str, text: str, before: str | None = None) -> str | None:
+    """Why the file `relative` of an eval's project can't go in a run with this text, or None if nothing in it reaches the host.
 
-    These are the settings that the loaders leave out of a project's own. An
-    eval's fixture is copied whole, so whitney.evalfile refuses one that has any.
+    An eval file has two ways to put settings in a run after the loaders have
+    cut the project's own: a fixture, which is copied whole, and a variant's
+    `set`. Both are refused with this, so neither can bring what a project can't.
+
+    A command's, skill's or agent's own text isn't looked at. The harness can
+    run or read what it names once a scenario uses it, but it is what an eval
+    tests, and a project's own is staged as it is too.
+
+    Args:
+        relative: the file's path in the project.
+        text: what it holds.
+        before: what it held before a variant changed it. What was there already isn't the variant's to answer for.
+
+    Returns:
+        What it holds, why that is refused and what to do, to follow "holds <file> with".
+    """
+    kept = [] if before is None else reaches_the_host(relative, before)
+    found = [name for name in reaches_the_host(relative, text) if name not in kept]
+    return f"{', '.join(found)}, {RUNS_OR_SENDS}; leave it out" if found else None
+
+
+def reaches_the_host(relative: str, text: str) -> list[str]:
+    """What the file `relative` of an eval's project would have a harness run, or connect to, on the machine running the eval.
+
+    These are the settings that the loaders leave out of a project's own (see unsafe_settings).
     """
     name = relative.casefold()  # as a Mac's disk reads it
     if name.startswith(KILO_CODE_DIRS):

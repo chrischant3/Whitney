@@ -35,7 +35,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, field_validator, model_validator
 
-from whitney.project_files import reaches_the_host
+from whitney.project_files import unsafe_settings
 
 # SETUP_STEPS is imported here for older callers; whitney.setup_steps owns it.
 from whitney.setup_steps import SETUP_STEPS, SetupStep
@@ -794,9 +794,6 @@ def fixture_files(fixtures_dir: Path, name: str) -> dict[str, str]:
                     f"fixture '{name}' holds {relative.as_posix()}, which isn't UTF-8 text; fixtures are text files"
                 ) from e
             in_project = relative.parts[0].lower() in ("project", "pending")  # the rest is beside or above it, where Kilo looks too
-            if found := reaches_the_host("/".join(relative.parts[in_project:]), files[relative.as_posix()]):
-                raise FixtureError(
-                    f"fixture '{name}' holds {relative.as_posix()} with {', '.join(found)}, which the harness could use to run commands "
-                    "on this machine, or to send your key elsewhere; leave it out"
-                )
+            if unsafe := unsafe_settings("/".join(relative.parts[in_project:]), files[relative.as_posix()]):
+                raise FixtureError(f"fixture '{name}' holds {relative.as_posix()} with {unsafe}")
     return files
