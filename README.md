@@ -222,8 +222,8 @@ To test a project of your own, you don't need a clone. Install Whitney from a re
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "git+https://github.com/chrischant3/Whitney.git@v0.3.0"
-whitney --version      # prints: whitney 0.3.0
+pip install "git+https://github.com/chrischant3/Whitney.git@v0.4.0"
+whitney --version      # prints: whitney 0.4.0
 ```
 
 If `pip` reports that the tag doesn't exist, check the version against the repository's releases page.
@@ -524,8 +524,6 @@ Give `evals_path` as a full path, as `$PWD/` does here: Inspect runs the task fr
 
 ### Finishing sooner
 
-This needs a Whitney newer than 0.3.0.
-
 An agent run spends most of its time waiting for the model. Even so, Whitney makes only two at once, and takes one eval file and variant after another. `--max-samples auto` runs them all together, with as many agent runs at once as this machine has room for:
 
 ```bash
@@ -544,8 +542,6 @@ whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path
 
 ### Capping what a run costs
 
-This needs a Whitney newer than 0.3.0.
-
 `whitney run --max-cost-usd 5` starts no more agent runs once the finished ones have cost $5 in total, across every eval file and variant. The report then lists each scenario that wasn't run, under "Not run: the cost cap", and the run exits 1 even if every agent run it made passed. So does `whitney report` on its logs. If every agent run was made, the report and the exit code are the same as without the cap.
 
 The cap isn't a hard limit, so keep your provider's own spend limit as well:
@@ -560,7 +556,7 @@ The cap isn't a hard limit, so keep your provider's own spend limit as well:
 Any CI system that can run a shell command can run Whitney. For a project of your own, this is the whole job. It runs in local mode, straight on the runner; `--execution docker` is for runs you want kept apart from the machine, and needs Docker there.
 
 ```bash
-pip install "git+https://github.com/chrischant3/Whitney.git@v0.3.0"
+pip install "git+https://github.com/chrischant3/Whitney.git@v0.4.0"
 whitney validate --target kilo --project-path . --evals-path evals
 whitney run --target kilo --model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY \
     --project-path . --evals-path evals --epochs 3

@@ -4,7 +4,7 @@ An agent run sends the whole conversation again with every step: the harness's t
 
 So the same evaluation can cost several times as much on a route that doesn't cache. These are 20 runs of a real evaluation, replayed for free. The prices are worked out from their token counts, not billed ([how it was measured](results/2026-12-24-shared-prompt-cache.md)):
 
-| Route | Whitney 0.3.0 | Now |
+| Route | Whitney 0.3.0 | 0.4.0 |
 |---|---|---|
 | Caches prompts | $0.103 a run | $0.059 a run |
 | Loses Kilo's cache marks on the way | $0.286 a run | $0.281 a run |

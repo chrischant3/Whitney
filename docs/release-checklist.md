@@ -78,7 +78,7 @@ Before a release with large changes, have a reviewer that didn't write them audi
 Sign the tag with your own key, as for approvals in CONSTRAINTS.md. Run this step in your own terminal: the Claude Code git workflow gate refuses every push from main, tags included.
 
 ```bash
-VERSION=0.3.0   # the version you are releasing
+VERSION=0.4.0   # the version you are releasing
 git tag -s "v$VERSION" -m "Whitney $VERSION"
 git push origin "v$VERSION"
 gh release create "v$VERSION" --verify-tag --title "Whitney $VERSION" --notes-file notes.md   # notes.md: the version's CHANGELOG section
