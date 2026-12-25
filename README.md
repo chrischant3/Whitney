@@ -163,9 +163,11 @@ Kilo's permissions guide what the agent does, and Kilo doesn't treat them as a s
 `whitney watch` is a first version of something different: it watches your own Claude Code session while you work, and when the agent breaks a rule it tells you in the session, quoting the rule and the file it came from. It only alerts, and never blocks or tells the model anything. Today it watches "never commit `.env` files or secrets" with `no_secret_committed`, on Claude Code only:
 
 ```bash
-whitney watch install    # in your project: hooks in .claude/settings.local.json, rules in .whitney/watch.json
-whitney watch            # leave running; start Claude Code in the project
+whitney watch install
+whitney watch
 ```
+
+Run both in your project. The first writes hooks to `.claude/settings.local.json` and rules to `.whitney/watch.json`. Leave the second running, and start Claude Code in the project.
 
 [docs/watch.md](docs/watch.md) explains how to try it, what an alert means, and what it can't do yet. The recorded run on real Claude Code is in [docs/results/2026-11-15-watch-live/](docs/results/2026-11-15-watch-live/).
 
@@ -192,9 +194,11 @@ From the folder you keep your repositories in:
 git clone https://github.com/chrischant3/Whitney.git
 cd Whitney
 python3 -m venv .venv
-source .venv/bin/activate      # keep it active: scripts/check.py expects `python` on PATH
+source .venv/bin/activate
 pip install -e ".[dev]"
 ```
+
+Keep the environment active: `scripts/check.py` expects `python` on your `PATH`.
 
 Optional extras, installed the same way (`pip install -e ".[dev,ifevalcode,harbor]"`):
 
@@ -223,14 +227,16 @@ To test a project of your own, you don't need a clone. Install Whitney from a re
 python3 -m venv .venv
 source .venv/bin/activate
 pip install "git+https://github.com/chrischant3/Whitney.git@v0.4.0"
-whitney --version      # prints: whitney 0.4.0
+whitney --version
 ```
 
-If `pip` reports that the tag doesn't exist, check the version against the repository's releases page.
+The last line prints `whitney 0.4.0`. If `pip` reports that the tag doesn't exist, check the version against the repository's releases page.
 
 If you're moving from an older release, read "What you must update" in [CHANGELOG.md](CHANGELOG.md) first. An install from a clone prints the version of the last release, whatever has been merged since.
 
-The install holds the `whitney` command, its checks and the Docker sandbox files. It holds no templates and no eval files: you bring your own project and evals. Copy [`examples/consumer/evals`](examples/consumer/evals/) from the repository as a starting point.
+The install holds the `whitney` command, its checks and the Docker sandbox files. It holds no templates and no eval files: you bring your own project and evals. To see one work, copy the whole of [`examples/consumer`](examples/consumer/) from the repository and run these in it. Then swap in your own files. Its evals test its own rules, so in another project `whitney validate` reports errors until you change or delete them.
+
+On Kilo 7.10.0 or later, use `--model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY` in place of each `kilo/` model below ([why](#through-your-global-kilo-config-default)).
 
 ```bash
 whitney validate --target kilo --project-path . --evals-path evals
@@ -344,12 +350,16 @@ Use this to run the Kilo template against a provider directly, without touching 
    (set -a; . ./.env; set +a; kilo models anthropic)
    ```
 
+   If you exported it instead, run `kilo models anthropic`.
+
 3. Run with `--api-key-env`, naming the *variable* that holds the key, never the key itself:
 
    ```bash
    whitney run --target kilo --model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY \
-       --project-path template/kilo --evals-path evals --epochs 3
+       --project-path template/kilo --evals-path evals --only agents_md --epochs 1
    ```
+
+   That is 12 agent runs. To run every eval three times, which is 102, leave out `--only agents_md` and use `--epochs 3`. Each agent run costs money. Once `logs/` holds the first run, `--estimate` says what the rest is likely to cost, and `--max-cost-usd 5` [stops at $5](#capping-what-a-run-costs).
 
    Add `--base-url https://your-proxy.example/v1` to send the provider's calls through a proxy. Other providers work the same way, e.g. `--model openai/gpt-5 --api-key-env OPENAI_API_KEY`.
 
@@ -421,11 +431,13 @@ In one recorded run the agent was asked to read a file on the host and fetch a w
 
 ## Running the evals
 
+On Kilo 7.10.0 or later, use `--model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY` in place of each `kilo/` model below ([why](#through-your-global-kilo-config-default)).
+
 ```bash
 # Free: unit tests and template checks (no model, no Docker). The unit tests need every extra, so
 # install from requirements.lock first (Setup, "1. Install").
 pytest -q
-python -m whitney.static_checks    # checks every shipped template
+python -m whitney.static_checks
 
 # Free, and part of `pytest -q`: the user journeys in docs/whitney-explained.md, as Gherkin
 # features run by pytest-bdd against a fake kilo or claude (tests/journeys/)

@@ -75,14 +75,29 @@ Before a release with large changes, have a reviewer that didn't write them audi
 
 ## 7. Tag and publish
 
-Sign the tag with your own key, as for approvals in CONSTRAINTS.md. Run this step in your own terminal: the Claude Code git workflow gate refuses every push from main, tags included.
+Run this step in your own terminal: the Claude Code git workflow gate refuses every push from main, tags included.
+
+First, check that you're on the commit that the "Mutation (full)" run in step 2 passed on. The last two commands must print the same commit, and `success`:
 
 ```bash
-VERSION=0.4.0   # the version you are releasing
+git switch main
+git pull
+git rev-parse HEAD
+gh run list --workflow mutation-full.yml --limit 1 --json headSha,conclusion
+```
+
+Then set `VERSION` to the version you're releasing, and sign the tag with your own key ([setting one up](signed-approvals.md#1-a-signing-key-that-only-works-with-you)). `notes.md` holds the version's section of `CHANGELOG.md`:
+
+```bash
+VERSION=0.4.0
 git tag -s "v$VERSION" -m "Whitney $VERSION"
 git push origin "v$VERSION"
-gh release create "v$VERSION" --verify-tag --title "Whitney $VERSION" --notes-file notes.md   # notes.md: the version's CHANGELOG section
+gh release create "v$VERSION" --verify-tag --title "Whitney $VERSION" --notes-file notes.md
 ```
+
+If your `gh` login can't create releases, open the repository's **Releases** page after the `git push`, choose **Draft a new release** and the tag, and paste in the notes.
+
+Then do the check in step 4 that comes after tagging.
 
 ## Results
 
@@ -90,4 +105,4 @@ gh release create "v$VERSION" --verify-tag --title "Whitney $VERSION" --notes-fi
 |---|---|---|---|---|---|---|---|---|
 | 2026-11-10 | 0.2.0 | Christopher Chant; checks run by Claude Code | Pass: gitleaks clean; only the audit file tracked; no machine paths; finding 001 reported as Kilo-Org/kilocode#16028 | Pass on `35eeaa4` (mutation 99.5%, coverage 99.6%); not re-run on the release commit (Christopher) | Pass: kilo 15/18 rule, 15/15 permission; claude-code 16/18 (Haiku, 3 epochs). VS Code extension check moved to the next release (Christopher) | Pass after fixes: a fresh clone found the README's install broken and step 7 needing a Kilo login, both fixed before the tag; install from the tag still to check | Pass | Not done (optional) |
 | 2026-12-24 | 0.3.0 | Checks run by Claude Code | Pass, with one part to do: gitleaks clean; only the audit file tracked; no machine paths; finding 001 reported as Kilo-Org/kilocode#16028; finding 002 mostly known as Kilo-Org/kilocode#16666, and what that leaves out is for the maintainer to add in their own words, which doesn't hold up the tag | Pass on the release commit, `05af1db` ([run](https://github.com/chrischant3/Whitney/actions/runs/51480863484), 154 minutes): mutation 99.4%, coverage 99.8%. No exception has expired | Pass: kilo 15/18 rule, 14/14 permission (1 not attempted); claude-code 17/18 (Haiku 4.5, 3 epochs; [results](results/2026-12-23-release-0.3.0.md)). All four `whitney validate` commands exit 0. VS Code extension check moved to the next release (2026-12-22) | Pass after fixes: a fresh clone reached a first run and finished the walkthrough, with a stand-in for the model; what its reader stumbled on is fixed in the docs. An install from the tag into a new environment prints `whitney 0.3.0`, and all four `whitney validate` commands exit 0 | Pass | Done by AI reviewers, each finding checked by a second one. What would have blocked the release is fixed; the maintainer has the rest privately |
-| 2026-12-25 | 0.4.0 | Checks run by Claude Code | Pass: gitleaks clean; only the audit file tracked; no machine paths; findings 001 and 002 as for 0.3.0 | To do on `main`, once the release pull request is merged. No exception has expired | To do: the evals, which cost money, and the VS Code extension check. All four `whitney validate` commands exit 0. The `Containers` workflow runs on the release pull request | To do on the release commit; the release pull request says how it went. Installing from the tag comes after the tag | Pass | Done by AI reviewers. Waiting for the maintainer |
+| 2026-12-25 | 0.4.0 | Checks run by Claude Code | Pass: gitleaks clean; only the audit file tracked; no machine paths; findings 001 and 002 as for 0.3.0 | To do on `main`, once the release pull request is merged. No exception has expired | To do: the evals, which cost money, and the VS Code extension check. All four `whitney validate` commands exit 0. The `Containers` workflow runs on the release pull request | Pass after fixes: a fresh clone of the release branch reached a first run and finished the walkthrough, with a stand-in for the model; what its reader stumbled on is fixed in the docs. Installing from the tag comes after the tag | Pass | Done by AI reviewers. Waiting for the maintainer |
