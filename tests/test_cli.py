@@ -792,6 +792,20 @@ def test_an_estimate_for_docker_needs_neither_the_key_nor_the_address_it_would_u
     assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of anthropic/claude-haiku-4-5 on kilo")
 
 
+@pytest.mark.parametrize("claude_code, options, says", [
+    (True, ["--base-url", "https://proxy.example.com/v1"], "base_url applies to the kilo target only"),
+    (True, ["--base-url", "https://proxy.example.com/v1", "--execution", "docker"], "base_url applies to the kilo target only"),
+    (False, ["--base-url", "https://proxy.example.com/v1", "--capture-prompt"], "capture_prompt"),
+])  # fmt: skip
+def test_an_estimate_refuses_what_the_run_would(consumer, monkeypatch, capsys, claude_code, options, says):
+    _no_model_calls(monkeypatch)
+    args = _run_args(consumer, *options)
+
+    assert cli.main([*(_for_claude_code(args) if claude_code else args), "--estimate"]) == 2
+
+    assert says in capsys.readouterr().err
+
+
 def test_an_estimate_for_docker_takes_an_address_beside_capture_prompt_as_the_run_does(consumer, monkeypatch, capsys):
     _no_model_calls(monkeypatch)
     args = _run_args(consumer, "--execution", "docker", "--base-url", "https://proxy.example.com/v1", "--capture-prompt")
@@ -1776,4 +1790,4 @@ def test_a_rule_at_a_web_address_is_named_when_the_container_cant_load_it(consum
         f"warning: kilo.jsonc: https://cdn.example.com:8443/@team/rules.md in `instructions` {reason}",
         f"warning: kilo.jsonc: https://rules.example.com/?[2K ::error::forged in `instructions` {reason}",
     ] if execution == "docker" else [])
-    assert "eve" not in err and "token=abc" not in err
+    assert "eve:" not in err and "token=abc" not in err

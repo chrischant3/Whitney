@@ -548,8 +548,8 @@ def estimate(args: argparse.Namespace) -> str:
     _check_paths(args.project_path, args.evals_path, args.constraints)
     selected, _, _ = _validated(args, found)
     # A Docker task is built with the model's key, which a count doesn't need. A local one has as many samples, and
-    # doesn't look for a key, but refuses an address beside --capture-prompt, which Docker takes.
-    counted = argparse.Namespace(**vars(args) | {"execution": "local", "base_url": None})
+    # doesn't look for a key, but refuses --capture-prompt beside an address, which Docker takes.
+    counted = argparse.Namespace(**vars(args) | {"execution": "local", "capture_prompt": False}) if args.execution == "docker" else args
     samples = [len(task.dataset) for task in _tasks(selected, counted, version=None)]
     runs = args.epochs * sum(min(count, args.limit or count) for count in samples)
     return render_estimate(runs, _earlier_logs(args), target=args.target, model=args.model, log_dir=str(args.log_dir))
