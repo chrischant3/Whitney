@@ -127,6 +127,7 @@ NOT_STAGED_LIMIT = 50
 IGNORED_REASON = "Claude Code doesn't read AGENTS.md beside a CLAUDE.md"
 LOCAL_REASON = "personal and not committed; on its owner's machine it also stops Claude Code reading AGENTS.md"
 UNSAFE_REASON = "a symlink or outside the project"
+ENV_REASON = "a .env file, which is never staged"
 REST_REASON = f"rest of {CLAUDE_CODE_DIR}/"
 WHOLE_REASON = "a symlink, or can't be read"
 SETTINGS_KEY_REASON = f"only the {CLAUDE_PERMISSIONS} block of the settings is staged"
@@ -266,15 +267,20 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
 
     files_at_root = (*ROOT_INSTRUCTIONS, *config_paths, *KILO_LEGACY_RULE_FILES, KILO_MODES_FILE)
     paths = {relative for relative in files_at_root if _is_kilo_file(root, relative, evals)}
-    skill_files, left_out = set(), []
-    folders = [f"{config_dir}/{directory}" for config_dir in KILO_CONFIG_DIRS for directory in KILO_ASSET_DIRS]
-    for folder in (*folders, *KILO_SKILL_DIRS):
-        found = {f"{folder}/{relative}" for relative, _ in _walk_files(root / folder, root, evals)}
+    skill_files, left_out, passed_by = set(), [], []
+    folders = [*(f"{config_dir}/{directory}" for config_dir in KILO_CONFIG_DIRS for directory in KILO_ASSET_DIRS), *KILO_SKILL_DIRS]
+    folders_of_md = [*KILO_RULE_DIRS, *KILO_WORKFLOW_DIRS]
+    for relative in (*ROOT_INSTRUCTIONS, *CONFIG_PATHS, *KILO_LEGACY_RULE_FILES, KILO_MODES_FILE, *folders, *folders_of_md):
+        if (link := _first_link(root, relative)) and not _under(link, evals):
+            passed_by.append(link)
+    for folder in folders:
+        found = {f"{folder}/{relative}" for relative, _ in _walk_files(root / folder, root, evals, passed_by)}
         secret = {relative for relative in found if _is_secret_asset(relative)}
         left_out += [(relative, SECRET_IMPORT_REASON) for relative in secret]
         (skill_files if folder in KILO_SKILL_FOLDERS else paths).update(found - secret)
-    for folder in (*KILO_RULE_DIRS, *KILO_WORKFLOW_DIRS):
-        paths.update(_direct_md_files(root, folder, evals))
+    for folder in folders_of_md:
+        paths.update(_direct_md_files(root, folder, evals, passed_by))
+    left_out += [(path.relative_to(root).as_posix(), UNSAFE_REASON if path.is_symlink() else ENV_REASON) for path in passed_by]
 
     files = {}
     for relative in sorted(paths | skill_files):
@@ -883,15 +889,18 @@ def _claude_code_assets(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[
 
     A folder that is a symlink, or under one, holds nothing to stage, and
     files_not_staged names it. One that can't be read is left out whole and
-    named, as is a file that isn't UTF-8 or is named like a key or a login.
+    named, as is a link in one, and a file that isn't UTF-8 or is named like a
+    key or a login. A .env file is left out without being named.
     """
     files, left_out = {}, []
     for folder in CLAUDE_CODE_ASSET_DIRS:
+        passed_by = []
         try:
-            found = list(_walk_files(root / folder, root, evals))
+            found = list(_walk_files(root / folder, root, evals, passed_by))
         except OSError:
             left_out.append((f"{folder}/", WHOLE_REASON))
             continue
+        left_out += [(path.relative_to(root).as_posix(), UNSAFE_REASON) for path in passed_by if path.is_symlink()]
         for relative, path in found:
             if _is_secret_asset(relative):
                 left_out.append((f"{folder}/{relative}", SECRET_IMPORT_REASON))
@@ -995,10 +1004,12 @@ def files_renamed(target: str, project_dir: Path, staged: dict[str, str]) -> dic
 def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None = None) -> list[str]:
     """Name what the project holds for `target`'s harness that its loader leaves out, for the report.
 
-    For kilo: each file in a skill folder that isn't UTF-8 text, each file in
-    one of its folders that is named like a key or a login, and each config's
-    skills.paths and entries that run a command, named "<config>: skills.paths"
-    and "<config>: formatter.<name>". For claude-code: each of
+    For kilo: each symlink where the loader looks for a file or a folder, or
+    inside one of its folders (but not one an `instructions` pattern matches),
+    each .env file in those folders, each file in a skill folder that isn't
+    UTF-8 text, each file in one of its folders that is named like a key or a
+    login, and each config's skills.paths and entries that run a command, named
+    "<config>: skills.paths" and "<config>: formatter.<name>". For claude-code: each of
     CLAUDE_CODE_ROOT_FILES, .claude/CLAUDE.md and .claude/AGENTS.md that
     exists but wasn't staged (see load_claude_code_project_files), each
     `@path` import left out, named "<importing file>: @<path>" as written,
@@ -1007,9 +1018,9 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
     file. A symlinked entry is named without being followed. A .claude/
     that is a symlink, or that can't be read, is named as a whole, so
     nothing it points to is listed. .claude/skills/ and .claude/agents/ are
-    staged, so they're named only for what was left out: a file that isn't
-    UTF-8 text, or is named like a key or a login, by its path, and a folder
-    that is a symlink or can't be read.
+    staged, so they're named only for what was left out: a symlink in one, a
+    file that isn't UTF-8 text, or is named like a key or a login, by its path,
+    and a folder that is a symlink or can't be read.
     Outside those two folders only names are read, never contents.
 
     Args:
@@ -1043,7 +1054,7 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
 
     Returns:
         {name: short reason} for every name files_not_staged lists except a
-        last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON,
+        last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON, UNSAFE_REASON, ENV_REASON,
         SECRET_IMPORT_REASON, KILO_SETTINGS_REASON and COMMAND_CONFIG_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
         UNSAFE_REASON, REST_REASON, WHOLE_REASON, NOT_UTF8_REASON, OUTSIDE_IMPORT_REASON,
         ABSOLUTE_IMPORT_REASON, ENV_IMPORT_REASON, CONFIG_IMPORT_REASON, GIT_IMPORT_REASON, SECRET_IMPORT_REASON and
@@ -1191,28 +1202,32 @@ def set_external_directory(files: dict[str, str], action: str) -> dict[str, str]
     return updated
 
 
-def _walk_files(root: Path, allowed_root: Path, evals: "_EvalsFolder | None" = None):
+def _walk_files(root: Path, allowed_root: Path, evals: "_EvalsFolder | None" = None, passed_by: list[Path] | None = None):
     """Yield (path relative to `root`, path) for each safe regular file under `root`, in path order.
 
     Nothing is reached through a symlink, and the excluded folders and the
-    evals folder are never looked in.
+    evals folder are never looked in. Each symlink and .env file under `root`
+    is added to `passed_by`, for the report to name.
     """
+    passed_by = [] if passed_by is None else passed_by
     allowed_root = allowed_root.resolve()
     if not root.is_dir() or _linked_below(allowed_root, root) or _under(root, evals):
         return
     if not root.resolve().is_relative_to(allowed_root):
         return
-    for path in sorted(_tree_files(root, evals)):
-        if _is_safe_file(path) and path.resolve().is_relative_to(allowed_root):
+    for path in sorted(_tree_files(root, evals, passed_by)):
+        if not _is_safe_file(path):
+            passed_by.append(path)
+        elif path.resolve().is_relative_to(allowed_root):
             yield path.relative_to(root).as_posix(), path
 
 
-def _tree_files(directory: Path, evals: "_EvalsFolder | None"):
+def _tree_files(directory: Path, evals: "_EvalsFolder | None", passed_by: list[Path]):
     for child in _folder_entries(directory, evals):
         if child.is_symlink():
-            continue
-        if child.is_dir():
-            yield from _tree_files(child, evals)
+            passed_by.append(child)
+        elif child.is_dir():
+            yield from _tree_files(child, evals, passed_by)
         elif child.is_file():
             yield child
 
@@ -1315,16 +1330,24 @@ def _is_evals(folder: Path, evals: "_EvalsFolder") -> bool:
     return (info.st_dev, info.st_ino) == evals.identity
 
 
-def _direct_md_files(root: Path, folder: str, evals: "_EvalsFolder | None") -> list[str]:
-    """The project-relative paths of the files Kilo reads from a rules or workflows `folder`: regular *.md files directly in it."""
+def _direct_md_files(root: Path, folder: str, evals: "_EvalsFolder | None", passed_by: list[Path]) -> list[str]:
+    """The project-relative paths of the files Kilo reads from a rules or workflows `folder`: regular *.md files directly in it.
+
+    Each *.md that is a symlink is added to `passed_by`, for the report to name.
+    """
     directory = root / folder
     if not directory.is_dir() or _linked_below(root, directory) or _under(directory, evals):
         return []
-    return [
-        f"{folder}/{path.name}"
-        for path in sorted(directory.iterdir())
-        if path.name.endswith(".md") and _is_project_file(root, f"{folder}/{path.name}") and _is_safe_file(path)
-    ]
+    documents = [path for path in sorted(directory.iterdir()) if path.name.endswith(".md")]
+    passed_by += [path for path in documents if path.is_symlink()]
+    return [f"{folder}/{path.name}" for path in documents if _is_project_file(root, f"{folder}/{path.name}") and _is_safe_file(path)]
+
+
+def _first_link(root: Path, relative: str) -> Path | None:
+    """The symlink that keeps `relative` from being staged, the file or a folder above it, or None if there is none or nothing is there."""
+    path = root / relative
+    links = [part for part in (path, *path.parents) if part != root and part.is_relative_to(root) and part.is_symlink()]
+    return links[-1] if links and _is_present(path) else None
 
 
 def _linked_below(root: Path, path: Path) -> bool:

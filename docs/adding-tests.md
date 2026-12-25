@@ -1144,7 +1144,8 @@ So a rule that a hook enforces for your team can look weaker in the results than
 
 The report's "Not Staged" table names each file the runs didn't use, with a short reason after it:
 - an `AGENTS.md` beside a `CLAUDE.md` ("Claude Code doesn't read AGENTS.md beside a CLAUDE.md");
-- an instruction file that is "a symlink or outside the project";
+- an instruction file that is "a symlink or outside the project", and any other symlink the loader passed by: in a skill or agent folder or, on `kilo`, in place of a config, a rules file or one of the folders it reads (but not one that an `instructions` pattern matches);
+- on `kilo`, a `.env` file in one of those folders: "a .env file, which is never staged";
 - `CLAUDE.local.md`;
 - a file in `.claude/skills/` or `.claude/agents/` that is named like a key or a login: "its name looks like a key's or a login's, and a staged file is copied into the run's log";
 - each key of `.claude/settings.json` other than `permissions`, as `.claude/settings.json (<key>)`: "only the permissions block of the settings is staged", or, for `hooks`, "hooks run commands, so only the permissions block of the settings is staged";
