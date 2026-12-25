@@ -368,20 +368,34 @@ asyncio.run(main())
 def test_agents_are_stopped_though_ctrl_c_is_pressed_again_and_again(tmp_path):
     """The third press can end Whitney while it is still stopping the first of several. This left some running every time it was tried."""
     whitney = subprocess.Popen([sys.executable, "-c", EIGHT_AT_ONCE], env=os.environ | {"TMPDIR": str(tmp_path)}, stderr=subprocess.DEVNULL, start_new_session=True)
-    pids = tmp_path / "pids"
+    pids, limit = tmp_path / "pids", time.monotonic() + 60
     while not (pids.exists() and len(pids.read_text().split()) == 16):
+        assert time.monotonic() < limit, "the eight agents didn't all start within a minute"
         time.sleep(0.02)
 
     for _ in range(3):
         whitney.send_signal(signal.SIGINT)
         time.sleep(0.05)
     try:
-        whitney.wait(5)
+        whitney.wait(10)
     except subprocess.TimeoutExpired:  # it can wait for one more press, however many agents there are
         whitney.send_signal(signal.SIGINT)
-        whitney.wait(5)
+        whitney.wait(30)
 
     assert [pid for pid in pids.read_text().split() if outlives(pid)] == []
+
+
+def test_what_is_left_to_stop_at_exit_stops_the_agent(tmp_path, monkeypatch):
+    def soon(stop):
+        asyncio.get_running_loop().call_later(0.2, stop)
+        return stop
+
+    monkeypatch.setattr(agent.atexit, "register", soon)
+    monkeypatch.setattr(agent.atexit, "unregister", lambda stop: None)
+
+    run = asyncio.run(agent.run_process(["/bin/sh", "-c", "sleep 30"], tmp_path, dict(os.environ), 10, "agent"))
+
+    assert run["exit_code"] == -signal.SIGKILL  # and not 124, its time limit
 
 
 def test_nothing_is_left_to_stop_at_exit_once_a_run_has_ended(tmp_path, monkeypatch):

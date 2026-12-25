@@ -30,7 +30,7 @@ import test_cli
 from deletes import remove_tree
 from test_cli import FOLLOWS, PRICED, VERSION_LINE, _eval_file, _fake_kilo, _for_claude_code, _passing_log, _report, _run_args
 from test_stopping_a_harness import outlives
-from whitney import cli
+from whitney import cli, pace
 
 consumer = test_cli.consumer  # the same project and evals as test_cli's runs
 
@@ -76,8 +76,10 @@ def stopping(consumer, monkeypatch, signals, short_home):
     monkeypatch.setattr(cli, "refused_credential", lambda *args, **kwargs: None)  # so that key isn't sent to Anthropic
     started, tool = consumer.root / "started", consumer.root / "tool"
 
-    def stop(signum, *extra, during=1, target="kilo", main=cli.main):
+    def stop(signum, *extra, during=1, and_after=False, target="kilo", main=cli.main):
         """Run `main`, send `signum` once run number `during` is under way, and say what happened.
+
+        With `and_after`, every run from that one on hangs. Runs that start together can't tell which of them is which.
 
         Returns:
             code: what `main` returned, or "KeyboardInterrupt".
@@ -87,8 +89,8 @@ def stopping(consumer, monkeypatch, signals, short_home):
         started.unlink(missing_ok=True)
         tool.unlink(missing_ok=True)
         hang = (
-            f'echo $$ >> "{started}"\nif [ "$(wc -l < "{started}")" -eq {during} ]; '
-            f'then sleep {HANGS_FOR} & echo $! > "{tool}"; wait; fi\n'
+            f'echo $$ >> "{started}"\nif [ "$(wc -l < "{started}")" {"-ge" if and_after else "-eq"} {during} ]; '
+            f'then sleep {HANGS_FOR} & echo $! >> "{tool}"; wait; fi\n'
         )
         folder = _fake_kilo(consumer.root, PRICED.replace(VERSION_LINE, VERSION_LINE + hang))
         shutil.copy(folder / "kilo", folder / "claude")
@@ -115,7 +117,7 @@ def stopping(consumer, monkeypatch, signals, short_home):
             finished.set()
             sender.join()
         pids = started.read_text().split()
-        interrupted = {"harness": pids[during - 1], "tool": tool.read_text().strip()}
+        interrupted = {"harness": pids[during - 1], "tool": tool.read_text().split()[0]}
         return SimpleNamespace(code=code, started=len(pids), left=[name for name, pid in interrupted.items() if outlives(pid)])
 
     return stop
@@ -568,16 +570,19 @@ def test_whitney_loads_where_there_are_no_such_signals_at_all():
     assert (done.returncode, done.stderr) == (0, "")
 
 
-def test_ctrl_c_stops_every_run_of_a_run_that_has_all_its_tasks_going_and_reports_them(stopping, consumer):
-    done = stopping(signal.SIGINT, "--max-samples", "auto", "--epochs", "4", "--log-dir", "all", during=6)
+def test_ctrl_c_stops_every_run_of_a_run_that_has_all_its_tasks_going_and_reports_them(stopping, consumer, monkeypatch):
+    monkeypatch.setattr(pace, "room", lambda: 4)  # so when the sixth starts, two have finished
+
+    done = stopping(signal.SIGINT, "--max-samples", "auto", "--epochs", "4", "--log-dir", "all", during=6, and_after=True)
 
     assert (done.code, done.left) == (1, [])
     assert done.started < 16  # two variants of two scenarios, four times each
-    assert [pid for pid in (consumer.root / "started").read_text().split() if outlives(pid)] == []  # nor any beside it
+    pids = [pid for name in ("started", "tool") for pid in (consumer.root / name).read_text().split()]
+    assert [pid for pid in pids if outlives(pid)] == []  # nor any beside it
     report = _report(consumer)
     assert "of 2 tasks: interrupted" in report
     logs = [cli.read_eval_log(info.name) for info in cli.list_eval_logs(str(consumer.root / "all"))]
     assert {log.eval.metadata["variant"] for log in logs} == {"no_rules", "template"}
     made = sum(len(log.samples or []) for log in logs)
-    assert made > 4  # some had finished, and at least one was in progress
+    assert made >= 6  # some had finished, and at least one was in progress
     assert f"These {made} agent runs cost" in report  # all of them, whichever task they were in

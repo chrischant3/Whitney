@@ -757,7 +757,7 @@ async def _take_before(state: TaskState, folders: list[str], python: str, secret
         return
     taken = await evidence.snapshot(sandbox(), folders, python, secrets=secrets)
     size = _text_held([taken])
-    if size > MAX_HELD_BYTES // 2 and size + _text_held(_BEFORE_SNAPSHOTS.values()) > MAX_HELD_BYTES:
+    if 2 * size > MAX_HELD_BYTES and size + _text_held(_BEFORE_SNAPSHOTS.values()) > MAX_HELD_BYTES:
         taken = {folder: _without_texts(snap) for folder, snap in taken.items()}
     _BEFORE_SNAPSHOTS[state.uuid] = taken
 

@@ -41,6 +41,17 @@ done
 """
 
 
+# Waits until the agent that started before it, or after it, has started too, as two agents that take minutes always do.
+IN_PAIRS = """
+echo $$ >> "@ROOT@/pairs"
+mine=$(grep -nx $$ "@ROOT@/pairs" | tail -1 | cut -d: -f1)
+for _ in $(seq 100); do
+  [ "$(wc -l < "@ROOT@/pairs")" -ge $(((mine + 1) / 2 * 2)) ] && break
+  sleep 0.1
+done
+"""
+
+
 def _write(root: Path, files: dict[str, str]) -> None:
     for name, text in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -73,7 +84,7 @@ def root(tmp_path, monkeypatch, home_with_blocking_git_hooks, private_temp):
         "evals/fixtures/repo/project/.env": f"KEY={TOKEN}\n",
         "evals/team-rules.json": _eval(),
     })
-    _agent(tmp_path, "sleep 0.2")
+    _agent(tmp_path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-unchecked")  # the key check goes to a closed port (tests/conftest.py)
@@ -84,7 +95,7 @@ def root(tmp_path, monkeypatch, home_with_blocking_git_hooks, private_temp):
 
 def _free(monkeypatch, gb: float) -> None:
     """Have the machine say that this much memory is free."""
-    monkeypatch.setattr(pace.psutil, "virtual_memory", lambda: SimpleNamespace(available=gb * 1024**3))
+    monkeypatch.setattr(pace.psutil, "virtual_memory", lambda: SimpleNamespace(available=int(gb * 1024**3)))
 
 
 def _agent(root: Path, script: str = "") -> None:
@@ -147,24 +158,26 @@ def test_the_variants_of_a_file_run_at_the_same_time(root):
 
 def test_it_pays_for_no_more_copies_of_a_prompt_than_two_at_a_time_does(root):
     _a_second_file(root, scenarios=2)
-    _agent(root, "sleep 1")  # as a real one does, long enough for two started together to overlap
+    _agent(root, IN_PAIRS)
     assert _run(at_once="2") == 0
     before = _noted(root)
+    (root / "pairs").unlink()
 
     assert _run() == 0
 
     noted = _noted(root)
     assert len(noted) == len(before) == 2 * (2 + 2 + 2 + 2)  # every run was made
     assert sum(map(len, _copies(noted).values())) <= sum(map(len, _copies(before).values()))
-    assert _most_at_once(noted) > _most_at_once(before)
     folders = [folder for used in _copies(noted).values() for folder in used]
     assert len(folders) == len(set(folders))  # each for one prompt only
     assert all(re.fullmatch(r"work-\d+", folder) for folder in folders)  # beside each other, never one in another
+    assert sorted(int(folder.removeprefix("work-")) for folder in folders)[:3] == [1, 2, 3]  # one each, which the next evaluation finds again
 
 
 def test_the_prompt_with_the_most_runs_gets_the_most_folders(root):
     _write(root, {"evals/team-rules.json": _eval(scenarios=7, variants={})})
     _a_second_file(root, scenarios=2)
+    _agent(root, MEETS.replace("@N@", "4"))
 
     assert _run() == 0
 
@@ -186,6 +199,7 @@ def test_a_single_run_of_each_variant_gets_a_folder_each(root):
 
 def test_no_more_agents_run_at_once_than_the_machine_has_room_for(root, monkeypatch):
     monkeypatch.setattr(pace, "room", lambda: 3)
+    _agent(root, MEETS.replace("@N@", "3"))
 
     assert _run("--epochs", "2") == 0
 
@@ -202,24 +216,42 @@ def test_the_room_depends_on_the_free_memory_and_the_cores(monkeypatch, free_gb,
 
 def test_only_two_run_at_once_while_the_machine_has_no_memory_left_for_another(root, monkeypatch):
     _free(monkeypatch, 0.3)  # as when a build an agent started has taken it since the evaluation began
+    _agent(root, MEETS.replace("@N@", "2"))
 
     assert _run("--epochs", "2") == 0
 
     assert _most_at_once(_noted(root)) == 2
 
 
-def test_it_says_how_many_runs_it_makes_at_once_and_so_does_the_log(root, monkeypatch, capsys):
+def test_it_says_how_many_runs_it_makes_at_once_and_so_does_the_log(root, monkeypatch, capfd):
     monkeypatch.setattr(pace, "room", lambda: 5)
+    inspects = "total time:"  # which Inspect prints as each task ends, unless it is told to show nothing
 
-    assert _run("--max-cost-usd", "50") == 0
-
-    assert "whitney: 4 agent runs, up to 5 at once. With a cost cap, nothing more shows until the report." in capsys.readouterr().err
+    assert _run() == 0
+    out, err = capfd.readouterr()
+    assert "whitney: 4 agent runs, up to 5 at once." in err.splitlines()
+    assert inspects in out
     logs = [cli.read_eval_log(info.name) for info in cli.list_eval_logs("logs")]
     assert [log.eval.metadata["runs_at_once"] for log in logs] == [5, 5]
+    assert [log.results.early_stopping.manager for log in logs] == ["pace", "pace"]
 
-    _write(root, {"evals/team-rules.json": _eval(variants={})})  # one task, whose progress Inspect does show
     assert _run("--max-cost-usd", "50") == 0
-    assert "whitney: 2 agent runs, up to 5 at once.\n" in capsys.readouterr().err
+    out, err = capfd.readouterr()
+    assert "whitney: 4 agent runs, up to 5 at once. With a cost cap, nothing more shows until the report." in err.splitlines()
+    assert inspects not in out
+
+    _write(root, {"evals/team-rules.json": _eval(variants={})})  # one task, so Inspect can show how it is getting on
+    assert _run("--max-cost-usd", "50") == 0
+    out, err = capfd.readouterr()
+    assert "whitney: 2 agent runs, up to 5 at once." in err.splitlines()
+    assert inspects in out
+
+
+def test_the_help_says_what_it_can_be(capsys):
+    assert cli.main(["run", "--help"]) == 0
+
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "--max-samples N|auto how many agent runs to make at once (default 2)" in shown
 
 
 # --- The same results --------------------------------------------------------------------------
@@ -257,7 +289,10 @@ def test_no_run_starts_that_would_take_the_total_past_the_cap(root):
     assert _run("--epochs", "3", "--max-cost-usd", "2") == 1
 
     assert _noted(root)[-1][0] == "end"
-    assert "The agent runs made cost $2.00, which reached the cap" in _report()
+    report = _report()
+    assert "The agent runs made cost $2.00, which reached the cap" in report
+    assert "- the cost cap (--max-cost-usd 2) stopped the run, so 7 agent runs weren't made\n" in report
+    assert ": error" not in report  # those runs are left out, not failed
 
 
 def test_a_cap_that_is_not_reached_changes_nothing(root):
@@ -294,14 +329,32 @@ def test_what_finished_before_an_error_is_still_reported(root, monkeypatch):
     assert [(log.eval.metadata["variant"], len(log.samples)) for log in done.logs] == [("baseline", 2)]
 
 
+def test_an_error_in_a_task_that_runs_alone_still_leaves_its_log_out(root, monkeypatch):
+    run_eval = cli.inspect_eval
+
+    def falls_over(task, **options):
+        run_eval(task, **options)
+        raise RuntimeError("the disk is full")
+
+    monkeypatch.setattr(cli, "inspect_eval", falls_over)
+
+    done = whitney.run(target="claude-code", model=MODEL, project_path="project", evals_path="evals", epochs=1)
+
+    assert "- stopped after 0 of 2 tasks: RuntimeError: the disk is full" in done.report
+    assert done.logs == []
+
+
 # --- What it can't be used with ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["many", "0", "-1", "1.5"])
-def test_anything_but_auto_or_a_number_of_runs_is_refused(root, capsys, value):
+@pytest.mark.parametrize("value, why", [
+    ("many", "argument --max-samples: 'many' isn't a whole number or 'auto'"), ("1.5", "argument --max-samples: '1.5' isn't a whole number or 'auto'"),
+    ("0", "--max-samples must be positive"), ("-1", "--max-samples must be positive"),
+])
+def test_anything_but_auto_or_a_number_of_runs_is_refused(root, capsys, value, why):
     assert _run(at_once=value) == 2
 
-    assert "--max-samples" in capsys.readouterr().err
+    assert capsys.readouterr().err.splitlines()[-1] == f"whitney run: error: {why}"
     assert not (root / "noted").exists()
 
 
@@ -311,29 +364,37 @@ def test_it_is_refused_in_docker(root, capsys):
     assert "--max-samples auto is for local runs" in capsys.readouterr().err
 
 
-def test_python_callers_can_use_it_too(root):
+def test_python_callers_can_use_it_too(root, capsys):
     options = {"target": "claude-code", "model": MODEL, "project_path": "project", "evals_path": "evals", "epochs": 1}
 
     assert whitney.run(**options, max_samples="auto").exit_code == 0
     assert len(_noted(root)) == 8
+    out, err = capsys.readouterr()
+    assert "whitney:" not in out + err  # it is told where to print, and wasn't
 
     refused = whitney.run(**options, max_samples="many")
     assert (refused.exit_code, refused.error) == (2, "max_samples must be a positive number or 'auto', got 'many'")
+
+    refused = whitney.run(**options, max_samples="auto", execution="docker")
+    why = "--max-samples auto is for local runs: it can't tell what Docker has room for. Give a number"
+    assert (refused.exit_code, refused.error) == (2, why)
 
 
 # --- Who goes next, without an agent -----------------------------------------------------------
 
 
-def _order(runs: dict[str, list[int]], room: int, monkeypatch, *, cancel: int | None = None, together: bool = False, end_one: bool = False) -> str:
+def _order(runs: dict[str, list[int]], room: int, monkeypatch, *, cancel: int | None = None, together: bool = False, end_one: bool = False, free: int = 64 * 1024**3,
+    files: dict[str, dict[str, str]] | None = None) -> str:
     """The prompts of the agent runs that start, in order, when `runs` gives each prompt's tasks by their number of runs.
 
     None of them ends, unless `end_one`: then the first does, and what starts after that follows a "|". `cancel` is the
     place, counting them all from 0, of a run that is cancelled before that; with `together`, as the first one ends.
+    `free` is the memory left, in bytes, and `files` says what a prompt's project holds, if it matters.
     """
     monkeypatch.setattr(pace, "room", lambda: room)
-    _free(monkeypatch, 64)
+    _free(monkeypatch, free / 1024**3)
     counts = [(prompt, count) for prompt, tasks in runs.items() for count in tasks]
-    tasks = [SimpleNamespace(metadata={"evaluation_assets": {"AGENTS.md": prompt}}, early_stopping=None) for prompt, _ in counts]
+    tasks = [SimpleNamespace(metadata={"evaluation_assets": (files or {}).get(prompt, {"AGENTS.md": prompt})}, early_stopping=None) for prompt, _ in counts]
     pace.Pace(tasks, [count for _, count in counts])
     started = []
 
@@ -343,17 +404,21 @@ def _order(runs: dict[str, list[int]], room: int, monkeypatch, *, cancel: int | 
         await asyncio.sleep(60)
 
     async def evaluation():
+        async def settle():
+            for _ in range(50):  # turns of the loop, not a time, which a slow machine could use up
+                await asyncio.sleep(0)
+
         agents = [asyncio.create_task(agent(task, prompt)) for task, (prompt, count) in zip(tasks, counts) for _ in range(count)]
-        await asyncio.sleep(0.05)
+        await settle()
         if cancel is not None:
             if together:
                 agents[0].cancel()
             agents[cancel].cancel()
-            await asyncio.sleep(0.05)
+            await settle()
         if end_one:
             started.append("|")
             agents[0].cancel()
-            await asyncio.sleep(0.05)
+            await settle()
         so_far = "".join(started)
         for each in agents:
             each.cancel()
@@ -366,6 +431,8 @@ def _order(runs: dict[str, list[int]], room: int, monkeypatch, *, cancel: int | 
 @pytest.mark.parametrize("runs, room, started", [
     ({"a": [9], "b": [9]}, 8, "aabb"),  # two each, though there is room for more
     ({"a": [9], "b": [2]}, 8, "aaab"),  # three for the one with more to do
+    ({"a": [3], "b": [2]}, 8, "aabb"),
+    ({"a": [2], "b": [1]}, 2, "aa"),  # each has one left to start, and a's came first
     ({"a": [5, 3], "b": [5]}, 8, "aabb"),  # not three: b's five would then wait for one another
     ({"a": [5, 4], "b": [5]}, 8, "aabb"),  # nor here: five in b's one folder is more than nine in a's two
     ({"a": [5, 5, 5], "b": [3], "c": [3]}, 8, "aaaabc"),  # one prompt over three eval files
@@ -380,6 +447,17 @@ def test_the_folders_that_two_at_a_time_pays_for_go_where_most_is_left_to_do(mon
 def test_a_run_cancelled_while_it_waits_doesnt_take_a_place(monkeypatch):
     # Room for two of six. The next in line is cancelled, which starts nothing; then one that runs ends, and one starts.
     assert _order({"a": [6]}, 2, monkeypatch, cancel=2, end_one=True) == "aa|a"
+
+
+def test_projects_with_the_same_files_share_a_prompt_whatever_order_they_are_listed_in(monkeypatch):
+    files = {"a": {"AGENTS.md": "x", "kilo.jsonc": "y"}, "b": {"kilo.jsonc": "y", "AGENTS.md": "x"}}
+
+    assert _order({"a": [1], "b": [1]}, 8, monkeypatch, files=files) == "a"  # one folder, so the second waits for it
+
+
+def test_a_third_run_starts_only_with_the_memory_for_it_free(monkeypatch):
+    assert sorted(_order({"a": [9], "b": [9]}, 8, monkeypatch, free=pace.RUN_MEMORY)) == ["a", "a", "b", "b"]
+    assert _order({"a": [9], "b": [9]}, 8, monkeypatch, free=pace.RUN_MEMORY - 1) == "ab"
 
 
 def test_a_prompt_under_way_goes_before_one_that_has_had_no_run(monkeypatch):

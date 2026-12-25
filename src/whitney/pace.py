@@ -33,10 +33,10 @@ def room() -> int:
     An overloaded machine would do worse than run slowly: runs would reach their time limit and count as inconclusive.
     """
     fits = min(_free_memory() // RUN_MEMORY, os.cpu_count() or FEWEST_RUNS, MOST_RUNS)
-    return max(FEWEST_RUNS, int(fits))
+    return max(FEWEST_RUNS, fits)
 
 
-def _free_memory() -> float:
+def _free_memory() -> int:
     return psutil.virtual_memory().available
 
 
@@ -59,7 +59,7 @@ class Pace:
         self._waiting: dict[str, list[asyncio.Future]] = defaultdict(list)
         self._begun: set[str] = set()
         paid_for: Counter[str] = Counter()
-        for task, count in zip(tasks, runs, strict=True):
+        for task, count in zip(tasks, runs):
             prompt = _prompt(task)
             self._unstarted[prompt] += count
             paid_for[prompt] = max(paid_for[prompt], min(count, FOLDERS_EACH))

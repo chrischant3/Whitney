@@ -61,8 +61,10 @@ def test_a_run_has_the_same_home_whichever_run_beside_it_makes_one_first():
 def test_a_run_told_which_numbers_to_use_uses_only_those():
     token = steady_folders.NUMBERS.set((2, 3))
     try:
-        with SteadyFolder("work-") as first, SteadyFolder("work-") as second, SteadyFolder("home-", inside=Path(second)) as home:
-            assert [Path(path).name for path in (first, second, home)] == ["work-2", "work-5", "home-1"]
+        with SteadyFolder("work-") as first, SteadyFolder("work-") as second:
+            assert [Path(path).name for path in (first, second)] == ["work-2", "work-5"]
+            with SteadyFolder("home-", inside=Path(second)) as home, SteadyFolder("home-", inside=Path(second)) as other:
+                assert [Path(path).name for path in (home, other)] == ["home-1", "home-2"]  # they have a folder to themselves
         with SteadyFolder("work-") as again:
             assert again == first
     finally:
