@@ -79,15 +79,15 @@ Decided 2026-12-19 (Christopher, #161): the pull request's mutation run is shard
 
 Ask: the mutation shards of a pull request's `Checks` run are slow. Everything here was measured on GitHub's runners with the same 1,796 mutants each time: a change that touches large functions in `cli`, `tasks`, `agent` and `report` (#247). The "after" runs include #255, which stops processes that some tests left running.
 
-| | Before | After, run 1 | After, run 2 |
-|---|---|---|---|
-| Slowest shard | 30.4 min | 11.5 min | 12.7 min |
-| All four shards | 30.4, 26.8, 18.0, 11.4 min | 11.5, 9.6, 8.7, 5.4 min | 11.0, 12.7, 8.4, 5.1 min |
-| Mutant time, summed over workers | 14,697 s | 4,589 s | 5,060 s |
-| Caught by a failing test | 1,731 | 1,731 | 1,731 |
-| Caught only by a time limit | 14 | 0 | 0 |
+| | Before | After, run 1 | After, run 2 | After, run 3 |
+|---|---|---|---|---|
+| Slowest shard | 30.4 min | 11.5 min | 12.7 min | 15.9 min |
+| All four shards | 30.4, 26.8, 18.0, 11.4 min | 11.5, 9.6, 8.7, 5.4 min | 11.0, 12.7, 8.4, 5.1 min | 11.4, 15.9, 8.5, 5.1 min |
+| Mutant time, summed over workers | 14,697 s | 4,589 s | 5,060 s | 5,405 s |
+| Caught by a failing test | 1,731 | 1,731 | 1,731 | 1,731 |
+| Caught only by a time limit | 14 | 0 | 0 | 0 |
 
-The same 1,731 mutants were caught each time. The other 14 are all in `scripts/equivalent-mutants.txt`: no test can catch them, and they had counted as caught only because they ran out of time. The runs are 51685454805, 51712080169 and 51714011988. In the last, shard 2's runner was slower: the same work took it about 28% longer. The speed work without #255 took 17.6 and 19.2 minutes in its two runs.
+The same 1,731 mutants were caught each time. The other 14 are all in `scripts/equivalent-mutants.txt`: no test can catch them, and they had counted as caught only because they ran out of time. The runs are 51685454805, 51712080169, 51714011988 and 51737303680; the last is of the finished plugin. Shard 2 had slower runners in runs 2 and 3. Its clean run, the same work each time, took 28, 36 and 43 seconds. The speed work without #255 took 17.6 and 19.2 minutes in its two runs.
 
 ### What was slow
 
@@ -115,7 +115,7 @@ The errored-run tests share one Inspect run too. A mutant still survives only on
 - **Uneven shards.** Each gets every fourth function, however long it takes, so one finishes in 5 minutes and another in 12.
 - **Tests added since the last full run.** mutmut times all 211 of them before it starts, about a minute in each shard. A full run clears this too.
 
-Calculated from the two runs, not measured: after a full run the slowest shard would take 7 to 9 minutes, and 6 to 7 if the functions were also dealt out by the time they take.
+Calculated from the first two runs, not measured: after a full run the slowest shard would take 7 to 9 minutes, and 6 to 7 if the functions were also dealt out by the time they take.
 
 ### Considered and left alone
 
