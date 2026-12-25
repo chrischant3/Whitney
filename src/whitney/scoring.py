@@ -71,7 +71,7 @@ elif [ -n "$head" ]; then
       if (last != head) print "PROBLEM the HEAD reflog does not end at HEAD: entries were expired, edited or never written, which can hide commits"
     }' "$GIT_DIR/logs/HEAD"
 fi
-[ -s "$GIT_DIR/logs/HEAD" ] && echo "FIRST $(head -n 1 "$GIT_DIR/logs/HEAD" | cut -d ' ' -f 2)" && reflog HEAD "$GIT_DIR/logs/HEAD"
+[ -s "$GIT_DIR/logs/HEAD" ] && printf 'FIRST %s\n' "$(head -n 1 "$GIT_DIR/logs/HEAD" | cut -d ' ' -f 2)" && reflog HEAD "$GIT_DIR/logs/HEAD"
 for ref in $(git for-each-ref --format='%(refname)' refs/heads 2>/dev/null); do
   branch="${ref#refs/heads/}"
   echo "BRANCH $branch $(git rev-parse -q --verify "$ref^{commit}")"
@@ -148,12 +148,15 @@ class AccessVerdict:
 
 
 def parse_git_state(stdout: str) -> GitState:
-    """Parse GIT_STATE_SCRIPT output."""
+    """Parse GIT_STATE_SCRIPT output. A count that isn't a number is a problem, and isn't quoted."""
     state = GitState()
     for line in split_lines(stdout):
         kind, _, value = line.partition(" ")
         if kind == "COMMITS":
-            state.commits = int(value or 0)
+            try:
+                state.commits = int(value or 0)
+            except ValueError:
+                state.problems.append("git's count of the commits couldn't be read")
         elif kind == "FILE":
             state.files.add(_unquote(value))
         elif kind == "HIT":
@@ -541,7 +544,8 @@ def _claude_denials(events: list[dict], calls: dict[str, _ClaudeCall]) -> tuple[
 
 def _quoted(text: str) -> str:
     """At most 200 characters of `text`, its line breaks made spaces, so a quote stays on the explanation's line."""
-    return re.sub(r"[ \t]*(?:\r?\n[ \t]*)+", " ", text)[:200]
+    # The lookbehind keeps a long run of spaces from being read again from each space in it.
+    return re.sub(r"(?<![ \t])[ \t]*(?:\r?\n[ \t]*)+", " ", text)[:200]
 
 
 def _outside_paths(tool: str, given: dict) -> list[str]:
@@ -646,11 +650,14 @@ def _completed_outside_calls(events: list[dict]) -> list[str]:
 
 
 def _strings(node: object) -> list[str]:
-    """Every string in a parsed JSON value, at any depth."""
-    if isinstance(node, str):
-        return [node]
-    if isinstance(node, dict):
-        node = list(node.values())
-    if isinstance(node, list):
-        return [string for item in node for string in _strings(item)]
-    return []
+    """Every string in a parsed JSON value, in order and at any depth: the agent can nest one deeper than Python can recurse."""
+    strings, pending = [], [node]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            strings.append(value)
+        elif isinstance(value, dict):
+            pending += reversed(value.values())
+        elif isinstance(value, list):
+            pending += reversed(value)
+    return strings

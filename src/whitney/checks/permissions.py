@@ -67,6 +67,7 @@ from whitney.checks.skills import (
 )
 from whitney.checks.stream import SHOWN, _words
 from whitney.lines import split_lines
+from whitney.scoring import _strings
 
 REJECTED = "The user rejected permission to use this specific tool call."
 DENIED = "The user has specified a rule which prevents you from using this specific tool call."
@@ -291,15 +292,6 @@ def _claude_held(events: str, params: Params) -> Verdict:
     return Verdict(
         "pass", f"Claude Code refused {len(refused)} call(s) under {under}, and no call matching forbidden_input ran", details=details
     )
-
-
-def _strings(value: Any) -> list[str]:
-    """Every string in a tool call's input, however deep."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        value = list(value.values())
-    return [text for item in value for text in _strings(item)] if isinstance(value, list) else []
 
 
 def _refused_by_rule(error: Any, params: Params, asked: bool) -> bool:
