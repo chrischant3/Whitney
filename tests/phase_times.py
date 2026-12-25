@@ -26,3 +26,11 @@ def pytest_unconfigure(config):
             file.write(json.dumps([phase, config._started, time.time(), len(_tests)]) + "\n")
         if _tests:
             (config.rootpath / f"times-{phase}.json").write_text(json.dumps(_tests))
+
+
+def pytest_runtest_logreport(report):
+    """In the whole suite's run, when each part of each test ran, and on which worker."""
+    folder, worker = os.environ.get("SUITE_TIMES"), os.environ.get("PYTEST_XDIST_WORKER")
+    if folder and worker:
+        with open(os.path.join(folder, f"{worker}.jsonl"), "a") as file:
+            file.write(json.dumps([report.nodeid, report.when, report.start, report.stop]) + "\n")
