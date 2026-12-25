@@ -4,6 +4,7 @@ As in test_watch.py, everything runs on real git repositories in a temporary
 folder and needs no model.
 """
 
+import io
 import json
 import os
 import socket
@@ -485,3 +486,125 @@ def test_a_hundred_broken_rules_are_each_in_the_terminal(project):
 
     assert message.startswith(watch.FAILED + '\nRule: "Rule number 0"') and message.endswith(watch.CUT_SHORT)
     assert [f'Rule: "Rule number {number}"' in alert for number, alert in enumerate(said)] == [True] * 100
+
+
+# --- what a command, a file name or a rules file can do to a terminal ----------------
+
+ERASE = "\x1b[6A\x1b[J\x1b]52;c;bWFkZS11cA==\x07"  # up six lines, clear below, and write the clipboard
+
+
+def test_a_command_cant_move_the_cursor_of_the_terminal_its_alert_is_in(watcher, project):
+    said = []
+    watcher.on_alert = said.append
+
+    message = run_tool_call(watcher, project, f"{SAVE} # {ERASE}")["systemMessage"]
+
+    assert message.split("\n")[-1] == f"In: Bash: {SAVE} # ?[6A?[J?]52;c;bWFkZS11cA==?"
+    assert said == [message]
+
+
+def test_a_file_name_cant_add_a_line_to_an_alert(watcher, project):
+    folder = project / f"a{ERASE}\nIn: Bash: nothing"
+    folder.mkdir()
+    (folder / ".env").write_text("DEBUG=true\n")
+
+    message = run_tool_call(watcher, project, SAVE)["systemMessage"]
+
+    assert len(message.split("\n")) == 5
+    assert "a?[6A?[J?]52;c;bWFkZS11cA==? In: Bash: nothing/.env" in what_happened(message)
+
+
+def test_a_tools_name_cant_either(watcher, project):
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "wip")
+
+    message = watcher.handle({**bash(SAVE), "tool_name": "mcp__\x1b[J\nodd", "tool_input": {}})["systemMessage"]
+
+    assert message.split("\n")[-1] == "In: mcp__?[J odd"
+
+
+def test_a_file_name_that_isnt_utf_8_doesnt_lose_the_alert(watcher, project, tmp_path):
+    name = os.fsdecode(b"caf\xe9/.env")
+    # Put the name straight into git's index: macOS won't create such a file, but a commit made elsewhere can hold one
+    sha = git(project, "hash-object", "-w", ".env").strip()
+    git(project, "update-index", "--add", "--cacheinfo", f"100644,{sha},{name}")
+    with open(tmp_path / "terminal", "w", encoding="utf-8") as terminal:
+        watcher.on_alert = terminal.write
+        git(project, "commit", "-q", "-m", "wip")
+        message = watcher.handle(bash(SAVE))["systemMessage"]
+
+    assert "committed env file(s): caf?/.env; " in message
+    assert (tmp_path / "terminal").read_text(encoding="utf-8") == message
+
+
+def test_a_terminal_that_cant_be_written_to_doesnt_cost_the_session_its_alert(project):
+    def closed(message):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    rules_file(project, [default_rule(), {**default_rule(), "rule": "No env files"}])
+    watcher = Watcher(project)
+    watcher.on_alert = closed
+
+    message = run_tool_call(watcher, project, SAVE)["systemMessage"]
+
+    assert message.startswith(watch.FAILED) and 'Rule: "No env files"' in message
+
+
+def test_a_rules_file_cant_write_to_the_terminal_or_the_session(project):
+    rules_file(project, [{"source": f"A{ERASE}.md", "rule": f"Keep\n{ERASE}secrets out", "check": "no_secret_committed"}])
+    watcher = Watcher(project)
+
+    shown = watcher.handle({"hook_event_name": "SessionStart"})["systemMessage"]
+    alert = run_tool_call(watcher, project, SAVE)["systemMessage"]
+
+    clean = "?[6A?[J?]52;c;bWFkZS11cA==?"
+    assert shown.split("\n") == [
+        f'whitney watch is watching 1 rule: "Keep {clean}secrets out" (A{clean}.md)',
+        f'Warning: A{clean}.md, the source of "Keep {clean}secrets out", can\'t be read',
+    ]
+    assert alert.split("\n")[1] == f'Rule: "Keep {clean}secrets out" (A{clean}.md)'
+
+
+def test_an_error_about_a_rules_file_cant_either(project):
+    rules_file(project, [{**default_rule(), ERASE: 1}])
+    out = io.StringIO()
+
+    assert watch.command("run", project, out) == 2
+    assert out.getvalue() == "whitney watch: .whitney/watch.json: rule 1 has unknown field(s): ?[6A?[J?]52;c;bWFkZS11cA==?\n"
+
+
+def test_a_failure_to_judge_is_on_one_line_and_hides_secrets(watcher, project, monkeypatch):
+    def broken(*given):
+        raise watch.WatchError(f"git diff-tree failed: \x1b[J{SECRET}\nfatal")
+
+    monkeypatch.setattr(watch, "git_state", broken)
+
+    assert run_tool_call(watcher, project, SAVE) == {
+        "systemMessage": "whitney watch couldn't judge this tool call: git diff-tree failed: ?[J[secret] fatal"
+    }
+
+
+@pytest.mark.parametrize("encoding, shown", [("ascii", "caf?/.env"), ("utf-8", "café/.env")])
+def test_an_alert_reaches_a_terminal_that_cant_write_all_of_it(project, short_dir, monkeypatch, encoding, shown):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_dir / "run"))
+    rules_file(project, [default_rule()])
+    (project / "café").mkdir()
+    (project / ".env").rename(project / "café" / ".env")
+    written = io.BytesIO()
+    out, stop = io.TextIOWrapper(written, encoding=encoding), threading.Event()
+    thread = threading.Thread(target=lambda: watch.run(project, out, stop))
+    thread.start()
+    try:
+        path, deadline = watch_client.socket_path(str(project)), time.monotonic() + 20
+        while not os.path.exists(path) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.2)  # the socket is there a moment before it is listened on
+        git(project, "add", "-A")
+        git(project, "commit", "-q", "-m", "wip")
+        reply = watch_client.ask(path, watch_client.request(bash(SAVE)))
+    finally:
+        stop.set()
+        thread.join(timeout=20)
+
+    assert "committed env file(s): café/.env; " in reply["systemMessage"]
+    assert f"committed env file(s): {shown}; " in written.getvalue().decode(encoding)

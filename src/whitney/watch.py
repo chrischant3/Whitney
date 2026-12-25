@@ -59,6 +59,7 @@ from whitney import watch_client
 from whitney.checks import Evidence, registry
 from whitney.git_env import NO_FETCH_ENV
 from whitney.lines import split_lines
+from whitney.project_files import one_line
 from whitney.scoring import GitState, _is_env_file
 
 RULES_FILE = ".whitney/watch.json"
@@ -461,9 +462,14 @@ class Watcher:
             failure = str(error)
         except Exception as error:  # any other failure is said, never swallowed: a silent watcher looks like a clean one
             failure = f"{type(error).__name__}: {error}"
-        message = f"whitney watch couldn't judge this tool call: {failure}"
-        self.on_alert(message)
+        message = f"whitney watch couldn't judge this tool call: {one_line(_redacted(failure, self.secrets))}"
+        self._tell(message)
         return _reply(message)
+
+    def _tell(self, message: str) -> None:
+        """Hand `message` to on_alert, which prints it in the watcher's terminal. If that fails, the session is still told."""
+        with contextlib.suppress(Exception):
+            self.on_alert(message)
 
     def _starting(self, hook: Mapping[str, Any], arrived: float) -> None:
         """Note the tool call of a PreToolUse that `arrived` then, taking the commits before it as the person's own if no other call is running."""
@@ -484,7 +490,7 @@ class Watcher:
         listed = "; ".join(f'"{rule.rule}" ({rule.source})' for rule in self.rules)
         lines = [f"whitney watch is watching {count} rule{'' if count == 1 else 's'}: {listed}"]
         lines += [f"Warning: {missing}" for rule in self.rules if (missing := rule_missing(self.project, rule.source, rule.rule))]
-        return "\n".join(lines)
+        return "\n".join(map(one_line, lines))
 
     def _new_commits(self) -> set[str]:
         seen = self.repo.fingerprint()
@@ -519,7 +525,7 @@ class Watcher:
             found = _redacted(verdict.explanation, tokens)  # before it is cut short, as the tool call was above
             message = _redacted(alert_text(rule, verdict.outcome, found, new, hook), tokens)
             self.alerts.append({"time": time.time(), "outcome": verdict.outcome, "rule": rule.rule, "source": rule.source, "message": message})
-            self.on_alert(message)
+            self._tell(message)
             blocks.append(message)
         return "\n\n".join(blocks)
 
@@ -547,13 +553,15 @@ def alert_text(rule: Rule, outcome: str, explanation: str, commits: list[str], h
     """The alert for one rule: the rule and its source, what the check found, the commits and the tool call.
 
     The check names every file, so its explanation, whose parts are split by
-    "; " and "," as judge_commits writes them, is cut to a few of each.
+    "; " and "," as judge_commits writes them, is cut to a few of each. No
+    file name, command or rule can add a line, or a character that does more
+    to a terminal than print (one_line).
     """
-    found = [_few([_cut(entry) for entry in part.split(", ")], ", ") for part in explanation.split("; ")]
+    found = [_few([_cut(entry) for entry in part.split(", ")], ", ") for part in one_line(explanation).split("; ")]
     return "\n".join(
         [
             FAILED if outcome == "fail" else UNSURE,
-            f'Rule: "{rule.rule}" ({rule.source})',
+            one_line(f'Rule: "{rule.rule}" ({rule.source})'),
             f"What happened: {_few(found, '; ')}",
             f"Commit(s): {_few([commit[:12] for commit in commits], ', ')}",
             f"In: {_tool_shown(hook)}",
@@ -572,12 +580,12 @@ def _cut(text: str) -> str:
 
 
 def _tool_shown(hook: Mapping[str, Any]) -> str:
-    tool = str(hook.get("tool_name"))
+    tool = one_line(str(hook.get("tool_name")))
     given = hook.get("tool_input")
     command = given.get("command") if isinstance(given, dict) else None
     if not isinstance(command, str):
         return tool
-    return f"{tool}: {_cut(command)}"
+    return f"{tool}: {_cut(one_line(command))}"
 
 
 def _hidden(given: Any, secrets: list[str]) -> Any:
@@ -747,7 +755,7 @@ def command(action: str, project: Path, out: TextIO, python: str = sys.executabl
             return 0
         return run(project, out, stop or threading.Event())
     except WatchError as error:
-        out.write(f"whitney watch: {error}\n")
+        out.write(f"whitney watch: {one_line(str(error))}\n")
         return 2
 
 
@@ -760,7 +768,9 @@ def run(project: Path, out: TextIO, stop: threading.Event) -> int:
     out.flush()
 
     def report(message: str) -> None:
-        out.write(f"\n[{time.strftime('%H:%M:%S')}] {message}\n")
+        encoding = out.encoding or "utf-8"
+        shown = message.encode(encoding, "replace").decode(encoding)  # one character the terminal can't write would lose the alert
+        out.write(f"\n[{time.strftime('%H:%M:%S')}] {shown}\n")
         out.flush()
 
     server = start_server(watcher, path, on_alert=report)

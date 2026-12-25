@@ -66,7 +66,7 @@ Commit `.whitney/watch.json` so your team shares the rules. The hooks file, `.cl
 
 An alert names up to ten files, commits or reasons in a list and counts the rest. If one message would be over 5,000 characters, the session shows the start of it, and the watcher's terminal shows more.
 
-An alert names the `.env` file and variable whose value was found, never the value. If the tool call's command contains a value, it is shown as `[secret]`.
+An alert names the `.env` file and variable whose value was found, never the value. If the tool call's command contains a value, it is shown as `[secret]`. A command is shown on one line, and a character that can't be printed, such as one that moves a terminal's cursor, as `?`.
 
 Commits you make yourself, between the agent's tool calls, are never judged. Commits made before the watcher started aren't either.
 
