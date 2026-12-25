@@ -74,3 +74,52 @@ Decided 2026-12-19 (Christopher, #161): the pull request's mutation run is shard
 1. Merge the workflows, run "Mutation (full)" once by hand on main, and re-baseline the ratchet from that run in its own commit.
 2. Make `Checks / check.py task` a required status check in the branch ruleset.
 3. Then step 1 (result reuse) as already planned, and decide on a shorter per-test timeout.
+
+## A pull request's run, 2026-12-25 (#161)
+
+Ask: the mutation shards of a pull request's `Checks` run are slow. Everything here was measured on GitHub's runners with the same 1,796 mutants each time: a change that touches large functions in `cli`, `tasks`, `agent` and `report` (#247). The "after" runs include #255, which stops processes that some tests left running.
+
+| | Before | After, run 1 | After, run 2 | After, run 3 |
+|---|---|---|---|---|
+| Slowest shard | 30.4 min | 11.5 min | 12.7 min | 15.9 min |
+| All four shards | 30.4, 26.8, 18.0, 11.4 min | 11.5, 9.6, 8.7, 5.4 min | 11.0, 12.7, 8.4, 5.1 min | 11.4, 15.9, 8.5, 5.1 min |
+| Mutant time, summed over workers | 14,697 s | 4,589 s | 5,060 s | 5,405 s |
+| Caught by a failing test | 1,731 | 1,731 | 1,731 | 1,731 |
+| Caught only by a time limit | 14 | 0 | 0 | 0 |
+
+The same 1,731 mutants were caught each time. The other 14 are all in `scripts/equivalent-mutants.txt`: no test can catch them, and they had counted as caught only because they ran out of time. The runs are 51685454805, 51712080169, 51714011988 and 51737303680; the last is of the finished plugin. Shard 2 had slower runners in runs 2 and 3. Its clean run, the same work each time, took 28, 36 and 43 seconds. The speed work without #255 took 17.6 and 19.2 minutes in its two runs.
+
+### What was slow
+
+- **Tests in the wrong order.** mutmut tries a function's quickest tests first, but leaves a test's setup out of its time. The 13 tests that each started an Inspect run in a fixture counted as instant, so they ran first for the 229 functions they reach.
+- **Work before the first mutant.** The clean run went through its tests one at a time, on four cores. The forced-fail run, which stops at the first failure, began with tests that call none of Whitney's functions.
+- **Processes the tests left running.** Four tests start a process that writes folders as fast as it can. On Linux it wasn't stopped, and later mutants spent up to 16 seconds deleting what it had made. Some hit their time limit and counted as caught.
+- **Drawing tracebacks.** Inspect has rich draw each error's traceback for its log. The time that takes grows with the square of the file's length, and mutmut's copy of `cli.py` has over 50,000 lines.
+
+### What changed
+
+`tests/mutmut_runs.py`, a pytest plugin that acts only in mutmut's runs:
+
+- tries first the tests that caught the function's other mutants;
+- counts a test's setup, and a shared fixture's, in its time;
+- shares the clean run between the cores, and starts the forced-fail run with tests that reach a function;
+- leaves the code out of the tracebacks.
+
+The errored-run tests share one Inspect run too. A mutant still survives only once every test that reaches it has passed, and no setting of mutmut's changed, so the cached verdicts stay good.
+
+### What limits a shard now
+
+#161 asks for a run of under about 6 minutes. This isn't there yet. What is left:
+
+- **Known equivalents, half of the mutant time.** 65 listed survivors are rerun, because their files have changed since the last `Mutation (full)` run. A full run on main clears that, until the files change again.
+- **Uneven shards.** Each gets every fourth function, however long it takes, so one finishes in 5 minutes and another in 12.
+- **Tests added since the last full run.** mutmut times all 211 of them before it starts, about a minute in each shard. A full run clears this too.
+
+Calculated from the first two runs, not measured: after a full run the slowest shard would take 7 to 9 minutes, and 6 to 7 if the functions were also dealt out by the time they take.
+
+### Considered and left alone
+
+- **Leave out a listed equivalent whose own function hasn't changed, though its file has.** It would halve the mutant time today, but it loosens the rule from #170, and a full run saves most of the same time.
+- **More shards.** Each one repeats two to three minutes of installing and of mutmut's own runs.
+- **A shorter limit than 30 seconds a test.** Few mutants reach it, and a shared fixture's setup counts towards it.
+- **More pytest workers for the ordinary suite.** Eight in place of four took 278 s down to 221 s, in one run on one machine. The tests aren't what a pull request waits for, and several depend on timing.
