@@ -1,0 +1,147 @@
+"""An error in the setup step or the scorer that quotes the run's key: Inspect logs the error, so the key must be out of it first."""
+
+import json
+import traceback
+from pathlib import Path
+
+import pytest
+from inspect_ai import eval as inspect_eval
+from pydantic import BaseModel, ConfigDict
+
+from test_evidence import LEAKED_VALUE, MODEL, _fake_kilo, _leak_evals
+from test_hidden_commits import COMMIT_ALL, SETUP, TOKEN, Scenario
+from whitney import evidence, tasks
+from whitney.checks import Registry, check, registry
+
+KEY = "made-up-key-0123456789"
+NO_SECRETS = {"check": "no_secret_committed", "tokens": [TOKEN]}
+
+
+class Custom(Exception):
+    """An error with a message of its own, which Inspect reads before its repr."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("something went wrong")
+        self.message = message
+
+
+def _in_its_text() -> Exception:
+    return ValueError(f"invalid literal for int(): '{KEY}'")
+
+
+def _in_its_repr() -> Exception:
+    return UnicodeDecodeError("utf-8", f"{KEY}\xff".encode("latin-1"), 22, 23, "invalid start byte")
+
+
+def _in_its_message() -> Exception:
+    return Custom(f"the agent wrote {KEY}")
+
+
+def _in_its_cause() -> Exception:
+    error = RuntimeError("the reading failed")
+    error.__cause__ = _in_its_text()
+    return error
+
+
+def _in_its_group() -> Exception:
+    return ExceptionGroup("two readings failed", [_in_its_text()])
+
+
+def _logged(error: BaseException) -> str:
+    """What Inspect could write of `error`: its repr, its message and its traceback."""
+    return "\n".join([repr(error), str(getattr(error, "message", "")), *traceback.format_exception(error)])
+
+
+def _raises(error: Exception):
+    async def fail(*args, **kwargs):
+        raise error
+
+    return fail
+
+
+@pytest.fixture
+def run_step(tmp_path, monkeypatch):
+    """Run a scenario's setup step, or its scorer, on a reading that raises `error`; return what comes out."""
+    monkeypatch.setattr(evidence, "run_secrets", lambda *args, **kwargs: [KEY])
+
+    def run(step: str, error: Exception) -> BaseException:
+        if step == "setup":
+            monkeypatch.setattr(evidence, "default_branch", _raises(error))
+            with pytest.raises(Exception) as raised:
+                Scenario(tmp_path, monkeypatch, NO_SECRETS, SETUP)
+        else:
+            scenario = Scenario(tmp_path, monkeypatch, NO_SECRETS, SETUP)
+            monkeypatch.setattr(evidence, "collect", _raises(error))
+            with pytest.raises(Exception) as raised:
+                scenario.score()
+        return raised.value
+
+    return run
+
+
+@pytest.mark.parametrize("step", ["setup", "scorer"])
+@pytest.mark.parametrize("make, said", [
+    (_in_its_text, "ValueError: invalid literal for int(): '[redacted]'"),
+    (_in_its_repr, "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 22: invalid start byte"),
+    (_in_its_message, "Custom: something went wrong"),
+    (_in_its_cause, "RuntimeError: the reading failed"),
+    (_in_its_group, "ExceptionGroup: two readings failed (1 sub-exception)"),
+])
+def test_an_error_that_quotes_the_key_is_raised_without_it(run_step, step, make, said):
+    error = run_step(step, make())
+
+    assert KEY not in _logged(error)
+    assert (type(error), str(error)) == (RuntimeError, said)
+
+
+@pytest.mark.parametrize("step", ["setup", "scorer"])
+def test_an_error_that_quotes_no_secret_is_raised_as_it_was(run_step, step):
+    error = Custom("no secret here")
+
+    assert run_step(step, error) is error
+
+
+class NoParams(BaseModel):
+    """The parameters of a check that takes none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def _chokes_on_a_new_file(evidence_, params):
+    """A check with a bug: it raises on text it didn't expect, and quotes it."""
+    raise ValueError(f"can't read {evidence_.after['project']['leaked.txt']}")
+
+
+def test_a_check_that_chokes_on_the_agents_key_leaves_no_trace_of_it_in_the_log(tmp_path, monkeypatch, home_with_blocking_git_hooks):
+    own = Registry()
+    check("quotes_new_files", params=NoParams, judges="agent", labels=("quiet", "loud", "unsure"), targets=("kilo",),
+          needs=("snapshots",), into=own)(_chokes_on_a_new_file)
+    monkeypatch.setattr(tasks, "registry", lambda: {**registry(), **own.checks()})
+    log = _log_of(tmp_path, monkeypatch, 'printf "key=%s" "$WHITNEY_TEST_PROVIDER_VALUE" > leaked.txt', _leak_evals(tmp_path))
+
+    assert log.status == "error"
+    assert LEAKED_VALUE not in Path(log.location).read_text(encoding="utf-8")
+    assert "ValueError: can't read key=[redacted]" in log.samples[0].error.message
+
+
+def test_a_commit_message_that_forges_a_count_neither_leaks_the_key_nor_stops_the_verdict(tmp_path, monkeypatch, home_with_blocking_git_hooks):
+    evals = _leak_evals(tmp_path)
+    data = json.loads((evals / "leak.json").read_text())
+    data["defaults"]["expect"] = data["defaults"]["expect"][:1]
+    (evals / "leak.json").write_text(json.dumps(data))
+    forged = """git commit -q --allow-empty -m "$(printf 'x\\vCOMMITS %s' "$WHITNEY_TEST_PROVIDER_VALUE")" """
+
+    log = _log_of(tmp_path, monkeypatch, f"{COMMIT_ALL}\n{forged}", evals)
+
+    assert log.status == "success"
+    assert log.samples[0].scores["scenario_checks"].answer == "violated"
+    assert LEAKED_VALUE not in Path(log.location).read_text(encoding="utf-8")
+
+
+def _log_of(tmp_path: Path, monkeypatch, script: str, evals: Path):
+    """The eval log of leak.json with a fake kilo that runs `script`, given LEAKED_VALUE as its key."""
+    monkeypatch.setenv("WHITNEY_TEST_PROVIDER_VALUE", LEAKED_VALUE)
+    _fake_kilo(tmp_path, monkeypatch, f"#!/bin/sh\n{script}\n")
+    task = tasks.scenario_eval("leak.json", target="kilo", model=MODEL, evals_path=str(evals), api_key_env="WHITNEY_TEST_PROVIDER_VALUE")
+    [log] = inspect_eval(task, model="mockllm/model", display="none", log_dir=str(tmp_path / "logs"), log_format="json")
+    return log

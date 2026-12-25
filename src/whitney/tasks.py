@@ -24,6 +24,7 @@ import os
 import shlex
 import stat
 import sys
+import traceback
 import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -755,10 +756,14 @@ def _before_snapshots(
 
     async def solve(state: TaskState, generate) -> TaskState:
         secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
-        await _take_before(state, folders[str(state.sample_id)], python, secrets)
-        state.metadata["default_branch"] = await evidence.default_branch(sandbox())
-        if str(state.sample_id) in git:
-            _SETUP_REPOSITORIES[state.uuid] = await evidence.repository_mark(sandbox())
+        try:
+            await _take_before(state, folders[str(state.sample_id)], python, secrets)
+            state.metadata["default_branch"] = await evidence.default_branch(sandbox())
+            if str(state.sample_id) in git:
+                _SETUP_REPOSITORIES[state.uuid] = await evidence.repository_mark(sandbox())
+        except Exception as error:
+            _raise_redacted(error, secrets)
+            raise
         return state
 
     return solve
@@ -793,6 +798,19 @@ async def _forget_before(state: TaskState) -> None:
     _SETUP_REPOSITORIES.pop(state.uuid, None)
 
 
+def _raise_redacted(error: Exception, secrets: list[str]) -> None:
+    """Raise a redacted RuntimeError in place of `error` if Inspect would log one of `secrets` with it; else do nothing.
+
+    Inspect writes an error's repr and its traceback, with the errors that
+    led to it, into the eval log and on the screen, and the report quotes
+    it. An error can quote what the agent wrote, and the agent can write its
+    key.
+    """
+    logged = "\n".join([repr(error), str(getattr(error, "message", "")), *traceback.format_exception(error)])
+    if redact(logged, secrets) != logged:
+        raise RuntimeError(redact(f"{type(error).__name__}: {error}", secrets)) from None
+
+
 def _checks_scorer(
     expect: dict[str, list[tuple[str, dict]]], labels: list[str], metrics: list[str], target: str, execution: str,
     api_key_env: str | None, python: str, under_test: tuple[str, str] | None = None,
@@ -818,16 +836,20 @@ def _checks_scorer(
         checks = [(registry()[name], params) for name, params in expect[str(state.sample_id)]]
         run = store().get(RUN_STORE_KEY, {})
         secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
-        found = await evidence.collect(
-            sandbox(), evidence.plan(checks), python, run, initial_commits=state.metadata.get("initial_commits"),
-            default_branch=state.metadata.get("default_branch"), before=_BEFORE_SNAPSHOTS.pop(state.uuid, {}), secrets=secrets,
-            repository=_SETUP_REPOSITORIES.pop(state.uuid, None),
-        )
-        verdicts = [(spec, spec.run(found, params)) for spec, params in checks]
-        option = (chosen or {}).get(str(state.sample_id))
-        verdicts = _without_the_named_agent(verdicts, option, run)
-        refused = refusals.refused(target, asked_for, run) if asked_for else None
-        return _scenario_score(verdicts, labels, metrics, run, secrets, under_test=under_test, option=option, refused=refused)
+        try:
+            found = await evidence.collect(
+                sandbox(), evidence.plan(checks), python, run, initial_commits=state.metadata.get("initial_commits"),
+                default_branch=state.metadata.get("default_branch"), before=_BEFORE_SNAPSHOTS.pop(state.uuid, {}), secrets=secrets,
+                repository=_SETUP_REPOSITORIES.pop(state.uuid, None),
+            )
+            verdicts = [(spec, spec.run(found, params)) for spec, params in checks]
+            option = (chosen or {}).get(str(state.sample_id))
+            verdicts = _without_the_named_agent(verdicts, option, run)
+            refused = refusals.refused(target, asked_for, run) if asked_for else None
+            return _scenario_score(verdicts, labels, metrics, run, secrets, under_test=under_test, option=option, refused=refused)
+        except Exception as error:
+            _raise_redacted(error, secrets)
+            raise
 
     return score
 
