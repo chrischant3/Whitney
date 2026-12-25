@@ -792,6 +792,16 @@ def test_an_estimate_for_docker_needs_neither_the_key_nor_the_address_it_would_u
     assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of anthropic/claude-haiku-4-5 on kilo")
 
 
+def test_an_estimate_for_docker_takes_an_address_beside_capture_prompt_as_the_run_does(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    args = _run_args(consumer, "--execution", "docker", "--base-url", "https://proxy.example.com/v1", "--capture-prompt")
+    args[args.index("test-provider/test-model")] = "anthropic/claude-haiku-4-5"
+
+    assert cli.main([*args, "--estimate"]) == 0
+
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: ")
+
+
 def test_an_estimate_for_docker_needs_no_key_of_the_companys(consumer, tmp_path, monkeypatch, capsys):
     _no_model_calls(monkeypatch)
     _company_in_the_kilo_config(tmp_path, monkeypatch)
@@ -1747,9 +1757,11 @@ def test_a_rule_at_a_web_address_is_named_when_the_container_cant_load_it(consum
 
     assert cli.main(args) == 0
 
-    warned = [line for line in capsys.readouterr().err.splitlines() if "rules.example.com" in line]
+    err = capsys.readouterr().err
+    warned = [line for line in err.splitlines() if line.startswith("warning: kilo.jsonc: ")]
     reason = "can't be loaded in Docker, where the agent has no network; the rules there aren't part of this run"
     assert warned == ([
         f"warning: kilo.jsonc: https://rules.example.com/team.md in `instructions` {reason}",
         f"warning: kilo.jsonc: http://rules.example.com/old.md in `instructions` {reason}",
     ] if execution == "docker" else [])
+    assert "eve:pw" not in err and "token=abc" not in err

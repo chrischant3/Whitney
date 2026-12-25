@@ -314,7 +314,7 @@ def kilo_container(monkeypatch):
         async def exec(self, command, **kwargs):
             if held.breaks and command[: len(held.breaks_at)] == held.breaks_at:
                 if isinstance(held.breaks, TimeoutError) and kwargs.get("timeout") is None:
-                    await asyncio.sleep(3600)  # with no time limit, there is none to reach
+                    pytest.fail("it was given no time limit, so it would never end")
                 raise held.breaks
             if command == ["kilo", "--version"]:
                 return SimpleNamespace(returncode=0, stdout="7.10.0\n", stderr="")
