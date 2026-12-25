@@ -551,6 +551,7 @@ def test_a_key_is_redacted_without_the_scheme_before_it_too(scheme):
     from whitney.agent import redact
 
     assert redact("key sk-team-0123 refused, sent as x", [f"{scheme} sk-team-0123"]) == "key [redacted] refused, sent as x"
+    assert redact("key sk-team-0123 refused", [f"{scheme}  sk-team-0123"]) == "key [redacted] refused"
     assert redact("a key is not-needed here", [f"{scheme} not-needed"]) == "a key is not-needed here"
 
 

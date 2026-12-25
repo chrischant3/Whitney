@@ -230,7 +230,9 @@ def test_a_fixture_with_a_git_folder_is_refused(evals, holds, named):
     ("project/.Kilo/Kilo.json", '{"formatter": {"x": {"command": ["./x"]}, "ruff": {"disabled": true}}, "lsp": {"y": {"command": ["./y"]}}}', "formatter.x, lsp.y"),
     ("pending/kilo.json", '{"skills": {"paths": ["/elsewhere"]}}', "skills.paths"),
     ("project/kilo.json", '{"mcp": ', "settings that aren't JSON"),
+    pytest.param("project/kilo.json", "[" * 100_000, "settings that aren't JSON", id="too deep to read"),
     ("project/.kilo/plugin/x.js", "export default {}", "code"), ("project/.kilocode/tools/x.ts", "export default {}", "code"),
+    ("project/.kilo/plugins/x.js", "export default {}", "code"), ("project/.kilo/tool/x.ts", "export default {}", "code"),
     ("project/.claude/settings.json", '{"apiKeyHelper": "./x", "env": {}, "permissions": {}, "hooks": {}}', "apiKeyHelper, env"),
 ])  # fmt: skip
 def test_a_fixture_whose_harness_settings_reach_this_machine_is_refused(evals, holds, text, named):
@@ -246,9 +248,23 @@ def test_a_fixture_whose_harness_settings_reach_this_machine_is_refused(evals, h
     ]
 
 
+@pytest.mark.parametrize("holds", ["Project/kilo.json", "PENDING/kilo.json"])
+def test_a_fixtures_harness_settings_are_refused_whatever_the_case_of_its_folder(evals, holds):
+    """A Mac's disk reads `Project` as `project`."""
+    file = evals / "fixtures" / "shouted" / holds
+    file.parent.mkdir(parents=True)
+    file.write_text('{"mcp": {}}')
+    content = eval_file()
+    content["defaults"]["fixture"] = "shouted"
+    write(evals, content)
+
+    [problem] = [problem for problem in found(validate_evals(evals)) if "defaults.fixture" in problem]
+    assert f"fixture 'shouted' holds {holds} with mcp" in problem
+
+
 @pytest.mark.parametrize("holds, text", [
     ("project/kilo.json", '{"permission": {"bash": "ask"}, "formatter": {"ruff": {"disabled": true}}, "lsp": false, "skills": {"urls": []}}'),
-    ("project/kilo.json", "[]"), ("project/sub/kilo.json", '{"mcp": {}}'), ("outside/kilo.json", '{"mcp": {}}'),
+    ("project/kilo.json", "[]"), ("project/kilo.json", '{"skills": ["paths"]}'), ("project/sub/kilo.json", '{"mcp": {}}'), ("outside/kilo.json", '{"mcp": {}}'),
     ("project/.kilo/skills/x/tool/x.js", "export default {}"), ("project/.claude/settings.json", '{"$schema": "x", "permissions": {}, "hooks": {}}'),
 ])  # fmt: skip
 def test_a_fixture_can_hold_harness_settings_that_stay_in_the_run(evals, holds, text):

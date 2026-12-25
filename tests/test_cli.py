@@ -1212,6 +1212,17 @@ def test_a_problem_that_quotes_the_projects_text_stays_on_its_own_line(consumer,
     assert count.endswith("1 problem(s), 0 warning(s)")
 
 
+def test_a_warning_that_quotes_the_projects_text_stays_on_its_own_line_too(consumer, capsys):
+    _write(consumer.project, {".kilo/skills/notes\n::error::forged/SKILL.md": "# A skill with no description\n"})
+
+    assert cli.main(["validate", "--project-path", str(consumer.project), "--evals-path", str(consumer.evals), "--target", "kilo"]) == 0
+
+    warning, count = capsys.readouterr().out.splitlines()
+    assert warning.startswith("warning: ")
+    assert "/notes ::error::forged/SKILL.md" in warning
+    assert count.endswith("0 problem(s), 1 warning(s)")
+
+
 def test_validate_warns_about_skill_descriptions_and_still_exits_0(consumer, capsys):
     text = "---\nname: {name}\ndescription: Write release notes for this project when asked.\n---\n# Skill\n"
     _write(consumer.project, {f".kilo/skills/{name}/SKILL.md": text.format(name=name) for name in ("notes", "changelog")})

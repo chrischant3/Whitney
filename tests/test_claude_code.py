@@ -222,8 +222,9 @@ def test_a_run_whose_last_result_is_an_error_shows_no_reply_rather_than_the_erro
     assert state.output.completion == ""
 
 
-def test_an_unreadable_line_hides_the_reply_but_not_the_runs_outcome(fake_claude):
-    fake_claude.control(FAKE_RESULT=f"{SUCCESS}\nnot json")
+@pytest.mark.parametrize("line", ["not json", "[" * 100_000, "[1, 2]"], ids=["not JSON", "too deep", "no event"])
+def test_an_unreadable_line_hides_the_reply_but_not_the_runs_outcome(fake_claude, line):
+    fake_claude.control(FAKE_RESULT=f"{SUCCESS}\n{line}")
 
     state = _run(claude_code(model=MODEL))
 

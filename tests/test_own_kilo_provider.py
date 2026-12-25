@@ -281,6 +281,13 @@ def test_a_line_break_at_the_end_of_a_providers_own_key_is_left_out(proxy, monke
     assert proxy.seen[0].headers["authorization"] == f"Bearer {KEY}"
 
 
+@pytest.mark.parametrize("model, key_variable", [("openai/gpt-5.2", "OPENAI_API_KEY"), ("kilo/openai/gpt-5.2", "KILO_API_KEY")])
+def test_a_line_break_is_left_out_of_a_key_that_goes_to_the_provider_itself_too(monkeypatch, model, key_variable):
+    monkeypatch.setenv(key_variable, f"{KEY}\n")
+
+    assert docker_model.answering_model(model, model, None, None).api.client.api_key == KEY
+
+
 @pytest.mark.parametrize("base_url", [None, "https://proxy.example.com/v1"])
 @pytest.mark.parametrize("model, name, value", [
     ("openai/gpt-5.2", "OPENAI_API_KEY", f"{KEY}\n{KEY}"), ("kilo/openai/gpt-5.2", "KILO_API_KEY", f"{KEY}\u00e9"),
@@ -295,15 +302,36 @@ def test_a_providers_own_key_or_header_that_no_request_can_carry_stops_the_run_w
     assert KEY not in str(refused.value)
 
 
+def test_the_space_around_a_header_in_a_variable_is_left_out(proxy, monkeypatch):
+    """As when the variable comes from a file with Windows line endings."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "x-team: Platform\r\nx-region: north\r\n")
+
+    answering = docker_model.answering_model("openai/gpt-5.2", "openai/gpt-5.2", None, proxy.url)
+
+    assert asyncio.run(answering.generate("ping")).completion == "PONG"
+    assert [proxy.seen[0].headers[name] for name in ("x-team", "x-region")] == ["Platform", "north"]
+
+
 def test_a_header_meant_for_another_vendor_that_no_request_can_carry_stops_nothing(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "x-team: \u00e9quipe")
 
     assert docker_model.answering_model("openai/gpt-5.2", "openai/gpt-5.2", None, None) == "openai/gpt-5.2"
 
 
+def test_a_header_for_openai_that_no_request_can_carry_doesnt_stop_a_companys_own_provider(kilo_config, proxy, monkeypatch):
+    kilo_config(company=company(proxy.url))
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "x-team: \u00e9quipe")
+
+    assert ask("company/model-a") == "PONG"
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["not set", "set to nothing"])
 @pytest.mark.parametrize("model, address_variable", [("openai/gpt-5.2", "OPENAI_BASE_URL"), ("kilo/openai/gpt-5.2", "KILO_BASE_URL"), ("groq/m", "INSPECT_EVAL_MODEL_BASE_URL")])
-def test_a_model_with_no_key_to_send_is_left_for_inspect_to_refuse(monkeypatch, model, address_variable):
+def test_a_model_with_no_key_to_send_is_left_for_inspect_to_refuse(monkeypatch, model, address_variable, empty):
     monkeypatch.setenv(address_variable, "https://proxy.example.com/v1")
+    if empty:
+        monkeypatch.setenv(f"{model.partition('/')[0].upper()}_API_KEY", "")
 
     assert docker_model.answering_model(model, model, None, None) == model
 

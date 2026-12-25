@@ -63,7 +63,7 @@ def test_claude_codes_last_figure_counts_since_each_is_a_running_total():
 
 @pytest.mark.parametrize("text", [
     "", "not json", "[1]", stream({"type": "text"}), stream({"type": "step_finish"}), stream({"type": "step_finish", "part": 3}),
-    stream(step(None)), stream(step("0.1")), stream(step(True)), stream(step(-1)), stream(result(float("nan"))),
+    stream(step(None)), stream(step("0.1")), stream(step(True)), stream(step(-1)), stream(result(float("nan"))), stream(result(float("inf"))),
     stream(step(0)), stream(result(0)),
 ], ids=repr)
 def test_a_run_with_no_usable_figure_has_no_cost(text):
