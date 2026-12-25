@@ -447,6 +447,7 @@ def test_the_folders_that_two_at_a_time_pays_for_go_where_most_is_left_to_do(mon
 def test_a_run_cancelled_while_it_waits_doesnt_take_a_place(monkeypatch):
     # Room for two of six. The next in line is cancelled, which starts nothing; then one that runs ends, and one starts.
     assert _order({"a": [6]}, 2, monkeypatch, cancel=2, end_one=True) == "aa|a"
+    assert _order({"a": [6]}, 2, monkeypatch, cancel=4, end_one=True) == "aa|a"  # nor does one further back give the next its place
 
 
 def test_projects_with_the_same_files_share_a_prompt_whatever_order_they_are_listed_in(monkeypatch):
