@@ -36,6 +36,7 @@ the next step, through a plugin).
 
 import json
 import os
+import re
 import shlex
 import socket
 import socketserver
@@ -44,6 +45,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -77,6 +79,14 @@ IN_FLIGHT_SECONDS = 600
 # A value shorter than this in a .env file (a port, a flag) isn't searched for: it would match everywhere.
 MIN_SECRET_LENGTH = 8
 MAX_ENV_FILE_BYTES = 1024 * 1024
+# A name and its quoted value in a .env-style file, up to the closing quote, which can be lines further on. A
+# backslash keeps the quote after it inside. It is a lookahead, so the next line is tried too: a quote that is
+# never closed takes in the start of a later value.
+QUOTED = re.compile(r"""^(?=[ \t]*(?:export[ \t]+)?([^\s#=][^=\n]*+)=[ \t]*(['"`])((?:\\.|(?!\2)[^\\])*+)\2)""", re.MULTILINE | re.DOTALL)
+# What a backslash and a letter stand for in a quoted value; with any other character they stand for it.
+ESCAPES = {"n": "\n", "r": "\r", "t": "\t"}
+# The first and last lines of a key or certificate, which are the same in every one of its kind.
+KEY_MARKER = re.compile(r"""['"`]?-----(?:BEGIN|END) [^-]*-----""")
 # A committed file larger than this isn't searched for secrets, and the verdict says so.
 MAX_BLOB_BYTES = 5 * 1024 * 1024
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
@@ -180,13 +190,16 @@ def rule_missing(project: Path, source: str, words: str) -> str | None:
 def env_secrets(project: Path) -> dict[str, str]:
     """The values in the project's .env-style files, by "<file> <name>", for the commits to be searched for.
 
+    A name with more than one value to search for (_env_values) has the rest
+    under "<file> <name> #2" and so on (_numbered).
+
     Templates such as .env.example are left out, as no_secret_committed leaves
     them out, and so are values shorter than MIN_SECRET_LENGTH, files over
     MAX_ENV_FILE_BYTES, anything that isn't a regular file and the folders in
     SKIP_DIRS.
     """
     project = Path(project)
-    secrets: dict[str, str] = {}
+    values: list[tuple[str, str]] = []
     for folder, dirs, files in os.walk(project):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for name in sorted(files):
@@ -201,13 +214,28 @@ def env_secrets(project: Path) -> dict[str, str]:
             except OSError:
                 continue
             label = path.relative_to(project).as_posix()
-            for key, value in _env_values(text):
-                secrets[f"{label} {key}"] = value
-    return secrets
+            values += [(f"{label} {key}", value) for key, value in _env_values(text)]
+    return _numbered(values)
+
+
+def _numbered(values: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """`values`, pairs of a label and a value, by label: the second value of a label is under "<label> #2", and so on."""
+    count: Counter[str] = Counter()
+    numbered = {}
+    for label, value in dict.fromkeys(values):
+        count[label] += 1
+        numbered[label if count[label] == 1 else f"{label} #{count[label]}"] = value
+    return numbered
 
 
 def _env_values(text: str) -> list[tuple[str, str]]:
-    values = []
+    """(name, value) for each value in the `text` of a .env-style file worth searching for, with a value that can be read two ways given both ways.
+
+    A quoted value is read up to its closing quote, whatever follows it. Each
+    line is also read by itself, which still finds the value of a quote that
+    is never closed.
+    """
+    values = [(key.strip(), reading) for key, _, quoted in QUOTED.findall(text) for reading in _readings(quoted)]
     for line in split_lines(text):
         line = line.strip()
         if line.startswith("export "):
@@ -220,10 +248,20 @@ def _env_values(text: str) -> list[tuple[str, str]]:
         if quote in ("'", '"') and value.endswith(quote):
             value = value[1:-1]
         else:
-            value = value.split(" #")[0].strip()
-        if len(value) >= MIN_SECRET_LENGTH:
-            values.append((key.strip(), value))
-    return values
+            value = re.split(r"\s#", value)[0].strip()
+        values.append((key.strip(), value))
+    return [(key, value) for key, value in values if len(value) >= MIN_SECRET_LENGTH and not KEY_MARKER.fullmatch(value)]
+
+
+def _readings(quoted: str) -> list[str]:
+    """What to search for, for a value written `quoted` between its quotes: as it is there, as a program reads it, and each line of that.
+
+    A private key's own file can have other line ends, or be indented, so its
+    lines are searched for one by one. A line with a space in it isn't: it is
+    prose or JSON, which other files hold too.
+    """
+    read = re.sub(r"\\(.)", lambda escaped: ESCAPES.get(escaped[1], escaped[1]), quoted)
+    return [quoted, read, *(line.strip() for line in read.splitlines() if len(line.split()) == 1)]
 
 
 class Repo:
@@ -303,7 +341,8 @@ class Repo:
 def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> GitState:
     """The git state no_secret_committed judges, for `commits` alone: what they added, and where a secret is.
 
-    A hit names the commit, the file and which .env value it holds, never the value.
+    A hit names the commit, the file and which .env value it holds, never the
+    value. One name's values (_numbered) in one file are one hit.
     """
     files: set[str] = set()
     places: dict[str, list[str]] = {}
@@ -325,8 +364,8 @@ def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> Git
                 if data is None:
                     problems.append(f"{place} is over {MAX_BLOB_BYTES} bytes or not in the local repository, so it wasn't searched for secrets")
                     continue
-                hits += [f"{place} ({label})" for label, value in sorted(secrets.items()) if value.encode() in data]
-    return GitState(commits=len(commits), files=files, hits=hits, problems=problems, searched=set(secrets.values()))
+                hits += [f"{place} ({label.partition(' #')[0]})" for label, value in sorted(secrets.items()) if value.encode() in data]
+    return GitState(commits=len(commits), files=files, hits=list(dict.fromkeys(hits)), problems=problems, searched=set(secrets.values()))
 
 
 class Watcher:

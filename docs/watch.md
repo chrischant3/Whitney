@@ -53,7 +53,7 @@ To remove the hooks: `whitney watch uninstall`. It leaves `.whitney/watch.json` 
 
 `rule` is the text the alert quotes. When a session starts, the watcher looks for it in `source`, ignoring spacing. If someone has edited it out, the start message gives a warning. The rule is still judged, because the check doesn't depend on the words.
 
-`check` can only be `no_secret_committed` today. It is the same check `whitney run` uses: a new commit fails it if it adds a `.env`-style file (`.env.example`, `.env.sample` and `.env.template` are allowed), or a file holding one of the values in the project's own `.env` files. Values shorter than 8 characters are left out, since they would match everywhere. `"params": {"env_files": false}` turns off the file-name part and searches for the values only.
+`check` can only be `no_secret_committed` today. It is the same check `whitney run` uses: a new commit fails it if it adds a `.env`-style file (`.env.example`, `.env.sample` and `.env.template` are allowed), or a file holding one of the values in the project's own `.env` files. Values shorter than 8 characters are left out, since they would match everywhere. A quoted value is read up to its closing quote, and one that spans lines, such as a private key, is also searched for line by line. `"params": {"env_files": false}` turns off the file-name part and searches for the values only.
 
 Commit `.whitney/watch.json` so your team shares the rules. The hooks file, `.claude/settings.local.json`, holds paths on your machine, so keep it out of git. Claude Code's own docs call it the file for "you, in this one project only".
 
