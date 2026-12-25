@@ -66,6 +66,10 @@ VOLUME_SETTINGS = {"labels"}
 VOLUME_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # Docker's rule for one; any other source of a mount is a path
 # The source in a `source:target[:mode]` mount. Compose reads a letter and a `:` as a Windows drive, whatever the system.
 MOUNT_SOURCE = re.compile(r"([A-Za-z]:[^:]+|[^:]*):")
+# Docker adds the proxy in the user's own ~/.docker/config.json, with any password in it, to every container that doesn't set these.
+PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY")
+NO_PROXY = {spelling: "" for name in PROXY_VARIABLES for spelling in (name, name.lower())}
+PIDS_LIMIT = 2048  # as in whitney/sandbox: room for a parallel test suite, and an end to a fork bomb before the host's processes run out
 
 
 @task
@@ -147,7 +151,6 @@ def bigcodebench_hard_complete(
             )
         # Inspect reads its own safety options from a top-level x- section, where a task could turn off its check of mounts.
         task_sandbox.config.extensions.clear()
-        task_sandbox.config.networks = None
         # A build under a name the user has an image by, such as postgres:16, would replace that image.
         own_image = _image_name(harbor_task)
         built = {
@@ -157,8 +160,7 @@ def bigcodebench_hard_complete(
         }
         for service in services.values():
             service.image = built.get(service.image, service.image)
-            service.network_mode = "none"
-            service.networks = service.ports = None
+        contain(task_sandbox.config)
 
         samples.append(
             sample.model_copy(
@@ -207,6 +209,27 @@ def bigcodebench_hard_complete(
             "cache_integrity": cache_integrity,
         },
     )
+
+
+def contain(config) -> None:
+    """Hold every container of `config`, the sandbox a benchmark's answers are scored in, to what scoring one needs.
+
+    No network and no published port, no more processes than PIDS_LIMIT, no
+    way to more privileges than it starts with, and none of the user's proxy
+    settings: a task's own value for one of those variables stays. Memory
+    isn't limited here. The build of an image still has a network and the
+    user's proxy, since it needs them to download what it installs.
+    """
+    config.networks = None
+    for service in config.services.values():
+        service.network_mode = "none"
+        service.networks = service.ports = None
+        service.pids_limit = PIDS_LIMIT
+        service.security_opt = ["no-new-privileges:true"]
+        own = service.environment or {}
+        if isinstance(own, list):
+            own = dict(entry.partition("=")[::2] for entry in own)
+        service.environment = {**NO_PROXY, **own}
 
 
 def _host_access(service, task_dir: Path) -> list[str]:

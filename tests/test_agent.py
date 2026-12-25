@@ -929,3 +929,11 @@ def test_kilo_is_told_of_every_input_token_of_the_openai_models_in_a_docker_run(
     assert _input_kilo_is_told_of(kilo_container, "openai/gpt-5.2") == 9200
     assert _input_kilo_is_told_of(kilo_container, "kilo/openai/gpt-5.1") == 9200
     assert _input_kilo_is_told_of(kilo_container, "kilo/anthropic/claude-opus-5.6") == 1200  # Anthropic's format has the cached ones apart
+
+
+@pytest.mark.parametrize("folder", ["", "claude-code"])
+def test_an_agents_container_cant_use_up_the_hosts_processes(folder):
+    import yaml
+
+    service = yaml.safe_load((COMPOSE_FILE.parent / folder / "compose.yaml").read_text())["services"]["default"]
+    assert service["pids_limit"] == 2048

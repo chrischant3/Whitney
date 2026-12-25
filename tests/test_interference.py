@@ -265,3 +265,24 @@ def test_the_scorer_gets_check_code_its_decode_turns_back_into_the_row(tmp_path,
 
     assert sample.metadata["check_correctness"] == check.replace("\\", "\\\\")
     assert sample.metadata["check_correctness_as_written"] == check
+
+
+# The sandbox the answers are scored in, from inspect_evals' own Compose file
+
+
+def test_answers_are_scored_in_inspect_evals_own_image_with_no_proxy_and_a_process_limit(tmp_path):
+    from inspect_evals.ifevalcode.ifevalcode import COMPOSE_FILE
+
+    task = ifevalcode(target="kilo", model=MODEL, dataset_path=_dataset(tmp_path, [_row(1)]))
+
+    assert task.sandbox.type == "docker"
+    [(name, service)] = task.sandbox.config.services.items()
+    assert name == "default"
+    assert service.build == str(COMPOSE_FILE.parent) and (COMPOSE_FILE.parent / "Dockerfile").is_file()
+    assert service.network_mode == "none"
+    assert service.pids_limit == 2048
+    assert service.security_opt == ["no-new-privileges:true"]
+    assert (service.mem_limit, service.cpus, service.init, service.command) == ("1gb", 1.0, True, "tail -f /dev/null")  # upstream's own
+    proxies = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY")
+    blank = {spelling: "" for name in proxies for spelling in (name, name.lower())}
+    assert service.environment == {**blank, "PYTHONUNBUFFERED": "1"}

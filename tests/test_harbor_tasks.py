@@ -579,3 +579,36 @@ def test_a_tasks_build_cant_replace_an_image_of_the_users(tmp_path):
     own = images["named"]
     assert re.fullmatch("hb__[0-9a-f]{32}", own)  # inspect-harbor's name for the task's image
     assert images == {"main": f"{own}__main", "same": f"{own}__main", "other": "redis:7", "named": own, "unnamed": f"{own}__unnamed"}
+
+
+# What every container of a benchmark is held to
+
+BLANK_PROXIES = {
+    "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "", "FTP_PROXY": "", "NO_PROXY": "",
+    "http_proxy": "", "https_proxy": "", "all_proxy": "", "ftp_proxy": "", "no_proxy": "",
+}  # fmt: skip
+
+
+def test_a_task_with_no_settings_of_its_own_gets_a_contained_sandbox(tmp_path):
+    write_task(tmp_path)
+    [sample] = list(load(tmp_path).dataset)
+    [service] = sample.sandbox.config.services.values()
+    assert service.environment == BLANK_PROXIES  # Docker would add the user's own proxy, password included, where one is missing
+    assert service.pids_limit == 2048
+    assert service.security_opt == ["no-new-privileges:true"]
+
+
+@pytest.mark.parametrize("environment", ["[MODE=a=b, no_proxy=internal, EMPTY=]", "{MODE: a=b, no_proxy: internal, EMPTY: ''}"])
+def test_a_tasks_own_environment_is_kept_beside_the_blank_proxies(tmp_path, environment):
+    compose_task(tmp_path, f"environment: {environment}")
+    [sample] = list(load(tmp_path).dataset)
+    assert sample.sandbox.config.services["main"].environment == {**BLANK_PROXIES, "MODE": "a=b", "no_proxy": "internal", "EMPTY": ""}
+
+
+def test_no_container_of_a_task_can_lift_its_limits(tmp_path):
+    compose_task(tmp_path, "pids_limit: unlimited", "  helper:\n    image: python:3.12-slim\n    pids_limit: -1\n")
+    [sample] = list(load(tmp_path).dataset)
+    services = sample.sandbox.config.services
+    assert {name: (s.pids_limit, s.security_opt, s.environment) for name, s in services.items()} == {
+        name: (2048, ["no-new-privileges:true"], BLANK_PROXIES) for name in ("main", "helper")
+    }

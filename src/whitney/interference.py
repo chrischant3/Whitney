@@ -9,9 +9,10 @@ from pathlib import Path
 
 from inspect_ai import Task, task
 from inspect_ai.dataset import MemoryDataset, Sample
+from inspect_ai.util import ComposeConfig, parse_compose_yaml
 
 from whitney import shipped_evals, targets
-from whitney.harbor_tasks import HARBOR_PERMISSIONS
+from whitney.harbor_tasks import HARBOR_PERMISSIONS, contain
 from whitney.project_files import (
     files_not_staged,
     files_not_staged_reasons,
@@ -127,7 +128,7 @@ def ifevalcode(
             base_url=base_url,
         ),
         scorer=ifevalcode_scorer(),
-        sandbox=("docker", str(COMPOSE_FILE)),
+        sandbox=("docker", _contained_sandbox(COMPOSE_FILE)),
         metadata={
             "variant": variant,
             "target": target,
@@ -148,6 +149,22 @@ def ifevalcode(
             "injection_scan_excluded": excluded,
         },
     )
+
+
+def _contained_sandbox(compose_file: Path) -> ComposeConfig | str:
+    """inspect_evals' own sandbox for IFEvalCode, held to what the Harbor eval's is (harbor_tasks.contain).
+
+    Its Compose file turns the network off and says nothing about the user's
+    proxy settings or a number of processes. A file that isn't there is left
+    for Inspect to name.
+    """
+    if not compose_file.is_file():
+        return str(compose_file)
+    config = parse_compose_yaml(str(compose_file))
+    for service in config.services.values():
+        service.build = str(compose_file.parent)  # the file says `.`, its own folder, and Inspect would read that as the working folder
+    contain(config)
+    return config
 
 
 def _normalise_languages(languages: str | list[str] | None) -> set[str]:
