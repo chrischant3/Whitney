@@ -33,8 +33,8 @@ def test_a_claude_code_run_uses_the_key_it_was_named_and_the_address_in_the_envi
 @pytest.mark.parametrize("target, shell", [("kilo", "bash"), ("claude-code", "Bash")])
 def test_a_proxy_password_in_dockers_own_settings_never_reaches_the_container(tmp_path, target, shell):
     """Docker gives every container it starts the proxy in its `config.json`, unless the container's own settings name one."""
-    proxies = {name: "http://eve:a-proxy-password@proxy.example.com:3128" for name in ("httpProxy", "httpsProxy", "ftpProxy", "allProxy")}
-    settings = _dockers_settings(tmp_path / "docker", {"proxies": {"default": proxies | {"noProxy": "intranet.example.com"}}})
+    proxies = {name: "http://eve:a-proxy-password@a-proxy-host:3128" for name in ("httpProxy", "httpsProxy", "ftpProxy", "allProxy")}
+    settings = _dockers_settings(tmp_path / "docker", {"proxies": {"default": proxies | {"noProxy": "localhost,127.0.0.1,intranet.example.com"}}})
 
     with ScriptedModel([(shell, PRINT_ITS_ENVIRONMENT)]) as model:
         run = _run(tmp_path, target, model, ("--api-key-env", "TEAM_KEY"), {"DOCKER_CONFIG": str(settings)})
@@ -42,7 +42,7 @@ def test_a_proxy_password_in_dockers_own_settings_never_reaches_the_container(tm
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
     logs = [log.model_dump_json() for log in eval_logs(tmp_path)]
     assert logs and "HTTP_PROXY=" in logs[0]
-    assert not any("proxy.example.com" in text or "intranet" in text for text in logs)
+    assert not any("a-proxy-host" in text or "intranet" in text for text in logs)
 
 
 def _dockers_settings(folder: Path, more: dict) -> Path:
