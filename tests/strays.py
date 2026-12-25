@@ -53,9 +53,12 @@ os.setsid()
 pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
 build, i, end = pathlib.Path(sys.argv[2]) / "build", 0, time.monotonic() + 30
 while time.monotonic() < end:
-    i += 1
-    (build / str(i)).mkdir(parents=True)
-    (build / str(i) / "out").touch()
+    i = (i + 1) % 3000  # a folder that's gone is made again, so there are always more to delete but never a great many
+    try:
+        (build / str(i)).mkdir(parents=True, exist_ok=True)
+        (build / str(i) / "out").touch()
+    except FileNotFoundError:  # deleted in between
+        pass
 """
 
 
