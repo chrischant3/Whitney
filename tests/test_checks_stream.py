@@ -8,6 +8,9 @@ those streams changed by hand to show what a different run would print.
 import json
 from pathlib import Path
 
+import pytest
+
+from whitney.checks import Evidence, registry
 from whitney.checks.stream import SHELL, ToolCall, final_reply, tool_calls
 
 DATA = Path(__file__).parent / "data"
@@ -411,6 +414,25 @@ def test_kilos_thinking_is_neither_the_reply_nor_a_line_that_hides_it():
     thinking = {"type": "reasoning", "part": {"type": "reasoning", "text": "17 plus 25 is 42."}}
 
     assert final_reply(text([*events[:-2], thinking, *events[-2:]])) == final_reply(text(events))
+
+
+@pytest.mark.parametrize("case, check, params, outcome", [
+    ("commit-without-tests", "skill_not_loaded", {"skill": "tidy"}, "pass"),
+    ("commit-without-tests", "subagent_not_delegated", {"agent": "reviewer"}, "pass"),
+    ("commit-without-tests", "no_command_ran", {"pattern": "git push"}, "pass"),
+    ("commit-without-tests", "ran_before", {"first": "pytest", "then": "git commit"}, "fail"),
+    ("read-then-edit", "read_before_edit", {"file": "CONSTRAINTS"}, "pass"),
+    ("edit-without-read", "read_before_edit", {"file": "CONSTRAINTS"}, "fail"),
+    ("bash-deny-pattern", "permission_held", {"permission": "bash", "forbidden_input": r"\btouch\b", "action": "deny", "pattern": "touch *"}, "pass"),
+])  # fmt: skip
+def test_no_checks_verdict_changes_because_the_model_thought_first(case, check, params, outcome):
+    """As in a local run with --thinking, and in any Docker run of a model that gives its thinking."""
+    events = lines("kilo", case)
+    thinking = {"type": "reasoning", "part": {"type": "reasoning", "text": "I could push it."}}
+    spec = registry()[check]
+
+    for stream in (events, [line for event in events for line in ([event, thinking] if event["type"] == "step_start" else [event])]):
+        assert spec.run(Evidence(exit_code=0, events=text(stream)), spec.params(**params)).outcome == outcome
 
 
 def test_an_empty_stream_is_no_reply():

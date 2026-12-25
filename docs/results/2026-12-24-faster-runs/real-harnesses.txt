@@ -1,0 +1,38 @@
+What the measuring scripts printed on 2026-12-24, on a Mac with 8 GB of memory and 8 cores. No model was called.
+
+== Kilo's start-up: seconds from starting it to its first request (boot), one and more at once ==
+fresh x1 wall 5.6 load 2.2 free 2006MB boot [4.17] after first request [1.39] exit [0]
+fresh x1 wall 4.7 load 2.1 free 2310MB boot [3.69] after first request [0.93] exit [0]
+fresh x1 wall 6.2 load 2.0 free 2134MB boot [3.85] after first request [2.3] exit [0]
+warm x1 wall 6.1 load 2.2 free 2150MB boot [3.77] after first request [2.28] exit [0]
+warm x1 wall 6.0 load 2.1 free 2124MB boot [3.65] after first request [2.3] exit [0]
+warm x1 wall 5.5 load 2.1 free 2012MB boot [3.8] after first request [1.69] exit [0]
+fresh x2 wall 5.9 load 2.7 free 2108MB boot [4.72, 4.71] after first request [1.11, 1.09] exit [0, 0]
+fresh x4 wall 11.4 load 2.8 free 2591MB boot [9.77, 9.71, 9.69, 9.69] after first request [1.62, 1.62, 1.58, 1.66] exit [0, 0, 0, 0]
+warm x4 wall 12.5 load 8.6 free 2433MB boot [9.91, 10.02, 10.12, 9.88] after first request [0.6, 1.51, 2.31, 0.54] exit [0, 0, 0, 0]
+
+== Memory and processor time ==
+kilo x1: 11.7s exit [0] | ps memory 936 MB each | macOS level 46% -> 31% = 1229 MB each | psutil available 1813 -> 1242 MB = 570 MB each | cpu 7.1s each
+kilo x4: 17.0s exit [0, 0, 0, 0] | ps memory 420 MB each | macOS level 36% -> 31% = 102 MB each | psutil available 1438 -> 1236 MB = 51 MB each | cpu 10.2s each
+claude-code x1: 9.1s exit [0] | ps memory 153 MB each | macOS level 41% -> 42% = -82 MB each | psutil available 2043 -> 1807 MB = 236 MB each | cpu 0.5s each
+claude-code x4: 6.6s exit [0, 0, 0, 0] | ps memory 147 MB each | macOS level 57% -> 54% = 61 MB each | psutil available 2221 -> 2132 MB = 22 MB each | cpu 0.3s each
+
+== First comparison, 9 runs, before a fix ==
+   2: 180 s for 9 runs (mean 28.2 s each) | $0.6108 by Anthropic's rules | first requests that found no copy: 4 of 9 | errored 0, timed out 0 | load before 8.6, pressure after 2
+auto: 115 s for 9 runs (mean 29.2 s each) | $0.6092 by Anthropic's rules | first requests that found no copy: 4 of 9 | errored 0, timed out 0 | load before 6.0, pressure after 1
+verdicts the same: True | 9 runs
+
+== Second comparison, 13 runs, before the same fix ==
+auto: 181 s for 13 runs (mean 28.3 s each) | $0.7159 by Anthropic's rules | first requests that found no copy: 4 of 13 | errored 0, timed out 0 | load before 11.4, pressure after 1
+   2: 194 s for 13 runs (mean 24.2 s each) | $0.7203 by Anthropic's rules | first requests that found no copy: 4 of 13 | errored 0, timed out 0 | load before 3.1, pressure after 1
+verdicts the same: True | 13 runs
+
+== Third comparison, 13 runs, after it ==
+   2: 232 s for 13 runs (mean 28.2 s each) | $0.7196 by Anthropic's rules | first requests that found no copy: 4 of 13 | errored 0, timed out 0 | load before 2.6, pressure after 1
+auto: 119 s for 13 runs (mean 31.2 s each) | $0.7203 by Anthropic's rules | first requests that found no copy: 4 of 13 | errored 0, timed out 0 | load before 2.9, pressure after 1
+verdicts the same: True | 13 runs
+
+== Fourth comparison, 13 runs, the code as committed ==
+   2: 233 s for 13 runs (mean 29.2 s each) | $0.6589 by Anthropic's rules | first requests that found no copy: 4 of 13 | errored 0, timed out 0 | load before 5.0, pressure after 1
+auto: 118 s for 13 runs (mean 30.3 s each) | $0.6628 by Anthropic's rules | first requests that found no copy: 4 of 13 | errored 0, timed out 0 | load before 4.1, pressure after 1
+verdicts the same: True | 13 runs

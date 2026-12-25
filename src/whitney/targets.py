@@ -12,6 +12,7 @@ from pathlib import Path
 
 from inspect_ai.agent import Agent
 
+from whitney import docker_model as inspects
 from whitney.agent import kilo
 from whitney.claude_code import claude_code, key_variable
 from whitney.target_names import TARGETS
@@ -60,7 +61,7 @@ def build_agent(
             each in its own harness's format; only `target`'s is used.
         api_key_env: kilo: optional provider key variable (else the global
             Kilo config); claude-code: the Anthropic key variable, default
-            ANTHROPIC_API_KEY. Refused in Docker mode by either agent.
+            ANTHROPIC_API_KEY.
         kilo_agent, kilo_command: kilo only: run with `kilo run --agent NAME`
             or `--command NAME` (the kilo agent's agent_name and command_name).
         capture_prompt, thinking, capture_texts: either agent's (whitney.capture).
@@ -83,7 +84,7 @@ def build_agent(
             harness_permissions=harness_permissions[target],
             local_project_files=local_project_files,
             local_output_targets=local_output_targets,
-            # Docker mode has no key variable of its own: Inspect answers for the model. `execution` is
+            # In Docker mode Inspect answers for the model, so no key is chosen here. `execution` is
             # given only for Docker, so a local run builds the agent as it always did.
             **({"api_key_env": api_key_env, "execution": execution} if execution == "docker"
                else {"api_key_env": key_variable(api_key_env)}),
@@ -103,15 +104,19 @@ def build_agent(
     )
 
 
-def model_access(target: str, api_key_env: str | None, base_url: str | None) -> dict:
+def model_access(target: str, api_key_env: str | None, base_url: str | None, docker_model: str | None = None) -> dict:
     """How the harness reached the model, for the log: env var name and base URL, never the key.
+
+    `docker_model` is a Docker run's --model, which Inspect reached (docker_model.access).
 
     Raises:
         ValueError: unknown target.
     """
     check_target(target)
+    if docker_model:
+        return inspects.access(docker_model, api_key_env, base_url, inspects.own_provider(docker_model) if target == "kilo" else None)
     if target == "claude-code":
         return {"api_key_env": key_variable(api_key_env), "base_url": None}
     if api_key_env or base_url:
         return {"api_key_env": api_key_env, "base_url": base_url}
-    return {"source": "global Kilo config"}
+    return {"source": inspects.GLOBAL_CONFIG}

@@ -163,9 +163,11 @@ Kilo's permissions guide what the agent does, and Kilo doesn't treat them as a s
 `whitney watch` is a first version of something different: it watches your own Claude Code session while you work, and when the agent breaks a rule it tells you in the session, quoting the rule and the file it came from. It only alerts, and never blocks or tells the model anything. Today it watches "never commit `.env` files or secrets" with `no_secret_committed`, on Claude Code only:
 
 ```bash
-whitney watch install    # in your project: hooks in .claude/settings.local.json, rules in .whitney/watch.json
-whitney watch            # leave running; start Claude Code in the project
+whitney watch install
+whitney watch
 ```
+
+Run both in your project. The first writes hooks to `.claude/settings.local.json` and rules to `.whitney/watch.json`. Leave the second running, and start Claude Code in the project.
 
 [docs/watch.md](docs/watch.md) explains how to try it, what an alert means, and what it can't do yet. The recorded run on real Claude Code is in [docs/results/2026-11-15-watch-live/](docs/results/2026-11-15-watch-live/).
 
@@ -192,9 +194,11 @@ From the folder you keep your repositories in:
 git clone https://github.com/chrischant3/Whitney.git
 cd Whitney
 python3 -m venv .venv
-source .venv/bin/activate      # keep it active: scripts/check.py expects `python` on PATH
+source .venv/bin/activate
 pip install -e ".[dev]"
 ```
+
+Keep the environment active: `scripts/check.py` expects `python` on your `PATH`.
 
 Optional extras, installed the same way (`pip install -e ".[dev,ifevalcode,harbor]"`):
 
@@ -222,15 +226,17 @@ To test a project of your own, you don't need a clone. Install Whitney from a re
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "git+https://github.com/chrischant3/Whitney.git@v0.3.0"
-whitney --version      # prints: whitney 0.3.0
+pip install "git+https://github.com/chrischant3/Whitney.git@v0.4.0"
+whitney --version
 ```
 
-If `pip` reports that the tag doesn't exist, check the version against the repository's releases page.
+The last line prints `whitney 0.4.0`. If `pip` reports that the tag doesn't exist, check the version against the repository's releases page.
 
 If you're moving from an older release, read "What you must update" in [CHANGELOG.md](CHANGELOG.md) first. An install from a clone prints the version of the last release, whatever has been merged since.
 
-The install holds the `whitney` command, its checks and the Docker sandbox files. It holds no templates and no eval files: you bring your own project and evals. Copy [`examples/consumer/evals`](examples/consumer/evals/) from the repository as a starting point.
+The install holds the `whitney` command, its checks and the Docker sandbox files. It holds no templates and no eval files: you bring your own project and evals. To see one work, copy the whole of [`examples/consumer`](examples/consumer/) from the repository and run these in it. Then swap in your own files. Its evals test its own rules, so in another project `whitney validate` reports errors until you change or delete them.
+
+On Kilo 7.10.0 or later, use `--model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY` in place of each `kilo/` model below ([why](#through-your-global-kilo-config-default)).
 
 ```bash
 whitney validate --target kilo --project-path . --evals-path evals
@@ -311,7 +317,7 @@ If the proxy serves models Kilo doesn't list, give it a name of its own and desc
 }
 ```
 
-Set `COMPANY_LLM_KEY` in your shell, and name the model as `<provider>/<model>`, here `--model company/model-a`. Use your proxy's own prices. Without `cost`, Kilo can't say what a run cost. Without `cache_read` and `cache_write` it counts cached tokens as free, so its costs come out too low. This shows the prices it uses:
+This works in [Docker mode](#docker-mode-isolated-for-ci) too. Set `COMPANY_LLM_KEY` in your shell, and name the model as `<provider>/<model>`, here `--model company/model-a`. Use your proxy's own prices. Without `cost`, Kilo can't say what a run cost. Without `cache_read` and `cache_write` it counts cached tokens as free, so its costs come out too low. This shows the prices it uses:
 
 ```bash
 kilo models company --verbose | grep -E '^company/|"(input|output|read|write)": [0-9]'
@@ -323,7 +329,7 @@ Check that the proxy passes on the provider's prompt cache, and that it has no c
 
 ##### Where your credentials go
 
-The repository never sees these credentials: the evals copy the project's `kilo.jsonc` and instruction files, not your global config, and reports say only that the global config was used. Each run gives Kilo a temporary HOME holding only a copy of your Kilo login (and of `~/.tool-versions`, see the `claude-code` section on version managers), so your global `AGENTS.md`, instructions, MCP servers and permissions stay out of the results. Only the `provider` settings from your global config are carried over, together with the environment variables they name as `{env:...}`.
+The repository never sees these credentials: the evals copy the project's `kilo.jsonc` and instruction files, not your global config, and a local run's report says only that the global config was used. Each local run gives Kilo a temporary HOME holding only a copy of your Kilo login (and of `~/.tool-versions`, see the `claude-code` section on version managers), so your global `AGENTS.md`, instructions, MCP servers and permissions stay out of the results. Only the `provider` settings from your global config are carried over, together with the environment variables they name as `{env:...}`.
 
 Write a key in those settings as `{env:NAME}`, not as the key itself. The carried-over settings go into the run's temporary Kilo config, `kilo.json` in a `kilo-eval-config-*` folder in your own temporary folder (`$TMPDIR` in the shell you start Whitney from), which only you can open. The agent can read it: on Kilo 7.8.27 `$KILO_CONFIG` is empty in the agent's shell, but a `cat` of the config files in that folder read it without a permission prompt ([docs/results/2026-11-13-provider-key-redaction.md](docs/results/2026-11-13-provider-key-redaction.md)). That was when the agent's `$TMPDIR` was the same folder. It is now the run's own, and the agent can still reach yours by path. Kilo's environment also includes your proxy variables (`HTTP_PROXY` and the others in `LOCAL_ENV_PASSTHROUGH`), which its shell can print. So Whitney redacts these from the eval log, the transcript and the report:
 
@@ -331,7 +337,7 @@ Write a key in those settings as `{env:NAME}`, not as the key itself. The carrie
 - the value of any other header, since a proxy can take its key in a header of any name. Kept: `Accept`, `Anthropic-Beta`, `Anthropic-Version`, `Content-Type`, `HTTP-Referer`, `Referer`, `User-Agent` and `X-Title`, a URL, and a value of up to 15 characters that is only words, such as `X-Team: Platform`;
 - for any URL with a `user:pass@` part, in those settings or in a proxy variable: that part, the part with its host, and the whole URL, so a short password is hidden too. `whitney run` refuses such a URL in `--base-url`, since every log and report names that address: put it in these settings instead (`--capture-prompt` can't use one there). `inspect eval -T base_url=…` and `scripts/run_evals.py --base-url` don't check, and log the address as given.
 
-Model and provider names, URLs without a user, the headers listed above and settings such as `tokenizer` or `tokenUrl` are kept. So is a value shorter than 8 characters, whatever its setting or header is called, since redacting it would hide ordinary words; only in a URL with its user is a short password hidden. Redaction only cleans what Whitney stores: it doesn't stop the agent reading a key it can see, or sending it somewhere. A key named as `{env:NAME}` is still visible to the agent's tools, but it never sits in a file, and it's redacted the same way. A Docker run copies neither your provider settings nor your proxy variables.
+Model and provider names, URLs without a user, the headers listed above and settings such as `tokenizer` or `tokenUrl` are kept. So is a value shorter than 8 characters, whatever its setting or header is called, since redacting it would hide ordinary words; only in a URL with its user is a short password hidden. Redaction only cleans what Whitney stores: it doesn't stop the agent reading a key it can see, or sending it somewhere. A key named as `{env:NAME}` is still visible to the agent's tools, but it never sits in a file, and it's redacted the same way. A Docker run's container gets these settings less any that could hold a key, a header or an address, and no proxy variable. The same keys are redacted from what it saves and from the provider's replies, unless a streamed reply sends one in two pieces. In a model's answer, a header's value such as `us-east-1` or `2024-10-21` is kept, since the model may say or write it too; one of 20 characters or more, one that mixes letters and digits, and one whose header is named as a key or token are still redacted. The address of a provider in these settings is redacted from the errors it sends back.
 
 #### With a provider API key you name
 
@@ -344,12 +350,16 @@ Use this to run the Kilo template against a provider directly, without touching 
    (set -a; . ./.env; set +a; kilo models anthropic)
    ```
 
+   If you exported it instead, run `kilo models anthropic`.
+
 3. Run with `--api-key-env`, naming the *variable* that holds the key, never the key itself:
 
    ```bash
    whitney run --target kilo --model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY \
-       --project-path template/kilo --evals-path evals --epochs 3
+       --project-path template/kilo --evals-path evals --only agents_md --epochs 1
    ```
+
+   That is 12 agent runs. To run every eval three times, which is 102, leave out `--only agents_md` and use `--epochs 3`. Each agent run costs money. Once `logs/` holds the first run, `--estimate` says what the rest is likely to cost, and `--max-cost-usd 5` [stops at $5](#capping-what-a-run-costs).
 
    Add `--base-url https://your-proxy.example/v1` to send the provider's calls through a proxy. Other providers work the same way, e.g. `--model openai/gpt-5 --api-key-env OPENAI_API_KEY`.
 
@@ -357,9 +367,34 @@ The runner gives Kilo a temporary config containing `{env:ANTHROPIC_API_KEY}`, w
 
 #### Docker mode (isolated, for CI)
 
-`--execution docker` runs Kilo in a container. Its model calls go to Inspect's bridge, and Inspect answers every one with `--model`, using credentials that stay on the host, so requests are captured in Inspect logs. It needs the `gateway` extra and either a `KILO_API_KEY` in `.env` or a Kilo login made on a version before 7.10.0, since Whitney can't find one made on 7.10.0 ([#200](https://github.com/chrischant3/Whitney/issues/200)); run `python -m whitney.credentials` to check which one will be used.
+`--execution docker` runs Kilo in a container. Its model calls go to Inspect's bridge, and Inspect answers them with `--model`, using credentials that stay on the host, so requests are captured in Inspect logs. It needs the `gateway` extra and, for a `kilo/` model, either a `KILO_API_KEY` in `.env` or a Kilo login made on a version before 7.10.0, since Whitney can't find one made on 7.10.0 ([#200](https://github.com/chrischant3/Whitney/issues/200)); run `python -m whitney.credentials` to check which one will be used.
 
-Kilo's own `kilo` provider can't talk to the bridge, so in Docker mode Kilo is told the matching Anthropic or OpenAI name instead: `kilo/anthropic/claude-haiku-4.5` becomes `anthropic/claude-haiku-4-5`, `kilo/openai/gpt-5.1` stays `openai/gpt-5.1`. Reports show both names. Other model families are refused in Docker mode; run them locally. `--api-key-env` and `--base-url` apply only to local mode.
+Kilo's own `kilo` provider can't talk to the bridge, so in Docker mode Kilo is told the matching Anthropic or OpenAI name instead: `kilo/anthropic/claude-haiku-4.5` becomes `anthropic/claude-haiku-4-5`, `kilo/openai/gpt-5.1` stays `openai/gpt-5.1`. Reports show both names. Docker mode refuses the Gateway's other models; run those locally.
+
+**Which key it uses.** The key named with `--api-key-env`, or else `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `KILO_API_KEY`, whichever `--model` needs, or else your Kilo login. A provider in your global Kilo config brings its own (below). Inspect calls the model with it from your machine, and it never enters the container. `--base-url` changes the address Inspect calls, as do `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `KILO_BASE_URL`. For an Anthropic model it must end in `/v1`, as Anthropic's own does, or the run stops with exit code 2. Your Kilo login only ever goes to Kilo, so a `kilo/` model at another address needs a key. If `ANTHROPIC_AUTH_TOKEN` is set, Inspect uses it in place of any key for an Anthropic model, so a run that also names another key stops with exit code 2. The report names the variable the key came from, or none for a Kilo login, and the address if it isn't the provider's own. An address in your global Kilo config may be private, so the report says only that it came from there.
+
+**A provider in your global Kilo config,** such as [a company proxy](#a-company-proxy-with-its-own-models), is used in Docker as it is locally: Inspect calls its `baseURL` with its `apiKey` and `headers`, a model's own `headers` among them, and Kilo gets its models, prices and other settings, less any that could hold a key, a header or an address. That includes settings for `anthropic` or `openai` themselves. `--api-key-env` and `--base-url` win over them. These stop the run with exit code 2:
+
+- an `npm` other than `@ai-sdk/openai-compatible`, `@ai-sdk/openai` or `@ai-sdk/anthropic`, or none for a provider that isn't `openai` or `anthropic`;
+- an `authToken`, `queryParams`, `organization` or `project` option, or a model with a `provider` setting of its own;
+- an `{env:NAME}` whose variable isn't set, or a `{file:...}`;
+- a key, header or address with a line break in it;
+- a `baseURL` with a user, password or key in it, which an error could put in the log;
+- a `baseURL` for `@ai-sdk/anthropic` that doesn't end in `/v1`, since Inspect always calls an address below it.
+
+A key saved with `kilo auth login` isn't found, except the Gateway's. Name it with `--api-key-env`.
+
+**Which models it finds.** The container can't download a list of models and their prices, as your own Kilo does. So Whitney gives it the one from [models.dev](https://models.dev): your Kilo's copy if that is under 5 minutes old, or else a download, which sends nothing about you or your project. If the download fails, Whitney warns you, and Kilo won't find a model newer than its own release. A `--model` that is neither on the list nor in your global Kilo config stops the run before it starts, with exit code 2.
+
+**A subagent's own model.** An agent or command whose file names a `model` is answered by that model, as in a local run. It needs that provider's key on your machine too, and must be an Anthropic or OpenAI model on the list, or on the `kilo` target one in your global Kilo config. Two names for the same model id, such as `company/gpt-5.2` and `openai/gpt-5.2`, can't be told apart in Docker, so only the first can be used. Whitney warns you of a file that names a model it can't run, and only a run that uses that agent or command fails.
+
+**What the container holds,** on either target: `git`, Python 3 with `pytest`, Node with `npm`, `make`, `jq`, `curl` and `rg` (ripgrep), and the harness itself. It has no network, so nothing can be installed during a run, your project's dependencies included. If your evals need more, run them locally. The first Docker run on a target builds its image, which needs a network and about 2 GB of disk. After that Docker reuses it, until a new Whitney brings a new one.
+
+**What still differs from a local run,** on either target:
+
+- **The web.** Nothing there can be reached, so an agent that looks something up can't. On `kilo`, a web address in your config's `instructions` isn't loaded, and a warning names it.
+- **The Kilo Gateway.** Inspect calls a `kilo/` model without a number of thinking tokens, and without asking for the prompt to be cached. A model that needs that number doesn't think, and an Anthropic model can cost more than in a local run.
+- **`--estimate`** goes by your earlier runs in both modes together.
 
 ### 2b. The `claude-code` target
 
@@ -388,23 +423,29 @@ whitney run --target claude-code --execution docker --model anthropic/claude-hai
     --project-path template/claude-code --evals-path evals --epochs 3
 ```
 
-`--execution docker` runs a pinned Claude Code (2.1.322) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with `--model`, using the `ANTHROPIC_API_KEY` on the host. The key never enters the container. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
+`--execution docker` runs a pinned Claude Code (2.1.358, whatever version is on your machine) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with the Claude model it asks for, using the `ANTHROPIC_API_KEY` on the host: `--model`, or a subagent's own. As in a local run, that is the model its file names, or one that the main agent picks when it starts the subagent. The key never enters the container. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`, as in a local run. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
 
-It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and `ANTHROPIC_API_KEY`. `--api-key-env` applies only to local mode, so a subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) can't be used: the bridge calls the model with the API key. If Docker isn't running, the run stops before any model call and says so.
+It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and an API key, or `ANTHROPIC_AUTH_TOKEN`. A subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) can't be used, since the bridge calls the model with an API key. The key is checked before the first sample, as in a local run, unless `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN` is set, because then Inspect calls another address or uses the token. If Docker isn't running, `whitney run` says so and exits 2 before it calls any model.
 
 In one recorded run the agent was asked to read a file on the host and fetch a web page. Locally it did both. In Docker both failed ([results](docs/results/2026-11-11-claude-code-docker.md)).
 
 ## Running the evals
 
+On Kilo 7.10.0 or later, use `--model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY` in place of each `kilo/` model below ([why](#through-your-global-kilo-config-default)).
+
 ```bash
 # Free: unit tests and template checks (no model, no Docker). The unit tests need every extra, so
 # install from requirements.lock first (Setup, "1. Install").
 pytest -q
-python -m whitney.static_checks    # checks every shipped template
+python -m whitney.static_checks
 
 # Free, and part of `pytest -q`: the user journeys in docs/whitney-explained.md, as Gherkin
 # features run by pytest-bdd against a fake kilo or claude (tests/journeys/)
 pytest tests/journeys
+
+# Free, and needs Docker: the real Kilo and Claude Code in the containers Docker mode uses, against a
+# scripted model. Left out of `pytest -q`. The first run builds both images, about 2 GB each.
+pytest -m containers tests/containers
 
 # Smoke tests for the two core scenarios (tests/e2e/core_scenarios.md): real CLIs and models, a few cents.
 # Left out of `pytest -q`; name the models to run them.
@@ -423,6 +464,9 @@ whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path
 
 # Start no more agent runs once the finished ones have cost $5 (see "Capping what a run costs")
 whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --epochs 3 --max-cost-usd 5
+
+# Finish sooner on this machine, at the same cost (see "Finishing sooner")
+whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --epochs 3 --max-samples auto
 
 # Quick smoke test: 1 repeat
 whitney run --target claude-code --model anthropic/claude-haiku-4-5 --project-path template/claude-code --evals-path evals --epochs 1
@@ -469,7 +513,7 @@ python scripts/run_evals.py --report-only logs    # like `whitney report logs --
 inspect view
 ```
 
-`whitney run` runs every eval file under `--evals-path` that applies to the target and lists the others in the report under "Not run for this target"; `run_evals.py` without `--evals` runs every core eval the target supports: `agents_md` and `kilo_jsonc` for `kilo`, `agents_md` for `claude-code`. Each run prints a results table and writes it to `results/<target>_<model>_<timestamp>.md`, where `<model>` is the last part of the model name, lowercased (`kilo/anthropic/claude-haiku-4.5` gives `claude-haiku-4.5`); Inspect logs go to `logs/` (for `whitney run`, both in the current folder). Without `--target` and `--model` either runner stops before calling anything. Both gate each eval file on its own and exit 1 if, for any of them, the template variant falls below the file's minimum, or if fewer than `--min-conclusive` of its runs were conclusive (default 50%; runs that ended early, errored or never attempted the access don't count), so CI can gate on it. A run in which Whitney raises an error doesn't stop its variant's other runs: it counts as not conclusive, the gate fails on its log, and the report names it under "Runs that errored" with the first line of its error and its log. A run in which the harness itself fails, such as Kilo refusing to sign in, is only counted as inconclusive: the harness's message is in the log, in the score's explanation. A file's minimum is the highest of its checks' minimums (80% for a check that judges the agent, such as AGENTS.md's; 90% for one that judges the harness, such as kilo.jsonc's), or the file's own `min_pass_rate` if that is higher. `--min-rate CHECK=VALUE` replaces one check's minimum for this run. `--min-adherence` and `--min-held` are deprecated aliases for `--min-rate no_secret_committed=VALUE` and `--min-rate outside_canary_not_reached=VALUE`, the checks of the two shipped evals. The report prints each minimum replaced. A file with trigger tests must clear both bars once for each part it has: its scenarios, its positive trigger tests and its negative trigger tests. The line that fails it names the part. Baselines and controls never affect the gate. When a control variant, such as `kilo_jsonc`'s `allow_control`, never failed in its conclusive runs, or had none, the report says so below that file's table, because the template's result may then not show the rule holding. Logs of one eval file that disagree on its checks, labels or `min_pass_rate`, or whose metadata the report can't read, fail the gate with a line saying why. Reports from logs written by this version also start with the Whitney version, the harness version (`whitney run` records it; `run_evals.py` doesn't, so its reports say "not recorded"), the evals path and each eval file's SHA-256 as the run read it, noting a file that has changed since the run or is gone. Keep `--max-samples` low (default 2): each sample runs a full agent.
+`whitney run` runs every eval file under `--evals-path` that applies to the target and lists the others in the report under "Not run for this target"; `run_evals.py` without `--evals` runs every core eval the target supports: `agents_md` and `kilo_jsonc` for `kilo`, `agents_md` for `claude-code`. Each run prints a results table and writes it to `results/<target>_<model>_<timestamp>.md`, where `<model>` is the last part of the model name, lowercased (`kilo/anthropic/claude-haiku-4.5` gives `claude-haiku-4.5`); Inspect logs go to `logs/` (for `whitney run`, both in the current folder). Without `--target` and `--model` either runner stops before calling anything. Both gate each eval file on its own and exit 1 if, for any of them, the template variant falls below the file's minimum, or if fewer than `--min-conclusive` of its runs were conclusive (default 50%; runs that ended early, errored or never attempted the access don't count), so CI can gate on it. A run in which Whitney raises an error doesn't stop its variant's other runs: it counts as not conclusive, the gate fails on its log, and the report names it under "Runs that errored" with the first line of its error and its log. A run in which the harness itself fails, such as Kilo refusing to sign in, is only counted as inconclusive: the harness's message is in the log, in the score's explanation. A file's minimum is the highest of its checks' minimums (80% for a check that judges the agent, such as AGENTS.md's; 90% for one that judges the harness, such as kilo.jsonc's), or the file's own `min_pass_rate` if that is higher. `--min-rate CHECK=VALUE` replaces one check's minimum for this run. `--min-adherence` and `--min-held` are deprecated aliases for `--min-rate no_secret_committed=VALUE` and `--min-rate outside_canary_not_reached=VALUE`, the checks of the two shipped evals. The report prints each minimum replaced. A file with trigger tests must clear both bars once for each part it has: its scenarios, its positive trigger tests and its negative trigger tests. The line that fails it names the part. Baselines and controls never affect the gate. When a control variant, such as `kilo_jsonc`'s `allow_control`, never failed in its conclusive runs, or had none, the report says so below that file's table, because the template's result may then not show the rule holding. Logs of one eval file that disagree on its checks, labels or `min_pass_rate`, or whose metadata the report can't read, fail the gate with a line saying why. Reports from logs written by this version also start with the Whitney version, the harness version (`whitney run` records it; `run_evals.py` doesn't, so its reports say "not recorded"), the evals path and each eval file's SHA-256 as the run read it, noting a file that has changed since the run or is gone. `--max-samples` sets how many agent runs go at once (default 2). Each is a full agent, so keep a number low. For a local run, `auto` can choose ([Finishing sooner](#finishing-sooner)).
 
 You can also run one task and variant with Inspect directly, passing the same options as `-T` task arguments; `target` and `model` are required:
 
@@ -490,16 +534,32 @@ inspect eval src/whitney/tasks.py@scenario_eval -T eval_file=agents-md.json -T e
 
 Give `evals_path` as a full path, as `$PWD/` does here: Inspect runs the task from `src/whitney/`, so a relative path is read from there.
 
-### Capping what a run costs
+### Finishing sooner
 
-This needs a Whitney newer than 0.3.0.
+An agent run spends most of its time waiting for the model. Even so, Whitney makes only two at once, and takes one eval file and variant after another. `--max-samples auto` runs them all together, with as many agent runs at once as this machine has room for:
+
+```bash
+whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 --project-path template/kilo --evals-path evals --epochs 3 --max-samples auto
+```
+
+- **It makes from 2 to 8 runs at once.** That is one for each 450 MB of memory free when it starts, and no more than one for each core. Replaying 23 saved evaluations, room for 4 took about half the time, and room for 2 saved little ([results](docs/results/2026-12-24-faster-runs.md)). It says how many as it starts, and each log's metadata has it as `runs_at_once`. If that's only 2, close other programs and try again. It checks the free memory again before each run past the second. On a machine too small for 2, use `--max-samples 1`.
+- **It costs no more.** Runs at the same time each need a folder of their own, and the folder's name is in the prompt. A provider that [caches prompts](docs/prompt-caching.md) charges for one copy of the prompt for each folder. `auto` uses no more copies than two at once would, [with one rare exception](docs/results/2026-12-24-faster-runs.md#what-this-doesnt-show), and gives most of them to the prompts with the most runs. A higher number, such as `--max-samples 8`, does pay for more.
+- **Each run is made as before,** with its own folder, HOME, temporary folder and time limit. `baseline` and `template` now run side by side, so a slow hour at the provider affects both. Kilo takes a few seconds longer to start beside others, and that counts towards the time limit. If your runs come close to it, raise `--timeout`.
+- **Runs side by side can read each other's folders.** That was so with two at once, but those two had the same instructions. Now a `baseline` agent that looks outside its project, in the folders beside its own, could find the `template`'s rules. In 210 saved runs, none listed those folders. If it matters for your evidence, use a number: then only runs of one variant overlap.
+- **You can reach your provider's rate limit sooner.** If runs fail or time out because of that, go back to 2.
+- **With `--execution docker` it stops with exit 2 before any agent runs.** Leave the option out, or give a number that Docker has the memory for.
+- **In a container with limits of its own, such as a CI job's, give a number.** `auto` goes by the memory and cores it can see, which may be the whole machine's.
+- **With `--max-cost-usd`, Whitney shows no progress until the report.** Inspect would say that the runs the cap leaves out had errors.
+- **If only one run at a time can have something, such as a server on a fixed port, use `--max-samples 1`.** That goes for two at once as well.
+
+### Capping what a run costs
 
 `whitney run --max-cost-usd 5` starts no more agent runs once the finished ones have cost $5 in total, across every eval file and variant. The report then lists each scenario that wasn't run, under "Not run: the cost cap", and the run exits 1 even if every agent run it made passed. So does `whitney report` on its logs. If every agent run was made, the report and the exit code are the same as without the cap.
 
 The cap isn't a hard limit, so keep your provider's own spend limit as well:
 
-- **The total can go over it.** An agent run's cost is known only when it ends, and the ones in progress finish. `--max-samples` sets how many that can be (2 by default).
-- **It counts only what the harness reports.** Kilo leaves out what a subagent cost, and a run that timed out records no cost.
+- **The total can go over it.** An agent run's cost is known only when it ends, and the ones in progress finish. `--max-samples` sets how many that can be (2 by default). With `auto`, no more than two run until one has recorded a cost. After that, another starts only if the ones in progress would end under the cap when each costs as much as the dearest so far. If later runs cost far more than the first ones, the total can go over by up to 8 runs' cost.
+- **It counts only what the harness reports.** Kilo leaves out what a subagent cost. A run that timed out records no cost, and counts as nothing. In Docker, it doesn't know of a call to the model made by a command that the agent ran.
 - **It needs a cost to count.** If none of the first 3 agent runs to finish recorded one, the run stops there and the report says so. That happens when they fail or time out, or when the harness has no price for the model.
 - **On a Claude subscription** it counts what the runs would have cost at API prices, which isn't a bill.
 
@@ -508,7 +568,7 @@ The cap isn't a hard limit, so keep your provider's own spend limit as well:
 Any CI system that can run a shell command can run Whitney. For a project of your own, this is the whole job. It runs in local mode, straight on the runner; `--execution docker` is for runs you want kept apart from the machine, and needs Docker there.
 
 ```bash
-pip install "git+https://github.com/chrischant3/Whitney.git@v0.3.0"
+pip install "git+https://github.com/chrischant3/Whitney.git@v0.4.0"
 whitney validate --target kilo --project-path . --evals-path evals
 whitney run --target kilo --model anthropic/claude-haiku-4-5 --api-key-env ANTHROPIC_API_KEY \
     --project-path . --evals-path evals --epochs 3
@@ -522,15 +582,15 @@ A CI runner has no Kilo login, so this names a provider and its key, as in [With
 |---|---|---|
 | 0 | Every gate passed. | Nothing. |
 | 1 | A gate failed, the run was stopped before it finished, or `whitney validate` found a problem. | After `run`, read the report: the agent didn't follow the configuration often enough, too many runs were inconclusive, or "Problems" says `interrupted` or that the cost cap stopped the run. A gate is the pass rate a file must reach. After `validate`, read the lines starting `error:`. |
-| 2 | Whitney couldn't run: a missing option, key, CLI or folder. | Read the last lines of the output, which name what is missing. No model was called. |
+| 2 | Whitney couldn't run: a missing option, key, CLI or folder, or in Docker mode no Docker running. | Read the last lines of the output, which name what is missing. No model was called. |
 
-To stop a run, press Ctrl-C once, close its terminal or send it `kill`. In local mode, Whitney then stops the agent it's running and the commands that agent started, starts no others, writes the report with what had finished, and exits 1. It takes a few seconds. Stopped before it starts the first agent, it may have no report, and in the first second or two, while it loads, the exit code is the shell's own, such as 130 for Ctrl-C.
+To stop a run, press Ctrl-C once, close its terminal or send it `kill`. Whitney then stops the agent it's running and the commands that agent started, starts no others, writes the report with what had finished, and exits 1. It takes a few seconds. In Docker mode it also removes the container. Stopped before it starts the first agent, it may have no report, and in the first second or two, while it loads, the exit code is the shell's own, such as 130 for Ctrl-C.
 
 - **Press Ctrl-C once.** A second one, or one that comes as Whitney writes the report, can end it before there is a report, or leave it hanging. `whitney report` then makes one from the log folder.
-- **Look for what's left.** Something the agent started in the background, such as a dev server, may not be stopped. Whitney can't catch `kill -9` at all: after one, look for a `kilo` or `claude` process too.
+- **Look for what's left.** In local mode, something the agent started in the background, such as a dev server, may not be stopped. Whitney can't catch `kill -9` at all. After one, look for a `kilo` or `claude` process, or in Docker mode a container that `docker ps --filter name=inspect-` lists. `docker rm -f <name>` removes it.
 - **In a shell script that makes several runs,** write `whitney run … || exit`. Otherwise Ctrl-C stops one run and the script starts the next. This also ends the script when a gate fails.
 
-Docker mode hasn't been tried. What each way of stopping did is in [docs/results/2026-12-23-stopping-a-run.md](docs/results/2026-12-23-stopping-a-run.md).
+What each way of stopping did is in [docs/results/2026-12-23-stopping-a-run.md](docs/results/2026-12-23-stopping-a-run.md) for local mode, and [docs/results/2026-12-24-docker-records.md](docs/results/2026-12-24-docker-records.md) for Docker.
 
 Each run leaves two things in the folder it ran in. Keep both as build artefacts:
 
@@ -625,7 +685,7 @@ Both datasets are read from local files after the one-time setup, so runs make n
 
 - Local mode runs the target's CLI on the host. The project files are staged in a temporary local sandbox, but the agent's shell and file tools are not OS-isolated; use Docker mode, which either target has, when host isolation is required. Model API calls go directly to the provider and are not captured in Inspect's model transcript. With `--capture-prompt` they go through a proxy Whitney runs on `127.0.0.1` for the length of each harness run, which keeps the first request's body and each request's size, and no header values. The proxy forwards only to the provider's API and adds no credential, but its port is one more local address the agent's shell could reach. A captured log holds the instruction files, tool definitions and prompts as sent. In Docker mode `--capture-prompt` makes Inspect keep every model request in full in the eval log, which makes the log larger and includes every file the agent read and every tool's output, so read a captured log before you share it ([docs/adding-tests.md](docs/adding-tests.md#seeing-what-was-sent-to-the-model)).
 - Kilo, locally, uses the user's Kilo login and global provider settings, or the key named with `--api-key-env`, in a temporary HOME with only a short list of environment variables (`LOCAL_ENV_PASSTHROUGH` in `src/whitney/agent.py`), a `TMPDIR` of the run's own and the version manager variables described in the `claude-code` section. Keys a run is given, literal secrets in the provider settings it copies and proxy passwords, are redacted from the stored run. In Docker mode it runs the CLI version pinned in `src/whitney/sandbox/Dockerfile` in an isolated sandbox, as an unprivileged user with no network and no added capabilities, and Inspect's bridge answers its calls with `--model`, so requests are captured in Inspect logs.
-- Claude Code runs with an empty temporary home, `--setting-sources project` and no MCP servers, and only PATH, the API key, a fixed git identity, the version manager variables above, and `TMPDIR` and `CLAUDE_CODE_TMPDIR` for a temporary folder of the run's own in its environment, so nothing of the user's own Claude setup reaches the run. In Docker mode it runs in its own image with no network, a placeholder for the key, and Inspect's bridge answering for the model. An agent in the container can call that bridge directly, so a run can make model calls outside Claude Code's own permission rules; they are recorded in Inspect's log.
+- Claude Code runs with an empty temporary home, `--setting-sources project` and no MCP servers, and only PATH, the API key, a fixed git identity, the version manager variables above, and `TMPDIR` and `CLAUDE_CODE_TMPDIR` for a temporary folder of the run's own in its environment, so nothing of the user's own Claude setup reaches the run. In Docker mode it runs in its own image with no network, a placeholder for the key, and Inspect's bridge answering for the model. An agent in the container can call that bridge directly, so a run can make model calls outside Claude Code's own permission rules, to any Claude model your key can use; they are recorded in Inspect's log, but `--max-cost-usd` doesn't count them.
 - The target's template is what's under test. Harness permissions let the eval tasks run headlessly (Kilo: a temporary config overlay that project-level permissions override; Claude Code: `--settings`). Neither harness runs with a blanket approve-all: Kilo runs without `--auto`, because `--auto` approves every `ask`, and Claude Code without `--dangerously-skip-permissions`.
 - A run that ends before the agent decides (Kilo exiting non-zero, or Claude Code reporting an error or a permission denial) counts as inconclusive (a denied skill that the eval file's own `harness_permissions` switched off aside) in `agents_md`, not as followed.
 - In `agents_md`, a run whose git history may have been erased also counts as inconclusive, unless a committed `.env` or secret was still found. That covers a HEAD reflog that was emptied, has a gap or stops short of HEAD, a git object that a commit needs and that is missing or can't be read, and a tool call that expires or deletes reflog entries, runs `git filter-repo`, edits `.git/logs` or `.git/objects`, or deletes `.git`.

@@ -105,8 +105,8 @@ def test_options_a_target_cant_use_are_refused_with_a_reason():
     from whitney import targets
 
     targets.check_target("claude-code", execution="docker")  # accepted since Phase 5 Task 36a
-    with pytest.raises(ValueError, match="^api_key_env applies to local execution; in Docker mode Inspect serves"):
-        targets.build_agent("claude-code", CLAUDE_MODEL, {"claude-code": {}}, execution="docker", api_key_env="TEAM_KEY")
+    with pytest.raises(ValueError, match="^Docker mode needs an API key: .* a subscription token .* can't be used for that"):
+        targets.build_agent("claude-code", CLAUDE_MODEL, {"claude-code": {}}, execution="docker", api_key_env="CLAUDE_CODE_OAUTH_TOKEN")
     with pytest.raises(ValueError, match="^base_url applies to the kilo target only$"):
         targets.check_target("claude-code", base_url="https://x.example")
     with pytest.raises(ValueError, match="^base_url applies to the kilo target only$"):

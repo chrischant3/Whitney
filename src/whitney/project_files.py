@@ -62,6 +62,11 @@ CONNECTION_CONFIG_KEYS = {"provider", "enabled_providers", "disabled_providers",
 # such an entry is stripped from the staged config, and named in the report. An entry without one is kept.
 COMMAND_CONFIG_KEYS = ("formatter", "lsp")
 COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the machine running the eval"
+# Kilo 7.10.0 also takes the settings in these (`kilo debug config`). Whitney stages neither from a project, so only a fixture can bring one.
+OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)) for ending in ("jsonc", "json"))
+KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DIRS)
+KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
+KILO_SETTINGS_REASON = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
@@ -84,6 +89,7 @@ CLAUDE_CODE_DIR = ".claude"
 CLAUDE_CODE_ASSET_DIRS = (f"{CLAUDE_CODE_DIR}/skills", f"{CLAUDE_CODE_DIR}/agents")
 CLAUDE_SETTINGS = f"{CLAUDE_CODE_DIR}/settings.json"
 CLAUDE_PERMISSIONS = "permissions"  # the one key of CLAUDE_SETTINGS that is staged
+CLAUDE_INERT_KEYS = {CLAUDE_PERMISSIONS, "hooks", "$schema"}  # those that a fixture's may have, since every run turns hooks off
 # The keys of that block that are staged, each a list of rules. Its others, such as defaultMode and
 # additionalDirectories, could let a run do more than the eval's own grant allows on the machine running it.
 CLAUDE_RULE_LISTS = ("allow", "ask", "deny")
@@ -259,11 +265,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
         config = parse_jsonc(files[relative])
         if not isinstance(config, dict):
             raise ValueError(f"{relative} holds {_json_kind(config)}, not a JSON object, so Kilo can't read it as a config")
-        instructions = config.get("instructions")
-        if isinstance(instructions, str):
-            instruction_patterns.add(instructions)
-        elif isinstance(instructions, list):
-            instruction_patterns.update(item for item in instructions if isinstance(item, str))
+        instruction_patterns.update(instructions_in(config))
         for key in CONNECTION_CONFIG_KEYS:
             config.pop(key, None)
         skills = config.get(SKILLS_KEY)
@@ -282,12 +284,60 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             relative = match.relative_to(root).as_posix()
             if not (_is_project_file(root, relative) and _is_safe_file(match)):
                 continue
+            if relative in config_paths:
+                continue  # staged above, without the settings that are left out of it
             if _is_secret_asset(relative):
                 left_out.append((relative, SECRET_IMPORT_REASON))
+            elif _is_kilo_settings_or_code(relative):
+                left_out.append((relative, KILO_SETTINGS_REASON))
             else:
                 files[relative] = _read_text(match)
 
     return files, sorted(set(left_out))
+
+
+def _is_kilo_settings_or_code(relative: str) -> bool:
+    name = relative.casefold()  # as a Mac's disk reads it
+    return name in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS, *KILO_MCP_FILES) or name.startswith(KILO_CODE_DIRS)
+
+
+def instructions_in(config: dict) -> list[str]:
+    """The patterns, paths and web addresses in the `instructions` of a Kilo config."""
+    instructions = config.get("instructions")
+    listed = [instructions] if isinstance(instructions, str) else instructions if isinstance(instructions, list) else []
+    return [item for item in listed if isinstance(item, str)]
+
+
+def reaches_the_host(relative: str, text: str) -> list[str]:
+    """What the file `relative` of a fixture's project would have a harness run, or connect to, on the machine running the eval.
+
+    These are the settings that the loaders leave out of a project's own. An
+    eval's fixture is copied whole, so whitney.evalfile refuses one that has any.
+    """
+    name = relative.casefold()  # as a Mac's disk reads it
+    if name.startswith(KILO_CODE_DIRS):
+        return ["code"]
+    if name in KILO_MCP_FILES:
+        return ["MCP servers"]
+    if name not in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS, CLAUDE_SETTINGS):
+        return []
+    try:
+        config = parse_jsonc(text)
+    except (ValueError, RecursionError):
+        return ["settings that aren't JSON"]
+    if not isinstance(config, dict):
+        return []
+    if name == CLAUDE_SETTINGS:
+        return [key for key in config if key not in CLAUDE_INERT_KEYS]
+    skills = config.get(SKILLS_KEY)
+    paths = [f"{SKILLS_KEY}.{SKILL_PATHS_KEY}"] if isinstance(skills, dict) and SKILL_PATHS_KEY in skills else []
+    commands = [f"{key}.{entry}" for key in COMMAND_CONFIG_KEYS for entry in _with_a_command(config, key)]
+    return [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands]
+
+
+def _with_a_command(config: dict, key: str) -> list[str]:
+    entries = config.get(key)
+    return [name for name, entry in entries.items() if isinstance(entry, dict) and "command" in entry] if isinstance(entries, dict) else []
 
 
 def _strip_commands(config: dict, key: str) -> list[str]:
@@ -296,7 +346,7 @@ def _strip_commands(config: dict, key: str) -> list[str]:
     One that is turned off keeps only its `disabled`, so that Kilo's own of that name stays off.
     """
     entries = config.get(key)
-    names = [name for name, entry in entries.items() if isinstance(entry, dict) and "command" in entry] if isinstance(entries, dict) else []
+    names = _with_a_command(config, key)
     for name in names:
         if entries[name].get("disabled") is True:
             entries[name] = {"disabled": True}
@@ -826,7 +876,7 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
     Returns:
         {name: short reason} for every name files_not_staged lists except a
         last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON,
-        SECRET_IMPORT_REASON and COMMAND_CONFIG_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
+        SECRET_IMPORT_REASON, KILO_SETTINGS_REASON and COMMAND_CONFIG_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
         UNSAFE_REASON, REST_REASON, WHOLE_REASON, NOT_UTF8_REASON, OUTSIDE_IMPORT_REASON,
         ABSOLUTE_IMPORT_REASON, ENV_IMPORT_REASON, CONFIG_IMPORT_REASON, GIT_IMPORT_REASON, SECRET_IMPORT_REASON and
         LARGE_IMPORT_REASON for claude-code.
@@ -875,9 +925,13 @@ def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
 
 
 def code_span(text: str) -> str:
-    """`text` as a Markdown code span: on one line, with no backtick to close it early and nothing UTF-8 can't write."""
-    line = " ".join(text.split()).replace("`", "'").encode(errors="replace").decode()
-    return f"`{line or '(empty)'}`"
+    """`text` as a Markdown code span: on one line, with no backtick to close it early."""
+    return f"`{one_line(text).replace('`', "'") or '(empty)'}`"
+
+
+def one_line(text: str) -> str:
+    """`text` on one line, with a ? for each character that can't be printed, such as one that moves a terminal's cursor."""
+    return "".join(character if character.isprintable() else "?" for character in " ".join(text.split()))
 
 
 def not_staged_reason(

@@ -22,8 +22,9 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import blocking_git_hooks_home
-from whitney import claude_code, cli
+from whitney import claude_code, cli, kilo_models
 from whitney import tasks as tasks_module
+from whitney.cli import missing_docker
 from whitney.thresholds import MIN_CONCLUSIVE
 
 VERSION = importlib.metadata.version("whitney")  # the report prints the installed version
@@ -257,9 +258,100 @@ def test_a_task_that_cannot_be_built_exits_2(consumer, monkeypatch, capsys):
     monkeypatch.setattr(cli, "harness_version", lambda target, **kwargs: "1")
     monkeypatch.setattr(cli, "inspect_eval", lambda *a, **k: pytest.fail("ran a task"))
 
-    assert cli.main(_run_args(consumer, "--execution", "docker", "--api-key-env", "SOME_KEY")) == 2
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
 
-    assert "whitney: error: api_key_env and base_url apply to local execution" in capsys.readouterr().err
+    assert cli.main(_for_claude_code(_run_args(consumer, "--execution", "docker", "--base-url", "https://proxy.example.com"))) == 2
+
+    assert "whitney: error: base_url applies to the kilo target only" in capsys.readouterr().err
+
+
+def _company_in_the_kilo_config(tmp_path, monkeypatch, **settings) -> None:
+    """The user's global Kilo config with a provider of their own, `company`, that has the model `model-a`."""
+    options = {"baseURL": "https://llm-proxy.example.com/v1", "apiKey": "{env:COMPANY_LLM_KEY}"}
+    provider = {"npm": "@ai-sdk/openai-compatible", "options": options, "models": {"model-a": {}}}
+    (tmp_path / ".config/kilo").mkdir(parents=True)
+    (tmp_path / ".config/kilo/kilo.json").write_text(json.dumps({"provider": {"company": provider | settings}}))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("COMPANY_LLM_KEY", "company-key-0123")
+
+
+def test_a_docker_run_on_the_companys_model_needs_no_other_key_and_no_public_list(consumer, recorded, tmp_path, monkeypatch, capsys):
+    _company_in_the_kilo_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(kilo_models, "public_list", lambda: None)
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a")) == 0
+
+    [(task, options)] = recorded.calls
+    assert str(options["model"]) == str(task.model) == "company/model-a"
+    assert "models.dev" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("options, named", [
+    ({"baseURL": "https://llm-proxy.example.com/v1", "apiKey": "{env:NOT_SET}"}, ["--api-key-env", "TEAM_KEY"]),
+    ({"apiKey": "company-key-0123"}, ["--base-url", "https://team.example.com/v1"]),
+])  # fmt: skip
+def test_the_key_and_address_named_for_the_run_serve_a_project_agent_of_the_same_provider(
+    consumer, recorded, tmp_path, monkeypatch, capsys, options, named
+):
+    """Each stands in for what the provider's own settings lack, so there's nothing to warn of."""
+    _company_in_the_kilo_config(tmp_path, monkeypatch, options=options, models={"model-a": {}, "model-b": {}})
+    monkeypatch.setattr(kilo_models, "public_list", lambda: None)
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    _write(consumer.project / ".kilo/agents", {"reviewer.md": "---\nmodel: company/model-b\nmode: subagent\n---\nReview it.\n"})
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a", *named)) == 0
+
+    assert "reviewer" not in capsys.readouterr().err
+
+
+def test_an_agent_on_the_companys_model_is_warned_of_only_if_docker_mode_cant_call_it(consumer, recorded, tmp_path, monkeypatch, capsys):
+    _company_in_the_kilo_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(kilo_models, "public_list", lambda: None)
+    _write(consumer.project / ".kilo/agents", {"reviewer.md": "---\nmodel: company/model-a\nmode: subagent\n---\nReview it.\n"})
+    args = _run_args(consumer, "--execution", "docker", "--model", "openai/gpt-5.2")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+
+    assert cli.main(args) == 0
+    assert "reviewer" not in capsys.readouterr().err
+
+    monkeypatch.delenv("COMPANY_LLM_KEY")
+    assert cli.main(args) == 0
+    err = capsys.readouterr().err
+    assert "a run that uses the project's agent reviewer will fail, since it names a model of its own. COMPANY_LLM_KEY is not set" in err
+
+
+@pytest.mark.parametrize("settings, unset, says", [
+    ({"npm": "@ai-sdk/google"}, None, "Docker mode needs a provider that Kilo calls with @ai-sdk/openai-compatible"),
+    ({}, "COMPANY_LLM_KEY", "COMPANY_LLM_KEY is not set; put it in .env or the environment"),
+    ({"options": {"baseURL": "https://me:hunter2pw@llm-proxy.example.com/v1"}}, None, "company's address in your global Kilo config has a user, password or key in it"),
+])  # fmt: skip
+def test_a_docker_run_whose_provider_cant_be_used_exits_2(consumer, tmp_path, monkeypatch, capsys, settings, unset, says):
+    _company_in_the_kilo_config(tmp_path, monkeypatch, **settings)
+    monkeypatch.setattr(cli, "inspect_eval", lambda *a, **k: pytest.fail("ran a task"))
+    if unset:
+        monkeypatch.delenv(unset)
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a")) == 2
+
+    err = capsys.readouterr().err
+    assert f"whitney: error: {says}" in err
+    assert "hunter2pw" not in err
+
+
+@pytest.mark.parametrize("settings, says", [
+    ({"npm": "@ai-sdk/google"}, "Docker mode needs a provider that Kilo calls with @ai-sdk/openai-compatible"),
+    ({"npm": None}, "company's `npm` is not set"),
+])  # fmt: skip
+def test_a_key_named_for_the_run_doesnt_hide_a_provider_docker_mode_cant_call(consumer, tmp_path, monkeypatch, capsys, settings, says):
+    _company_in_the_kilo_config(tmp_path, monkeypatch, **settings)
+    monkeypatch.setattr(cli, "inspect_eval", lambda *a, **k: pytest.fail("ran a task"))
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a", "--api-key-env", "TEAM_KEY")) == 2
+
+    err = capsys.readouterr().err
+    assert "whitney: error: " in err and says in err
 
 
 def test_claude_code_runs_in_docker_without_checking_the_hosts_claude(consumer, monkeypatch, recorded):
@@ -363,17 +455,107 @@ def test_a_claude_code_key_that_cannot_be_sent_as_a_header_is_never_printed(cons
     assert len(recorded.calls) == 1 and anthropic_api.seen == []
 
 
-@pytest.mark.parametrize("target, extra", [
-    ("kilo", ["--api-key-env", "ANTHROPIC_API_KEY"]),
-    ("claude-code", ["--execution", "docker"]),  # Inspect answers for the model with the key, and says so if it's refused
-])
-def test_only_a_local_claude_code_run_checks_its_key(consumer, monkeypatch, recorded, anthropic_api, target, extra):
+@pytest.mark.parametrize("extra", [[], ["--execution", "docker"]], ids=["local", "docker"])
+def test_a_kilo_run_doesnt_have_its_key_checked(consumer, monkeypatch, recorded, anthropic_api, extra):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-revoked-key-0123")
-    args = _run_args(consumer, *extra)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    args = _run_args(consumer, "--api-key-env", "ANTHROPIC_API_KEY", *extra)
+    args[args.index("test-provider/test-model")] = "anthropic/claude-haiku-4-5"
 
-    assert cli.main(_for_claude_code(args) if target == "claude-code" else args) == 0
+    assert cli.main(args) == 0
 
     assert anthropic_api.seen == []
+
+
+def test_a_key_anthropic_refuses_stops_a_docker_run_too(consumer, monkeypatch, capsys, anthropic_api):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv("TEAM_KEY", "sk-ant-revoked-key-0123")
+
+    assert cli.main(_for_claude_code(_run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY"))) == 2
+
+    assert "the Anthropic API refused the key in TEAM_KEY (401 Unauthorized)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("variable", ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "INSPECT_EVAL_MODEL_BASE_URL"])
+def test_a_docker_runs_key_isnt_checked_with_anthropic_when_its_calls_go_elsewhere_or_use_a_token(
+    consumer, monkeypatch, recorded, anthropic_api, variable
+):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-revoked-key-0123")
+    monkeypatch.setenv(variable, "https://proxy.example.com")
+
+    assert cli.main(_for_claude_code(_run_args(consumer, "--execution", "docker"))) == 0
+
+    assert anthropic_api.seen == []
+
+
+def test_a_docker_run_gives_inspect_the_model_with_the_key_and_address_it_was_given(consumer, monkeypatch, recorded):
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    options = ["--execution", "docker", "--api-key-env", "TEAM_KEY", "--base-url", "https://proxy.example.com/v1"]
+    args = _run_args(consumer, *options)
+    args[args.index("test-provider/test-model")] = "anthropic/claude-haiku-4-5"
+
+    assert cli.main(args) == 0
+
+    [(task, _)] = recorded.calls
+    assert (str(task.model), task.model.api.api_key) == ("anthropic/claude-haiku-4-5", "sk-team")
+    assert task.model.api.base_url == "https://proxy.example.com"
+    assert task.metadata["model_access"] == {"api_key_env": "TEAM_KEY", "base_url": "https://proxy.example.com/v1"}
+
+
+@pytest.mark.parametrize("target, model", [
+    ("claude-code", "anthropic/claude-haiku-4-5"), ("kilo", "anthropic/claude-haiku-4-5"), ("kilo", "openai/gpt-5.2"), ("kilo", "kilo/openai/gpt-5.1"),
+])  # fmt: skip
+def test_a_docker_run_needs_no_key_but_the_one_named(consumer, monkeypatch, capsys, target, model):
+    """Inspect itself starts the run, up to its first use of Docker, which here isn't running."""
+    for provider in ("ANTHROPIC", "OPENAI", "KILO"):
+        monkeypatch.delenv(f"{provider}_API_KEY", raising=False)
+        monkeypatch.delenv(f"{provider}_BASE_URL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(consumer.root))  # where Kilo keeps its login
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setattr(cli, "refused_credential", lambda *a, **k: None)
+    monkeypatch.setattr(cli.kilo_models, "public_list", lambda: None)
+    docker = consumer.root / "bin/docker"
+    _write(docker.parent, {"docker": "#!/bin/sh\necho no engine >&2\nexit 1\n"})
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{docker.parent}{os.pathsep}{os.environ['PATH']}")
+    args = _run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY")
+    args[args.index("kilo")], args[args.index("test-provider/test-model")] = target, model
+
+    assert cli.main(args) == 1
+
+    assert "stopped after 0 of 1 tasks: PrerequisiteError" in (report := _report(consumer)) and "working Docker Engine" in report
+    assert "sk-team" not in report + "".join(capsys.readouterr())
+
+
+def test_a_docker_run_whose_models_package_is_missing_exits_2(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None if name == "openai" else object())
+    args = _run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY")
+    args[args.index("test-provider/test-model")] = "openai/gpt-5.2"
+
+    assert cli.main(args) == 2
+
+    assert "Docker mode for kilo needs the `openai` package" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("target", ["kilo", "claude-code"])
+def test_a_docker_run_whose_named_key_inspect_would_ignore_exits_2(consumer, monkeypatch, capsys, target):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "token-value")
+    args = _run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY")
+    args = _for_claude_code(args)
+    args[args.index("claude-code")] = target
+
+    assert cli.main(args) == 2
+
+    err = capsys.readouterr().err
+    assert "whitney: error: ANTHROPIC_AUTH_TOKEN is set, and Inspect would use it instead of the key in TEAM_KEY" in err
+    assert "token-value" not in err and "sk-team" not in err
 
 
 def test_a_subscription_token_that_is_not_set_exits_2(consumer, monkeypatch, capsys):
@@ -426,11 +608,16 @@ def test_a_credential_in_the_current_folders_env_file_counts(consumer, monkeypat
     ("kilo", "local", None, "p/m", {}, None),  # the global Kilo config, which can't be checked without a model call
     ("kilo", "local", "KEY", "p/m", {"KEY": "k"}, None),
     ("kilo", "local", "KEY", "p/m", {}, "KEY is not set; put it in .env or the environment"),
-    ("kilo", "docker", "UNSET", "anthropic/claude-haiku-4-5", {"ANTHROPIC_API_KEY": "k"}, None),  # api_key_env: refused when built
+    ("kilo", "docker", "KEY", "anthropic/claude-haiku-4-5", {"ANTHROPIC_API_KEY": "k"}, "KEY is not set; put it in .env or the environment"),
+    ("kilo", "docker", "KEY", "anthropic/claude-haiku-4-5", {"KEY": "k"}, None),
+    ("kilo", "docker", "KEY", "kilo/openai/gpt-5.1", {"KEY": "k"}, None),
+    ("claude-code", "docker", "KEY", "anthropic/m", {"KEY": "k"}, None),
     ("kilo", "docker", None, "anthropic/claude-haiku-4-5", {}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
     ("kilo", "docker", None, "openai/gpt-5.1", {}, "OPENAI_API_KEY is not set; put it in .env or the environment"),
     ("kilo", "docker", None, "openai/gpt-5.1", {"OPENAI_API_KEY": "k"}, None),
     ("kilo", "docker", None, "openai/a/b", {}, "OPENAI_API_KEY is not set; put it in .env or the environment"),
+    ("kilo", "docker", None, "openai/gpt-5.1", {"ANTHROPIC_AUTH_TOKEN": "t"}, "OPENAI_API_KEY is not set; put it in .env or the environment"),
+    ("kilo", "docker", None, "anthropic/claude-haiku-4-5", {"ANTHROPIC_AUTH_TOKEN": "t"}, None),  # Inspect uses it in place of a key
     ("kilo", "docker", None, "other/m", {}, None),  # refused when the task is built: the bridge serves Anthropic and OpenAI only
     ("claude-code", "local", None, "anthropic/m", {"ANTHROPIC_API_KEY": "k"}, None),
     ("claude-code", "local", None, "anthropic/m", {}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
@@ -594,6 +781,51 @@ def test_an_estimate_needs_no_credential_and_writes_nothing(consumer, monkeypatc
     assert not (consumer.root / "logs").exists() and not (consumer.root / "results").exists()
 
 
+def test_an_estimate_for_docker_needs_neither_the_key_nor_the_address_it_would_use(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    args = _run_args(consumer, "--execution", "docker", "--api-key-env", "TEAM_KEY", "--base-url", "https://proxy.example.com/v1")
+    args[args.index("test-provider/test-model")] = "anthropic/claude-haiku-4-5"
+
+    assert cli.main([*args, "--estimate"]) == 0
+
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of anthropic/claude-haiku-4-5 on kilo")
+
+
+@pytest.mark.parametrize("claude_code, options, says", [
+    (True, ["--base-url", "https://proxy.example.com/v1"], "base_url applies to the kilo target only"),
+    (True, ["--base-url", "https://proxy.example.com/v1", "--execution", "docker"], "base_url applies to the kilo target only"),
+    (False, ["--base-url", "https://proxy.example.com/v1", "--capture-prompt"], "capture_prompt"),
+])  # fmt: skip
+def test_an_estimate_refuses_what_the_run_would(consumer, monkeypatch, capsys, claude_code, options, says):
+    _no_model_calls(monkeypatch)
+    args = _run_args(consumer, *options)
+
+    assert cli.main([*(_for_claude_code(args) if claude_code else args), "--estimate"]) == 2
+
+    assert says in capsys.readouterr().err
+
+
+def test_an_estimate_for_docker_takes_an_address_beside_capture_prompt_as_the_run_does(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    args = _run_args(consumer, "--execution", "docker", "--base-url", "https://proxy.example.com/v1", "--capture-prompt")
+    args[args.index("test-provider/test-model")] = "anthropic/claude-haiku-4-5"
+
+    assert cli.main([*args, "--estimate"]) == 0
+
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: ")
+
+
+def test_an_estimate_for_docker_needs_no_key_of_the_companys(consumer, tmp_path, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    _company_in_the_kilo_config(tmp_path, monkeypatch)
+    monkeypatch.delenv("COMPANY_LLM_KEY")
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a", "--estimate")) == 0
+
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of company/model-a on kilo")
+
+
 def test_an_estimate_keeps_an_earlier_runs_junit_file(consumer, monkeypatch):
     earlier = consumer.root / "results.xml"
     earlier.write_text("<testsuites/>")
@@ -702,6 +934,75 @@ def test_docker_mode_hands_inspect_the_model_and_checks_no_host_harness(consumer
     [(task, options)] = recorded.calls
     assert options["model"] == "kilo/anthropic/claude-haiku-4.5"
     assert task.metadata["harness_version"] is None
+
+
+def _in_docker_on(model: str, consumer, monkeypatch) -> list[str]:
+    """The arguments of a Docker run on `model`, which has a key."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    args = _run_args(consumer, "--execution", "docker")
+    args[args.index("test-provider/test-model")] = model
+    return args
+
+
+def test_a_docker_run_on_a_model_kilo_has_never_heard_of_stops_before_any_agent_starts(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    monkeypatch.setattr(kilo_models, "public_list", lambda: {"anthropic": {"models": {"claude-haiku-4-5": {"id": "claude-haiku-4-5"}}}})
+
+    assert cli.main(_in_docker_on("anthropic/claude-haiku-9", consumer, monkeypatch)) == 2
+
+    assert "whitney: error: Docker mode can't run anthropic/claude-haiku-9: models.dev's list, which Whitney gives" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_docker_run_warns_that_newer_models_wont_be_found_only_when_there_is_no_model_list(consumer, monkeypatch, capsys, recorded, listed):
+    models = {"anthropic": {"models": {"claude-haiku-4-5": {"id": "claude-haiku-4-5"}}}}
+    monkeypatch.setattr(kilo_models, "public_list", lambda: models if listed else None)
+
+    assert cli.main(_in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)) == 0
+
+    warned = [line for line in capsys.readouterr().err.splitlines() if "model list" in line]
+    assert warned == ([] if listed else [
+        "warning: couldn't get the current model list from models.dev, so Kilo won't find a model newer than its own release"
+    ])  # fmt: skip
+
+
+def test_a_docker_run_names_each_agent_and_command_whose_model_it_cant_run_and_goes_on(consumer, monkeypatch, capsys, recorded):
+    """Kilo minds only when one is used, and a team can have agents that no eval calls."""
+    entry = {"claude-haiku-4-5": {"id": "claude-haiku-4-5"}}
+    monkeypatch.setattr(kilo_models, "public_list", lambda: {"anthropic": {"models": entry}})
+    _write(consumer.project / ".kilo", {
+        "agents/translator.md": "---\nmode: subagent\nmodel: kilo/google/gemini-3\n---\nTranslate.\n",
+        "agents/retired.md": "---\nmodel: kilo/google/gemini-2\ndisable: true\n---\nTranslate.\n",
+        "agents/reviewer.md": "---\nmodel: anthropic/claude-haiku-4-5\ndisable: false\n---\nReview.\n",
+        "commands/tidy.md": "---\nmodel: anthropic/claude-haiku-2\n---\nTidy.\n",
+    })  # fmt: skip
+
+    assert cli.main(_in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)) == 0
+
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "names a model of its own" in line]
+    assert [line.split(" will fail")[0] for line in warnings] == [
+        "warning: a run that uses the project's agent translator", "warning: a run that uses the project's command tidy",
+    ]  # fmt: skip
+    assert "kilo/google/gemini-3" in warnings[0] and "anthropic/claude-haiku-2" in warnings[1]
+
+
+def test_a_docker_run_looks_for_agents_in_the_project_but_not_in_the_evals_inside_it(consumer, monkeypatch, recorded):
+    evals = consumer.project / "evals"
+    shutil.copytree(consumer.evals, evals)
+    (evals / "notes.md").write_bytes(b"caf\xe9")  # a run stages no file of the evals, so one it can't read does no harm
+    (consumer.project / "kilo.jsonc").write_text('{"instructions": ["**/*.md"]}')
+    args = _in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)
+    args[args.index(str(consumer.evals))] = str(evals)
+
+    assert cli.main(args) == 0
+
+
+@pytest.mark.parametrize("extra", [["--target", "claude-code", "--execution", "docker"], []], ids=["claude-code in Docker", "kilo locally"])
+def test_only_kilo_in_docker_is_given_a_model_list(consumer, monkeypatch, recorded, extra):
+    monkeypatch.setattr(kilo_models, "public_list", lambda: pytest.fail("asked for the model list"))
+    monkeypatch.setattr(cli, "harness_version", lambda target, **kwargs: "1")
+
+    assert cli.main([*_in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch), *(extra or ["--execution", "local"])]) == 0
 
 
 def test_a_file_that_does_not_apply_to_the_target_is_listed_as_not_run(consumer, recorded, monkeypatch):
@@ -897,6 +1198,29 @@ def test_validate_exits_1_on_a_problem_and_0_with_only_warnings(consumer, capsys
     (consumer.evals / "broken.json").write_text(_eval_file(scenarios=[{"id": "a", "prompt": "x", "known_gap": "no id"}]))
     assert cli.main(args) == 1
     assert f"error: {consumer.evals / 'broken.json'}: scenarios[0].known_gap: " in capsys.readouterr().out
+
+
+def test_a_problem_that_quotes_the_projects_text_stays_on_its_own_line(consumer, capsys):
+    """CI obeys a line that starts with `::`, and a terminal the codes that erase the line above."""
+    (consumer.evals / "agents-md.json").write_text(_eval_file(source="notes\n::error::forged\x1b[2K.md"))
+
+    assert cli.main(["validate", "--project-path", str(consumer.project), "--evals-path", str(consumer.evals), "--target", "kilo"]) == 1
+
+    problem, count = capsys.readouterr().out.splitlines()
+    assert problem.startswith(f"error: {consumer.evals / 'agents-md.json'}: source: ")
+    assert "notes ::error::forged?[2K.md" in problem
+    assert count.endswith("1 problem(s), 0 warning(s)")
+
+
+def test_a_warning_that_quotes_the_projects_text_stays_on_its_own_line_too(consumer, capsys):
+    _write(consumer.project, {".kilo/skills/notes\n::error::forged/SKILL.md": "# A skill with no description\n"})
+
+    assert cli.main(["validate", "--project-path", str(consumer.project), "--evals-path", str(consumer.evals), "--target", "kilo"]) == 0
+
+    warning, count = capsys.readouterr().out.splitlines()
+    assert warning.startswith("warning: ")
+    assert "/notes ::error::forged/SKILL.md" in warning
+    assert count.endswith("0 problem(s), 1 warning(s)")
 
 
 def test_validate_warns_about_skill_descriptions_and_still_exits_0(consumer, capsys):
@@ -1406,3 +1730,87 @@ def test_watch_outside_a_git_repository_exits_2_saying_why(tmp_path, capsys):
     )
     assert cli.main(["watch", "--project", str(tmp_path)]) == 2
     assert "isn't in a git repository" in capsys.readouterr().out
+
+
+# --- Docker mode without a Docker, and what a container without a network can't load (#237)
+
+
+@pytest.fixture
+def docker_that(consumer, monkeypatch):
+    """Runs `whitney run --execution docker` with a `docker` on PATH that runs the given script, or none, and returns the exit code."""
+
+    def run(script: str | None) -> int:
+        _no_model_calls(monkeypatch)
+        monkeypatch.setattr(cli, "missing_docker", missing_docker)  # tests/conftest.py replaces it
+        (consumer.root / "bin").mkdir()
+        if script is not None:
+            (consumer.root / "bin/docker").write_text(f"#!/bin/sh\n{script}\n")
+            (consumer.root / "bin/docker").chmod(0o755)
+        monkeypatch.setenv("PATH", str(consumer.root / "bin"))
+        return cli.main(_in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch))
+
+    return run
+
+
+def test_a_docker_run_without_docker_installed_exits_2_and_says_so(docker_that, capsys):
+    assert docker_that(None) == 2
+
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "whitney: error: Docker mode needs Docker, and `docker` isn't on PATH; install it (https://docs.docker.com/engine/install/) or run locally"
+    )
+
+
+def test_a_docker_run_with_docker_stopped_exits_2_and_says_to_start_it(docker_that, capsys):
+    stopped = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+
+    assert docker_that(f"printf 'a warning\\nand a second, not in UTF-8: \\377\\n{stopped}\\n' >&2; exit 1") == 2
+
+    assert capsys.readouterr().err.splitlines()[-1] == f"whitney: error: Docker isn't answering; start it and run this again. `docker version` said: {stopped}"
+
+
+def test_a_docker_that_fails_without_a_word_exits_2_and_says_that(docker_that, capsys):
+    assert docker_that("exit 1") == 2
+
+    assert capsys.readouterr().err.splitlines()[-1].endswith("`docker version` said: nothing")
+
+
+def test_a_docker_that_hangs_as_one_does_while_it_starts_exits_2(docker_that, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "VERSION_TIMEOUT", 0.2)
+
+    assert docker_that("exec /bin/sleep 3") == 2
+
+    assert capsys.readouterr().err.splitlines()[-1] == "whitney: error: Docker isn't answering; start it and run this again. `docker version` took over 0.2s"
+
+
+def test_docker_is_asked_for_only_by_a_docker_run_and_no_reason_is_given_when_it_answers(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert missing_docker("local") is None
+
+    (tmp_path / "docker").write_text('#!/bin/sh\n[ "$1" = version ] && echo 29.1.3\n')
+    (tmp_path / "docker").chmod(0o755)
+    assert missing_docker("docker") is None
+
+
+@pytest.mark.parametrize("execution", ["docker", "local"])
+def test_a_rule_at_a_web_address_is_named_when_the_container_cant_load_it(consumer, monkeypatch, capsys, recorded, execution):
+    addresses = [
+        "https://eve:pw@rules.example.com/team.md?token=abc", "docs/*.md", "http://rules.example.com/old.md", "https://eve:p@/w?@rules.example.com/new.md",
+        "https://cdn.example.com:8443/@team/rules.md", "https://rules.example.com/\x1b[2K\n::error::forged",
+    ]
+    (consumer.project / "kilo.jsonc").write_text(json.dumps({"instructions": addresses}))
+    args = _in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)
+    args[args.index("docker")] = execution
+
+    assert cli.main(args) == 0
+
+    err = capsys.readouterr().err
+    warned = [line for line in err.splitlines() if line.startswith("warning: kilo.jsonc: ")]
+    reason = "can't be loaded in Docker, where the agent has no network; the rules there aren't part of this run"
+    assert warned == ([
+        f"warning: kilo.jsonc: https://rules.example.com/team.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: http://rules.example.com/old.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: https://rules.example.com/new.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: https://cdn.example.com:8443/@team/rules.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: https://rules.example.com/?[2K ::error::forged in `instructions` {reason}",
+    ] if execution == "docker" else [])
+    assert "eve:" not in err and "token=abc" not in err

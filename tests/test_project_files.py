@@ -95,6 +95,12 @@ def test_the_staged_config_is_the_projects_config_without_connections_written_as
     assert load_project_files(tmp_path)["kilo.jsonc"] == '{\n  "permission": {\n    "bash": "ask"\n  }\n}'
 
 
+def test_a_single_web_address_in_instructions_is_found_as_one_in_a_list_is():
+    address = "https://rules.example.com/team.md"
+
+    assert project_files.instructions_in({"instructions": address}) == project_files.instructions_in({"instructions": [address]}) == [address]
+
+
 def test_instructions_can_be_a_single_pattern_or_absent(tmp_path):
     (tmp_path / "rules.md").write_text("one rule\n")
     (tmp_path / "kilo.jsonc").write_text('{"instructions": "rules.md"}')
@@ -1259,6 +1265,31 @@ def test_a_file_named_like_a_key_is_left_out_and_named_when_an_instructions_patt
     assert files_not_staged_reasons("kilo", tmp_path)[name] == (
         "its name looks like a key's or a login's, and a staged file is copied into the run's log"
     )
+
+
+RUNS_A_COMMAND = {"mcp": {"x": {"type": "local", "command": ["./x"]}}, "permission": {"bash": "ask"}}
+
+
+@pytest.mark.parametrize("pattern", ["kilo.jsonc", "*.jsonc", "kilo.*", "**/kilo.jsonc"])
+def test_a_config_that_instructions_names_too_is_staged_without_what_is_left_out_of_it(tmp_path, pattern):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({**RUNS_A_COMMAND, "instructions": [pattern]}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"permission": {"bash": "ask"}, "instructions": [pattern]}
+
+
+@pytest.mark.parametrize("name", [
+    "opencode.json", ".kilo/opencode.jsonc", ".kilocode/opencode.json", ".kilo/mcp.json", ".kilo/plugin/x.js", ".kilocode/tools/x.ts", "OpenCode.json",
+    "opencode.j\u017fon", ".kilo/mcp.j\u017fon", ".kilo/tool\u017f/x.js",  # a Mac's disk reads this old form of s as s
+])  # fmt: skip
+def test_a_file_kilo_reads_as_settings_or_code_is_left_out_and_named_when_instructions_names_it(tmp_path, name):
+    _kilo_project(tmp_path, {name: json.dumps(RUNS_A_COMMAND), "docs/opencode.json": "{}"})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"instructions": [name, "docs/*"]}))
+
+    staged = load_project_files(tmp_path)
+
+    assert name not in staged and "docs/opencode.json" in staged
+    assert files_not_staged_reasons("kilo", tmp_path) == {name: "Kilo reads it as settings or code, which can run a command on the machine running the eval"}
 
 
 def test_a_formatter_that_is_turned_off_stays_off_without_its_command(tmp_path):
