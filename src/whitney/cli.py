@@ -113,6 +113,7 @@ AUTO = "auto"  # --max-samples: run every task together, at the pace whitney.pac
 HARNESS_COMMANDS = {"kilo": "kilo", "claude-code": "claude"}
 MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something else, kept out of every report
 WEB_ADDRESS = re.compile(r"(https?://)(.*)", re.DOTALL)
+PLAIN_HTTP_ELSEWHERE = re.compile(r"(?i)http://(?!(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$))")  # to another machine than this one
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
@@ -748,6 +749,8 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     no_docker = missing_docker(args.execution)
     if no_docker:
         raise CannotRun(no_docker)
+    if args.base_url and PLAIN_HTTP_ELSEWHERE.match(args.base_url):
+        found(warnings=["--base-url is plain http, so anyone on the way there can read the key and all that the model is sent. Use https if that server has it"])
     # In Docker mode the harness is the image's, not the host's, so the host has nothing to check.
     secrets = run_secrets(args.target, args.execution, args.api_key_env, base_url=args.base_url)
     version = harness_version(args.target, secrets=secrets) if args.execution == "local" else None

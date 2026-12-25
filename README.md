@@ -373,7 +373,7 @@ Use this to run the Kilo template against a provider directly, without touching 
 
    That is 12 agent runs. To run every eval three times, which is 102, leave out `--only agents_md` and use `--epochs 3`. Each agent run costs money. Once `logs/` holds the first run, `--estimate` says what the rest is likely to cost, and `--max-cost-usd 5` [stops at $5](#capping-what-a-run-costs).
 
-   Add `--base-url https://your-proxy.example/v1` to send the provider's calls through a proxy. Other providers work the same way, e.g. `--model openai/gpt-5 --api-key-env OPENAI_API_KEY`.
+   Add `--base-url https://your-proxy.example/v1` to send the provider's calls through a proxy. A plain `http://` address on another machine is warned about, since anyone on the way there can read the key. For a `kilo/` model, an address that isn't Kilo's needs `--api-key-env`: Whitney won't send your Kilo login there. Other providers work the same way, e.g. `--model openai/gpt-5 --api-key-env OPENAI_API_KEY`.
 
 The runner gives Kilo a temporary config containing `{env:ANTHROPIC_API_KEY}`, which Kilo resolves itself, so the key is never written to disk. Kilo gets that variable and none of the rest of your environment. The agent's tools can still read it, so the key's value is redacted from the run's record before it reaches the eval log; use a spend-capped key kept for evals. The temporary config sits below the project's `kilo.jsonc`, so the template under test still wins. If the variable isn't set, the run stops and names it.
 

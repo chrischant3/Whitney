@@ -40,7 +40,7 @@ from whitney import capture, capture_proxy, kilo_models
 from whitney.checks.reply import NO_REPLY
 from whitney.checks.stream import final_reply
 from whitney.container import STARTED, harness_version, run_harness
-from whitney.credentials import kilo_auth_path
+from whitney.credentials import CredentialsError, check_login_goes_to_kilo, kilo_auth_path
 from whitney.docker_bridge import as_a_local_run_records, asking_to_think, replies_to_kilo
 from whitney.docker_model import ENTITIES, FILE_REFERENCE, ORDINARY, however_written
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
@@ -242,10 +242,14 @@ def kilo(
     Raises:
         ValueError: in Docker mode, a model bridge_kilo_model can't map; or, with
             capture_prompt locally, a base_url, which capture sets, or a
-            provider whose address capture_proxy.kilo_upstream doesn't know.
+            provider whose address capture_proxy.kilo_upstream doesn't know;
+            or, locally, a base_url that the user's Kilo login would be sent
+            to and that isn't Kilo's.
     """
     if capture_prompt and base_url and execution == "local":
         raise ValueError("base_url and capture_prompt can't be used together: capture sets the base URL, to its proxy")
+    if base_url and execution == "local" and model.startswith("kilo/") and not api_key_env:
+        _keep_the_login(base_url)
     kilo_cli_model = bridge_kilo_model(model) if execution == "docker" else model
     upstream = capture_proxy.kilo_upstream(model, global_provider_settings()) if capture_prompt and execution == "local" else ""
     # The `kilo run` options (_kilo_command's), passed on only when given, so a run without them calls the runners as it always did.
@@ -328,6 +332,19 @@ def kilo(
         return state
 
     return execute
+
+
+def _keep_the_login(base_url: str) -> None:
+    """Raise a ValueError if a run on the Kilo Gateway would send the user's Kilo login to `base_url`, another's address (credentials.check_login_goes_to_kilo).
+
+    With a key for the gateway in the user's global Kilo config, that is what is sent.
+    """
+    if (global_provider_settings().get("kilo") or {}).get("options", {}).get("apiKey"):
+        return
+    try:
+        check_login_goes_to_kilo(ENV_REFERENCE.sub(lambda name: os.environ.get(name[1], ""), base_url))
+    except CredentialsError as e:
+        raise ValueError(str(e)) from e
 
 
 async def _containers_config(sbox: SandboxEnvironment, env: dict[str, str]) -> dict:

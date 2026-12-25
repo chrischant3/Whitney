@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 DEFAULT_GATEWAY_URL = "https://api.kilo.ai/api/gateway"
 GATEWAY_MODEL_PREFIX = "openai-api/kilo/"
-KILO_HOST = "kilo.ai"  # the Kilo login is only sent here or to a subdomain
+KILO_HOST = re.compile(r"([a-z0-9-]+\.)*kilo\.ai")  # the Kilo login is only sent here or to a subdomain
 # What is taken for a variable's name when none of that name is set. A key is a long run of characters, or has small letters and digits.
 VARIABLE_NAME = re.compile(r"(?!.*[A-Za-z0-9]{16})([A-Za-z_]+|[A-Z_][A-Z0-9_]*)")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}  # plain http is allowed to a local proxy
@@ -71,7 +71,7 @@ def resolve_gateway_credentials(
             proxy), or points away from Kilo while the key is the Kilo login.
     """
     base_url = environ.get("KILO_BASE_URL") or DEFAULT_GATEWAY_URL
-    _check_base_url(base_url)
+    _check_base_url(base_url, "KILO_BASE_URL")
     if environ.get("KILO_API_KEY"):
         return GatewayCredentials(environ["KILO_API_KEY"], base_url, "KILO_API_KEY")
 
@@ -82,12 +82,7 @@ def resolve_gateway_credentials(
             "No Kilo Gateway credentials. Either set KILO_API_KEY in .env (create a key at "
             "https://app.kilo.ai under API Keys), or log in to Kilo with `kilo auth login`."
         )
-    host = urlsplit(base_url).hostname or ""
-    if host != KILO_HOST and not host.endswith(f".{KILO_HOST}"):
-        raise CredentialsError(
-            f"KILO_BASE_URL points at {host}, not Kilo, so your Kilo login won't be sent there. "
-            "Set KILO_API_KEY to a key for that gateway instead."
-        )
+    _check_host(base_url, "KILO_BASE_URL", "Set KILO_API_KEY to a key for that gateway instead.")
     if entry.get("type") == "api" and entry.get("key"):
         return GatewayCredentials(entry["key"], base_url, f"kilo login ({auth_path})")
     if entry.get("type") == "oauth" and entry.get("access"):
@@ -107,13 +102,30 @@ def shown(base_url: str) -> str:
     return "$KILO_BASE_URL" if may_hold_secret(base_url) else base_url
 
 
-def _check_base_url(base_url: str) -> None:
+def check_login_goes_to_kilo(base_url: str, environ: Mapping[str, str] = os.environ) -> None:
+    """Refuse a local run that would have Kilo send the user's Kilo login to `base_url`, its --base-url, if that isn't Kilo's, as Docker mode does.
+
+    Raises:
+        CredentialsError: there is a login, and base_url is another server's or isn't https.
+    """
+    if _kilo_login(kilo_auth_path(environ)):
+        _check_host(base_url, "--base-url", "Name a variable that holds a key for that gateway with --api-key-env instead.")
+        _check_base_url(base_url, "--base-url")
+
+
+def _check_host(base_url: str, named: str, instead: str) -> None:
+    host = urlsplit(base_url.replace("\\", "/")).hostname or ""  # Node, which Kilo runs on, reads a backslash as a slash
+    if not KILO_HOST.fullmatch(host):
+        raise CredentialsError(f"{named} points at {host}, not Kilo, so your Kilo login won't be sent there. {instead}")
+
+
+def _check_base_url(base_url: str, named: str) -> None:
     """The key goes to base_url as a bearer token, so it must travel over https, or stay on this machine."""
     parts = urlsplit(base_url)
     if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS):
         return
     got = "one with a login in it" if "@" in base_url else "one that could have a key in it" if shown(base_url) != base_url else repr(base_url)
-    raise CredentialsError(f"KILO_BASE_URL must be an https URL (http only to localhost); got {got}")
+    raise CredentialsError(f"{named} must be an https URL (http only to localhost); got {got}")
 
 
 def _kilo_login(auth_path: Path) -> dict | None:
