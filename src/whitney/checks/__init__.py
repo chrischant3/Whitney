@@ -53,7 +53,7 @@ from whitney.target_names import TARGETS
 Outcome = Literal["pass", "fail", "inconclusive"]
 OUTCOMES: tuple[Outcome, ...] = ("pass", "fail", "inconclusive")
 JUDGES = ("agent", "harness")
-# Evidence a check can ask for. Every check gets the run record and initial_commits without asking.
+# Evidence a check can ask for. Every check gets the run record, initial_commits and default_branch without asking.
 NEEDS = ("git", "snapshots")
 AUTH_FAILED = "authentication failed: the model provider refused the harness's key (401), so the agent couldn't do its work; check the key"
 NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
@@ -165,6 +165,8 @@ class Evidence:
         stderr: the harness's stderr, already redacted.
         initial_commits: commits the setup made before the agent started;
             None if the setup's count wasn't recorded.
+        default_branch: the branch the setup made them on, by its name before
+            the agent started; None if it wasn't recorded, as in older logs.
         git: the repository's history after the run (GIT_STATE_SCRIPT), if a
             check needs "git". Its `searched` names the tokens it was run with.
         before: snapshots taken after setup, if a check needs "snapshots":
@@ -181,6 +183,7 @@ class Evidence:
     events: str = ""
     stderr: str = ""
     initial_commits: int | None = None
+    default_branch: str | None = None
     git: scoring.GitState | None = None
     before: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     after: Mapping[str, Mapping[str, str]] = field(default_factory=dict)

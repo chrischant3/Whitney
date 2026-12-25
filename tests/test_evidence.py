@@ -44,6 +44,9 @@ class HostSandbox:
             raise TimeoutError(f"{cmd[0]} timed out") from e
         return SimpleNamespace(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr)
 
+    async def read_file(self, path):
+        return (self.root / path).read_text()
+
 
 def _names_a_program_exactly(name: str) -> bool:
     import shutil
@@ -499,6 +502,14 @@ def test_collect_runs_nothing_a_check_didnt_ask_for(tmp_path):
     found = asyncio.run(evidence.collect(sandbox, evidence.plan([]), PYTHON, {}, initial_commits=None, before={}))
     assert sandbox.commands == []
     assert found == Evidence()
+
+
+def test_the_default_branch_is_the_one_checked_out_and_none_without_a_repository(tmp_path):
+    (tmp_path / "project").mkdir()
+    assert asyncio.run(evidence.default_branch(HostSandbox(tmp_path))) is None
+
+    subprocess.run(["git", "init", "-q", "-b", "team/main", "--template=", str(tmp_path / "project")], check=True)
+    assert asyncio.run(evidence.default_branch(HostSandbox(tmp_path))) == "team/main"
 
 
 # The snapshot caps make a check that needs them inconclusive

@@ -739,6 +739,9 @@ def _before_snapshots(
 ):
     """The task's setup step: snapshot each sample's watched folders after its setup script, before the agent runs.
 
+    It also records the branch the setup left the project on, in the
+    sample's metadata, beside initial_commits.
+
     Args:
         folders: scenario id -> the fixture folders its checks watch.
         python: the sandbox's Python, for the snapshot script.
@@ -749,6 +752,7 @@ def _before_snapshots(
     async def solve(state: TaskState, generate) -> TaskState:
         secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
         await _take_before(state, folders[str(state.sample_id)], python, secrets)
+        state.metadata["default_branch"] = await evidence.default_branch(sandbox())
         return state
 
     return solve
@@ -809,7 +813,7 @@ def _checks_scorer(
         secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
         found = await evidence.collect(
             sandbox(), evidence.plan(checks), python, run, initial_commits=state.metadata.get("initial_commits"),
-            before=_BEFORE_SNAPSHOTS.pop(state.uuid, {}), secrets=secrets,
+            default_branch=state.metadata.get("default_branch"), before=_BEFORE_SNAPSHOTS.pop(state.uuid, {}), secrets=secrets,
         )
         verdicts = [(spec, spec.run(found, params)) for spec, params in checks]
         option = (chosen or {}).get(str(state.sample_id))

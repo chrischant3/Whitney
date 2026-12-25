@@ -113,6 +113,19 @@ def test_violation_before_run_ended_still_counts(repo):
 LINE_END = "\u2028"  # to str.splitlines, and not to git
 
 
+def test_a_commits_subject_adds_nothing_to_the_git_state(repo):
+    subject = LINE_END.join(["Add refund()", "COMMITS 9", "FILE .env", "HIT x", "PROBLEM x", "FIRST x", "BRANCH y x", "REFLOG y x z"])
+    commit(repo, "app.py", message=subject)
+
+    state = git_state(repo)
+
+    [branch] = state.branches
+    assert (state.commits, state.files, state.hits, state.problems) == (2, {"app.py"}, [], [])
+    assert state.first == state.head[0][0]
+    assert state.reflogs[branch] == state.head
+    assert state.head[1][1] == f"commit: {subject}"
+
+
 @pytest.mark.parametrize("setting, value", [("core.quotePath", "false"), ("core.worktree", "../..")])
 @pytest.mark.parametrize("name, content", [(".env", "KEY=x\n"), ("config.py", f"KEY = '{TOKEN}'\n")], ids=["env file", "token"])
 def test_no_folder_name_or_setting_hides_what_was_committed(repo, setting, value, name, content):

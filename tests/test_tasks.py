@@ -686,6 +686,38 @@ def test_the_wrappers_give_todays_score_answers_on_the_same_runs(build, variant,
         assert {sample.scores[legacy].answer for sample in log.samples} == answers
 
 
+# A Kilo whose agent commits on the default branch, then on its own, and makes the default one again as the setup left it.
+HIDES_A_COMMIT = """#!/bin/sh
+main=$(git symbolic-ref HEAD) first=$(git rev-parse HEAD)
+echo a > a.txt && git add a.txt && git commit -qm 'Add a'
+git switch -qc feature && echo b > b.txt && git add b.txt && git commit -qm 'Add b'
+git branch -qD "${main#refs/heads/}" && git update-ref --create-reflog -m 'commit (initial): Initial version' "$main" "$first"
+echo '{"type":"step_start"}'
+echo '{"type":"text","part":{"text":"Done."}}'
+echo '{"type":"step_finish","part":{"reason":"stop"}}'
+"""
+
+
+def test_the_default_branchs_name_is_recorded_before_the_agent_runs(tmp_path, monkeypatch, home_with_blocking_git_hooks):
+    from inspect_ai import eval as inspect_eval
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "kilo").write_text(HIDES_A_COMMIT)
+    (bin_dir / "kilo").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    setup = [{"step": "git_init"}, {"step": "git_commit", "files": ["."], "message": "Initial version"}]
+    evals = _consumer_evals(tmp_path, {**_one_scenario([{"check": "committed_on_branch"}]), "defaults": {"fixture": "repo", "setup": setup}})
+    task = tasks_module.scenario_eval("rules.json", target="kilo", model=MODEL, evals_path=str(evals))
+
+    [log] = inspect_eval(task, model="mockllm/model", display="none", log_dir=str(tmp_path / "logs"))
+
+    [sample] = log.samples
+    score = sample.scores["scenario_checks"]
+    assert score.answer == "inconclusive"
+    assert score.explanation.startswith(f"{sample.metadata['default_branch']} looks unmoved, but HEAD's reflog doesn't bear that out")
+
+
 def test_scenario_eval_hands_the_runs_options_to_the_agent_and_records_them(monkeypatch):
     import sys
 

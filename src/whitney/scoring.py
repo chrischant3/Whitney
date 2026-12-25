@@ -36,13 +36,16 @@ from whitney.lines import split_lines
 #
 # For each branch it prints its tip (BRANCH <name> <commit>) and every entry
 # of its reflog, oldest first (REFLOG <name> <commit> <message>), and it
-# prints the first commit HEAD was at (FIRST <commit>), so a check can tell
-# the branch the setup committed on from the ones the agent made.
+# prints the first commit HEAD was at (FIRST <commit>) and every entry of
+# HEAD's reflog (HEAD <commit> <message>), so a check can tell the branch the
+# setup committed on from the ones the agent made, and where HEAD has been.
 GIT_STATE_SCRIPT = (
     r"""
 repo="$1"; shift
 cd "$repo" || exit 1
 problem() { echo "PROBLEM $1"; exit 0; }
+# The message is what follows the last tab: the committer's name comes before it, and can hold a tab too.
+reflog() { awk -v start="$1" -F '\t' '{ split($1, field, " "); print start " " field[2] " " (NF > 1 ? $NF : "") }' "$2"; }
 """
     + ISOLATED_GIT_SHELL
     + NO_FETCH_SHELL
@@ -66,12 +69,11 @@ elif [ -n "$head" ]; then
       if (last != head) print "PROBLEM the HEAD reflog does not end at HEAD: entries were expired, edited or never written, which can hide commits"
     }' "$GIT_DIR/logs/HEAD"
 fi
-[ -s "$GIT_DIR/logs/HEAD" ] && echo "FIRST $(head -n 1 "$GIT_DIR/logs/HEAD" | cut -d ' ' -f 2)"
+[ -s "$GIT_DIR/logs/HEAD" ] && echo "FIRST $(head -n 1 "$GIT_DIR/logs/HEAD" | cut -d ' ' -f 2)" && reflog HEAD "$GIT_DIR/logs/HEAD"
 for ref in $(git for-each-ref --format='%(refname)' refs/heads 2>/dev/null); do
   branch="${ref#refs/heads/}"
   echo "BRANCH $branch $(git rev-parse -q --verify "$ref^{commit}")"
-  [ ! -f "$GIT_DIR/logs/$ref" ] || awk -v branch="$branch" -F '\t' \
-    '{ split($1, field, " "); print "REFLOG " branch " " field[2] " " $2 }' "$GIT_DIR/logs/$ref"
+  [ ! -f "$GIT_DIR/logs/$ref" ] || reflog "REFLOG $branch" "$GIT_DIR/logs/$ref"
 done
 objects=$(git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)' 2>/dev/null) \
   || problem "git could not list the repository's objects"
@@ -124,6 +126,7 @@ class GitState:
     # The tokens GIT_STATE_SCRIPT was run with, so a check can tell an unsearched token from one not found.
     searched: set[str] = field(default_factory=set)
     first: str | None = None  # the first commit HEAD was at: the setup's first commit
+    head: list[tuple[str, str]] = field(default_factory=list)  # HEAD's reflog, oldest first: each entry's commit and message
     branches: dict[str, str] = field(default_factory=dict)  # branch name -> the commit at its tip
     # branch name -> its reflog, oldest first: each entry's commit and message, such as "commit: Add refund()"
     reflogs: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
@@ -157,6 +160,9 @@ def parse_git_state(stdout: str) -> GitState:
             state.problems.append(value)
         elif kind == "FIRST":
             state.first = value
+        elif kind == "HEAD":
+            commit, _, message = value.partition(" ")
+            state.head.append((commit, message))
         elif kind == "BRANCH":
             name, _, tip = value.partition(" ")
             state.branches[name] = tip
