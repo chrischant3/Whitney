@@ -986,23 +986,26 @@ def test_a_before_snapshot_exactly_at_the_held_cap_keeps_its_texts(host, tmp_pat
     assert score().answer == "ok"
 
 
-def test_a_before_snapshot_keeps_its_texts_however_many_others_are_held_beside_it(host, tmp_path, monkeypatch):
+@pytest.mark.parametrize("cap, others, answer", [
+    (2.0, 7, "ok"),  # half the cap, which two at once were sure of. So are more, or a verdict would depend on what else was running
+    (1.5, 0, "ok"), (1.5, 1, "unsure"),  # more than half of it, so only if the others leave the rest
+])
+def test_a_before_snapshot_keeps_its_texts_if_it_is_small_or_the_others_leave_room(host, tmp_path, monkeypatch, cap, others, answer):
     from whitney.checks import FileSnapshot, FolderSnapshot
 
-    # Two at once were sure of half the cap each. More at once are too, or a verdict would depend on what else was running.
     evals = _outside_and_quiet_evals(tmp_path / "e", monkeypatch)
     task = tasks_module.scenario_eval("rules.json", target="kilo", model=MODEL, evals_path=str(evals))
     host.run.update(exit_code=0, stderr="")
     monkeypatch.setattr(tasks_module, "sandbox", lambda: StdinHostSandbox(host.root))
     text = "print('hi')\n"
-    monkeypatch.setattr(tasks_module, "MAX_HELD_BYTES", 2 * len(text))
-    others = {f"other-{n}": {"project": FolderSnapshot({"a": FileSnapshot("aa", len(text), text)})} for n in range(7)}
-    monkeypatch.setattr(tasks_module, "_BEFORE_SNAPSHOTS", others)
+    monkeypatch.setattr(tasks_module, "MAX_HELD_BYTES", int(cap * len(text)))
+    held = {f"other-{n}": {"project": FolderSnapshot({"a": FileSnapshot("aa", len(text), text)})} for n in range(others)}
+    monkeypatch.setattr(tasks_module, "_BEFORE_SNAPSHOTS", held)
 
-    score = _setup_then_score(task, SimpleNamespace(sample_id="s", uuid="eighth", metadata={}))
+    score = _setup_then_score(task, SimpleNamespace(sample_id="s", uuid="this-one", metadata={}))
     (host.repo / "app.py").write_text("print('changed')\n")
 
-    assert score().answer == "ok"
+    assert score().answer == answer
 
 
 def test_a_snapshot_without_texts_stays_incomplete():
