@@ -92,8 +92,8 @@ NO_REPLY_NOTE = f"[Whitney: no reply] {NO_REPLY}"  # ends the transcript of a ru
 # .claude/ instruction files, .claude/skills/ and .claude/agents/ are named, not the .claude folder: a
 # real HOME always has ~/.claude/, and a temp folder under HOME would be refused for nothing.
 INHERITED_INSTRUCTION_NAMES = (
-    *ROOT_INSTRUCTIONS, "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/AGENTS.md", "kilo.jsonc", "kilo.json", *KILO_CONFIG_DIRS,
-    *KILO_SKILL_DIRS,
+    *ROOT_INSTRUCTIONS, "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/AGENTS.md", "kilo.jsonc", "kilo.json", "opencode.jsonc", "opencode.json",
+    *KILO_CONFIG_DIRS, *KILO_SKILL_DIRS,
 )  # fmt: skip
 # The names that can be the user's own, when TMPDIR is under HOME, so the refusal doesn't lead with removing them.
 USERS_OWN = {".claude/CLAUDE.md": "the file if it isn't your own Claude Code memory"} | {
@@ -110,9 +110,10 @@ SECRET_OPTION_WORDS = {
 # The end of a name written in one case with no word breaks (apikey, ACCESSTOKEN), which is one word; not
 # anywhere in it, so tokenizer is kept.
 SECRET_IN_A_NAME = ("apikey", "token", "secret", "password", "passphrase")
-# And of a setting that a container isn't given: several secrets, or where something is.
+# And of a setting that holds several secrets, and of one that a container isn't given: those, or where something is.
+SEVERAL_SECRETS = ("keys", "tokens", "secrets", "passwords", "cookies")
 NOT_FOR_A_CONTAINER = (
-    "headers", "keys", "tokens", "secrets", "passwords", "cookies",
+    *SEVERAL_SECRETS, "headers",
     "url", "uri", "host", "hostname", "endpoint", "domain", "server", "proxy", "address",
     "urls", "uris", "hosts", "hostnames", "endpoints", "domains", "servers", "proxies", "addresses",
 )  # fmt: skip
@@ -122,6 +123,7 @@ NOT_FOR_A_CONTAINER = (
 PLAIN_HEADERS = {"accept", "anthropic-beta", "anthropic-version", "content-type", "http-referer", "referer", "user-agent", "x-title"}
 PLAIN_WORDS = re.compile(r"[A-Za-z]+(?:[ -][A-Za-z]+)*")
 MAX_PLAIN_WORDS_LENGTH = 15
+AFTER_A_SCHEME = re.compile(r"(?i:Bearer|Basic|Token) +(.+)")
 # Settings whose keys are ids (a model's, a variant's), which the secret-word rule doesn't judge: a provider or
 # model called my-key keeps its settings. The provider ids at the top are treated the same way.
 ID_KEYED_SETTINGS = ("models", "variants")
@@ -457,7 +459,7 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
     keys = [environ[name] for name in names if environ.get(name)]
     lines = [line.partition(":") for name in CUSTOM_HEADERS if name in environ for line in environ[name].splitlines()]
     headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()})]
-    return [*keys, *headers, *referenced_env(settings, environ).values(), *provider_secrets(settings), *login_secrets(environ)]
+    return [*keys, *headers, *referenced_env(settings, environ).values(), *provider_secrets(settings, environ), *login_secrets(environ)]
 
 
 def login_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
@@ -485,7 +487,7 @@ def _string_values(text: str) -> list[str]:
     return found
 
 
-def provider_secrets(overlay: dict | None) -> list[str]:
+def provider_secrets(overlay: dict | None, environ: Mapping[str, str] = os.environ) -> list[str]:
     """The secret values in an overlay's `provider` settings, which may be copied from the user's global config.
 
     A literal `apiKey` there goes into the run's KILO_CONFIG, which the agent
@@ -499,7 +501,8 @@ def provider_secrets(overlay: dict | None) -> list[str]:
     (url_credentials). Other names and values are kept, since the report
     and the evidence read them: provider and model names and ids, URLs without
     a user, a header such as `Content-Type`, and a whole `{env:NAME}`
-    reference, whose value referenced_env redacts.
+    reference, whose value referenced_env redacts. Text with a reference in
+    it is given as Kilo fills it in too.
 
     Args:
         overlay: from local_config_overlay, or None.
@@ -514,17 +517,18 @@ def provider_secrets(overlay: dict | None) -> list[str]:
         value, keyed_by_id = pending.pop()
         if isinstance(value, dict):
             for name, item in value.items():
-                if not keyed_by_id and _secret_name(str(name)):
+                if not keyed_by_id and (_secret_name(str(name)) or str(name).lower().endswith(SEVERAL_SECRETS)):
                     found += _strings(item)
                 else:
-                    if not keyed_by_id and name == "headers" and isinstance(item, dict):
+                    if not keyed_by_id and str(name).lower().endswith("headers") and isinstance(item, dict):
                         found += _header_secrets(item)
                     pending.append((item, not keyed_by_id and name in ID_KEYED_SETTINGS))
         elif isinstance(value, list):
             pending.extend((item, False) for item in value)
         elif isinstance(value, str) and URL_SCHEME.match(value):
             found += url_credentials(value)
-    return [text for text in found if not ENV_REFERENCE.fullmatch(text)]
+    texts = [text for text in found if not ENV_REFERENCE.fullmatch(text)]
+    return texts + [ENV_REFERENCE.sub(lambda name: environ.get(name[1], ""), text) for text in texts if ENV_REFERENCE.search(text)]
 
 
 def _header_secrets(headers: dict) -> list[str]:
@@ -630,8 +634,10 @@ def redact(text: str, secrets: list[str]) -> str:
     An event is JSON text, so a line break, quote or backslash in a secret is
     escaped in it: once, or twice where the tool printed a JSON file. Each
     long line of a secret of several is replaced on its own too, since a
-    tool such as `cat -n` or `sort` prints the lines apart.
+    tool such as `cat -n` or `sort` prints the lines apart. So is what follows
+    a scheme such as `Bearer`, which an error can quote without it.
     """
+    secrets = [*secrets, *(match[1] for match in map(AFTER_A_SCHEME.fullmatch, secrets) if match and not plain_words(match[1]))]
     lines = {line.strip() for s in secrets for line in s.splitlines()}
     written = {s for s in secrets if len(s) >= MIN_SECRET_LENGTH} | {line for line in lines if len(line) >= MIN_SECRET_LINE}
     escaped = {_json_escaped(s) for s in written}

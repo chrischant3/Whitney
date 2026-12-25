@@ -124,8 +124,14 @@ def answering_model(
     key = f"{{env:{api_key_env}}}" if api_key_env else own and own.key
     address = base_url or (own and own.address)
     headers = own.headers if own else {}
+    secrets = [secret.strip() for secret in docker_secrets(os.environ, api_key_env)]  # as filled gives them
+    if own is None:
+        _refuse_headers_no_request_can_carry(provider)
     if not (key or address or headers):
-        return f"{provider}/{own.model_id}" if own else model
+        named, key = f"{provider}/{own.model_id}" if own else model, _default_key(model, own)
+        if key == os.environ.get(access(model, None, None, own)["api_key_env"] or "") and not address_variable(provider):
+            return named  # a key that can be sent as it is, to the provider itself
+        return _inspects(named, key, None, secrets)
     key, address = filled(key), filled(address)
     anthropic = (own.format if own else BUILT_IN.get(provider)) == ANTHROPIC
     token = anthropic and os.environ.get(ANTHROPIC_TOKEN)
@@ -142,12 +148,9 @@ def answering_model(
             raise ValueError(f"{given_as} must end in /v1 for an Anthropic model in Docker mode, where Inspect always calls an address below /v1")
         address = address.removesuffix("/v1")  # which Inspect adds
     if provider == "kilo":
-        key, address = _gateway(key, address)
-    secrets = [secret.strip() for secret in docker_secrets(os.environ, api_key_env)]  # as filled gives them
+        key, address = _gateway(key or _default_key(model), address)
     if own is None and not (anthropic and address):
-        inspects = get_model(model, api_key=key, base_url=address, memoize=False)  # or it would be cleaned again for each task
-        _leave_keys_out(inspects.api, key, {}, secrets)
-        return inspects
+        return _inspects(model, key or _default_key(model), address, secrets)
     if not key:  # with none anywhere else, it's in a header, or the provider needs none
         key = "unused" if own and own.brings_a_key else None if token else filled(f"{{env:{KEY_VARIABLES[provider]}}}")
     sent = None if token and provider == "anthropic" else key  # with none, Inspect sends the token, as a bearer token
@@ -156,6 +159,29 @@ def answering_model(
     api = _api(speaks, provider, model_id, sent, address, headers)
     _leave_keys_out(api, key, headers, secrets, None if base_url else address)
     return Model(set_registry_info(api, RegistryInfo(type="modelapi", name=f"whitney/{provider}")), GenerateConfig())
+
+
+def _inspects(model: str, key: str | None, address: str | None, secrets: list[str]) -> Model | str:
+    """Inspect's own client for `model`, with the keys left out of its replies. With no key, only the name, for Inspect to say what's missing."""
+    if key is None:
+        return model
+    inspects = get_model(model, api_key=key, base_url=address, memoize=False)  # or it would be cleaned again for each task
+    _leave_keys_out(inspects.api, key, {}, secrets)
+    return inspects
+
+
+def _default_key(model: str, own: OwnProvider | None = None) -> str | None:
+    """The key in the variable that Inspect takes it from, as filled gives it, since the error for one with a line break would quote it."""
+    variable = access(model, None, None, own)["api_key_env"]
+    return filled(f"{{env:{variable}}}") if variable and os.environ.get(variable) else None
+
+
+def _refuse_headers_no_request_can_carry(provider: str) -> None:
+    from whitney.agent import CUSTOM_HEADERS
+
+    name = CUSTOM_HEADERS[provider != "anthropic"]
+    if not all(_sendable(line.strip()) for line in os.environ.get(name, "").split("\n")):
+        raise ValueError(f"{name} has a character that a request can't carry")
 
 
 def _gateway(key: str | None, base_url: str | None) -> tuple[str, str]:

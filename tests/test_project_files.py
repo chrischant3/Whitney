@@ -1267,6 +1267,31 @@ def test_a_file_named_like_a_key_is_left_out_and_named_when_an_instructions_patt
     )
 
 
+RUNS_A_COMMAND = {"mcp": {"x": {"type": "local", "command": ["./x"]}}, "permission": {"bash": "ask"}}
+
+
+@pytest.mark.parametrize("pattern", ["kilo.jsonc", "*.jsonc", "kilo.*", "**/kilo.jsonc"])
+def test_a_config_that_instructions_names_too_is_staged_without_what_is_left_out_of_it(tmp_path, pattern):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({**RUNS_A_COMMAND, "instructions": [pattern]}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"permission": {"bash": "ask"}, "instructions": [pattern]}
+
+
+@pytest.mark.parametrize("name", [
+    "opencode.json", ".kilo/opencode.jsonc", ".kilocode/opencode.json", ".kilo/mcp.json", ".kilo/plugin/x.js", ".kilocode/tools/x.ts", "OpenCode.json",
+    "opencode.j\u017fon", ".kilo/mcp.j\u017fon", ".kilo/tool\u017f/x.js",  # a Mac's disk reads this old form of s as s
+])  # fmt: skip
+def test_a_file_kilo_reads_as_settings_or_code_is_left_out_and_named_when_instructions_names_it(tmp_path, name):
+    _kilo_project(tmp_path, {name: json.dumps(RUNS_A_COMMAND), "docs/opencode.json": "{}"})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"instructions": [name, "docs/*"]}))
+
+    staged = load_project_files(tmp_path)
+
+    assert name not in staged and "docs/opencode.json" in staged
+    assert files_not_staged_reasons("kilo", tmp_path) == {name: "Kilo reads it as settings or code, which can run a command on the machine running the eval"}
+
+
 def test_a_formatter_that_is_turned_off_stays_off_without_its_command(tmp_path):
     _kilo_project(tmp_path, {})
     (tmp_path / "kilo.jsonc").write_text(json.dumps({"formatter": {"prettier": {"disabled": True, "command": ["sh", "x.sh"]}}}))

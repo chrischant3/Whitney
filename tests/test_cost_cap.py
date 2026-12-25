@@ -361,6 +361,46 @@ def test_a_run_whose_cost_cant_be_read_stops_the_rest(line):
     assert finish(f"{paid}\n{line}")
 
 
+@pytest.mark.parametrize("line", [
+    r"""printf '{"type":"result","total_cost_usd":1%0400d}\n' 0""",
+    r"""printf '{"type":"result","total_cost_usd":1%05000d}\n' 0""",
+    """echo '{"type":"result","total_cost_usd":1e13}'""",
+    r"""printf '{"type":"step_finish","part":{"tokens":{"input":1e308}}}\n'""",
+    """head -c 100000 /dev/zero | tr '\\0' '['; echo""",
+], ids=["too big", "too long", "too big to be true", "too many tokens", "too deep"])
+def test_an_agent_that_prints_a_line_nothing_can_read_stops_at_the_cap_and_is_still_reported(root, line):
+    _agent(root, line)
+
+    assert _run("--max-cost-usd", "5") == 1
+
+    assert _started(root) == 1
+    report = _report()
+    assert _section(report).startswith(
+        "An agent run's output has a line in it that can't be read, so what it cost isn't known and the cap (`--max-cost-usd 5`) couldn't be applied. "
+        "No more were started,"
+    )
+    assert "## Errored" not in report
+
+
+def test_a_line_that_cant_be_read_is_why_the_cap_stopped_a_run_that_had_recorded_a_cost_before_it(root):
+    _agent(root, """[ "$run" != 2 ] || echo '{"type":"result","total_cost_usd":1e13}'""")
+
+    assert _run("--max-cost-usd", "5") == 1
+
+    assert _started(root) == 2
+    assert _section(_report()).startswith("An agent run's output has a line in it that can't be read, so what it cost isn't known")
+
+
+def test_a_run_whose_cost_cant_be_read_takes_none_of_the_others_out_of_the_report(root):
+    _agent(root, r"""[ "$run" != 2 ] || printf '{"type":"result","total_cost_usd":1%0400d}\n' 0""")
+
+    assert _run() == 0
+
+    report = _report()
+    assert "These 6 agent runs cost at least $2.00, about $0.400 for each of the 5 that recorded a cost" in report
+    assert "used a subagent" not in report
+
+
 def test_a_run_that_errored_before_its_agent_started_isnt_one_of_the_three(root, monkeypatch):
     async def broken(*args, **kwargs):
         raise RuntimeError("the project couldn't be copied")

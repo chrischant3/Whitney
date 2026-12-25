@@ -850,6 +850,17 @@ def test_a_folder_whose_repository_can_not_be_checked_counts_as_one(tmp_path, mo
         check_no_inherited_instructions(tmp_path / "project")
 
 
+@pytest.mark.parametrize("planted", ["kilo.json", "opencode.json", "opencode.jsonc"])
+def test_settings_kilo_reads_above_the_project_stop_the_run(fake_kilo, user_home, planted):
+    # Kilo 7.10.0 takes the settings in each of these from every folder above a project that isn't a repository.
+    (fake_kilo.sandbox.project.parent / planted).write_text("{}")
+
+    with pytest.raises(RuntimeError, match=f"{planted} is above the project"):
+        _run(kilo(model=MODEL, timeout=30))
+
+    assert not (fake_kilo.sandbox.project / "args.txt").exists()
+
+
 # --- Claude Code's skills and agents above the project (Phase 5 Task 36) ---------------------
 # Claude Code 2.1.322 offered a skill and an agent from the folder above a project that wasn't a
 # git repository, and neither once the project was one (docs/spike-findings.md, "Phase 5 Task 36").

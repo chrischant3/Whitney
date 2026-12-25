@@ -492,7 +492,7 @@ def thinking_text(events: str) -> str:
     for line in events.splitlines():
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
             continue
         if not isinstance(event, dict):
             continue

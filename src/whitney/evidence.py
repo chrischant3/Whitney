@@ -383,7 +383,7 @@ def run_secrets(
         return docker_secrets(environ, api_key_env)
     providers = global_provider_settings(environ)
     referenced = ENV_REFERENCE.findall(json.dumps(providers))
-    copied = provider_secrets({"provider": providers}) + proxy_secrets(environ) + (url_credentials(base_url) if base_url else [])
+    copied = provider_secrets({"provider": providers}, environ) + proxy_secrets(environ) + (url_credentials(base_url) if base_url else [])
     return _set_values([*referenced, *filter(None, [api_key_env])], environ) + login_secrets(environ) + copied
 
 

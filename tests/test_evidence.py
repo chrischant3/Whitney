@@ -706,6 +706,14 @@ def test_a_local_kilo_run_is_given_the_literal_secrets_in_its_global_provider_se
     assert evidence.run_secrets("claude-code", "local", None, environ) == []
 
 
+@pytest.mark.parametrize("execution", ["local", "docker"])
+def test_a_kilo_run_is_given_a_key_written_around_a_variable_as_kilo_fills_it_in(tmp_path, execution):
+    (tmp_path / ".config" / "kilo").mkdir(parents=True)
+    (tmp_path / ".config" / "kilo" / "kilo.json").write_text(json.dumps({"provider": {"p": {"options": {"apiKey": "sk-team-{env:KEY_END}"}}}}))
+
+    assert "sk-team-4f2a" in evidence.run_secrets("kilo", execution, None, {"HOME": str(tmp_path), "KEY_END": "4f2a"})
+
+
 def test_a_local_kilo_run_is_given_the_user_and_password_in_its_base_url(tmp_path):
     environ = {"HOME": str(tmp_path)}
     assert evidence.run_secrets("kilo", "local", None, environ, base_url="https://u:pw@proxy.example/v1") == [

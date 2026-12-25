@@ -302,7 +302,9 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
     for line in events.splitlines():
         try:
             event = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
+            continue
+        if not isinstance(event, dict):
             continue
         if event.get("type") == "system" and event.get("subtype") == "init":
             init = event

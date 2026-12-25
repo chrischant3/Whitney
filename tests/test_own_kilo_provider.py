@@ -245,6 +245,97 @@ def test_a_key_that_the_proxy_quotes_in_an_answer_is_not_in_the_log(kilo_config,
     assert KEY not in log.read_text()
 
 
+@pytest.mark.parametrize("model, key_variable, address_variable", [
+    ("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_BASE_URL"),
+    ("openai/gpt-5.2", "OPENAI_API_KEY", "INSPECT_EVAL_MODEL_BASE_URL"),
+    ("openai/gpt-5.2", "OPENAI_API_KEY", "--base-url"),
+    ("anthropic/claude-haiku-4-5", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+    ("anthropic/claude-haiku-4-5", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),
+    ("kilo/openai/gpt-5.2", "KILO_API_KEY", "KILO_BASE_URL"),
+])  # fmt: skip
+def test_a_providers_own_key_that_a_proxy_quotes_is_not_in_the_log(kilo_config, proxy, tmp_path, monkeypatch, model, key_variable, address_variable):
+    address = proxy.url.removesuffix("/v1") if model.startswith("anthropic/") else proxy.url
+    monkeypatch.setenv(key_variable, KEY)
+    if address_variable != "--base-url":
+        monkeypatch.setenv(address_variable, address)
+    proxy.refused.append(KEY)
+
+    log = logged(model, tmp_path, docker_model.answering_model(model, model, None, address if address_variable == "--base-url" else None))
+
+    assert "Key [redacted] may not use this model" in log
+    assert KEY not in log
+
+
+@pytest.mark.parametrize("model, key_variable, address_variable", [
+    ("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_BASE_URL"), ("openai/gpt-5.2", "OPENAI_API_KEY", "--base-url"),
+    ("kilo/openai/gpt-5.2", "KILO_API_KEY", "KILO_BASE_URL"),
+])  # fmt: skip
+def test_a_line_break_at_the_end_of_a_providers_own_key_is_left_out(proxy, monkeypatch, model, key_variable, address_variable):
+    """No request can carry one, and the error that says so quotes the key."""
+    monkeypatch.setenv(key_variable, f"{KEY}\n")
+    if address_variable != "--base-url":
+        monkeypatch.setenv(address_variable, proxy.url)
+    answering = docker_model.answering_model(model, model, None, proxy.url if address_variable == "--base-url" else None)
+
+    assert asyncio.run(answering.generate("ping")).completion == "PONG"
+    assert proxy.seen[0].headers["authorization"] == f"Bearer {KEY}"
+
+
+@pytest.mark.parametrize("model, key_variable", [("openai/gpt-5.2", "OPENAI_API_KEY"), ("kilo/openai/gpt-5.2", "KILO_API_KEY")])
+def test_a_line_break_is_left_out_of_a_key_that_goes_to_the_provider_itself_too(monkeypatch, model, key_variable):
+    monkeypatch.setenv(key_variable, f"{KEY}\n")
+
+    assert docker_model.answering_model(model, model, None, None).api.client.api_key == KEY
+
+
+@pytest.mark.parametrize("base_url", [None, "https://proxy.example.com/v1"])
+@pytest.mark.parametrize("model, name, value", [
+    ("openai/gpt-5.2", "OPENAI_API_KEY", f"{KEY}\n{KEY}"), ("kilo/openai/gpt-5.2", "KILO_API_KEY", f"{KEY}\u00e9"),
+    ("openai/gpt-5.2", "OPENAI_CUSTOM_HEADERS", f"x-team: Platform\nx-gateway-key: {KEY}\u00e9"),
+    ("anthropic/claude-haiku-4-5", "ANTHROPIC_CUSTOM_HEADERS", f"x-gateway-key: {KEY}\r{KEY}"),
+])  # fmt: skip
+def test_a_providers_own_key_or_header_that_no_request_can_carry_stops_the_run_without_quoting_it(monkeypatch, model, name, value, base_url):
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=f"^{name} has .*character that a request can't carry$") as refused:
+        docker_model.answering_model(model, model, None, base_url)
+    assert KEY not in str(refused.value)
+
+
+def test_the_space_around_a_header_in_a_variable_is_left_out(proxy, monkeypatch):
+    """As when the variable comes from a file with Windows line endings."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "x-team: Platform\r\nx-region: north\r\n")
+
+    answering = docker_model.answering_model("openai/gpt-5.2", "openai/gpt-5.2", None, proxy.url)
+
+    assert asyncio.run(answering.generate("ping")).completion == "PONG"
+    assert [proxy.seen[0].headers[name] for name in ("x-team", "x-region")] == ["Platform", "north"]
+
+
+def test_a_header_meant_for_another_vendor_that_no_request_can_carry_stops_nothing(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "x-team: \u00e9quipe")
+
+    assert docker_model.answering_model("openai/gpt-5.2", "openai/gpt-5.2", None, None) == "openai/gpt-5.2"
+
+
+def test_a_header_for_openai_that_no_request_can_carry_doesnt_stop_a_companys_own_provider(kilo_config, proxy, monkeypatch):
+    kilo_config(company=company(proxy.url))
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "x-team: \u00e9quipe")
+
+    assert ask("company/model-a") == "PONG"
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["not set", "set to nothing"])
+@pytest.mark.parametrize("model, address_variable", [("openai/gpt-5.2", "OPENAI_BASE_URL"), ("kilo/openai/gpt-5.2", "KILO_BASE_URL"), ("groq/m", "INSPECT_EVAL_MODEL_BASE_URL")])
+def test_a_model_with_no_key_to_send_is_left_for_inspect_to_refuse(monkeypatch, model, address_variable, empty):
+    monkeypatch.setenv(address_variable, "https://proxy.example.com/v1")
+    if empty:
+        monkeypatch.setenv(f"{model.partition('/')[0].upper()}_API_KEY", "")
+
+    assert docker_model.answering_model(model, model, None, None) == model
+
+
 AN_ODD_KEY = "company+key/" + "0123456789=="  # as some keys are, which are in base64
 ESCAPED = AN_ODD_KEY.replace("+", r"\u002B").replace("/", r"\/").replace("=", r"\u003d")  # as .NET, PHP and Go write it in JSON
 

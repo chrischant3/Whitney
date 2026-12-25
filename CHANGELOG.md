@@ -27,6 +27,7 @@ Most are explained further under Changed, New or Fixed.
 - **Comparisons for a skill or project that runs its own scripts.** A script keeps its executable bit in a run now, so an agent that got `Permission denied` before can score higher.
 - **Comparisons for `kilo` runs with `--thinking`.** Checks such as `skill_not_loaded` that used to come back inconclusive now give a verdict.
 - **Scripts that look for a run's temporary folders.** They have new names, such as `work-1`, and `TMPDIR` is the run's own.
+- **Fixtures with a `.git` folder, or with settings that make a harness run or reach something.** `whitney validate` and `whitney run` refuse them now. Use `git_init` in `setup` for the first. For the second, keep the permissions and take out the rest. *(Security, below.)*
 
 **If you run in Docker mode:**
 
@@ -49,6 +50,18 @@ Most are explained further under Changed, New or Fixed.
 
 - **The tests no longer read your own Kilo config** ([#221](https://github.com/chrischant3/Whitney/issues/221)). A key in it could fail a test, and be printed in the failure.
 - **New container tests** (`pytest -m containers tests/containers`) run each harness in its real container against a scripted model. They need Docker, cost nothing, and run in a workflow of their own, `Containers`. An ordinary `pytest` leaves them out.
+
+### Security
+
+Upgrade if you run evals that someone else wrote, or use Docker mode with a proxy.
+
+- **An eval's fixture can no longer run commands on your machine by itself.** One could bring a `.git` folder whose settings git runs, or Kilo or Claude Code settings that start a command or send your key to another address. Whitney now refuses both, in `whitney validate` too.
+- **A project's `instructions` can no longer bring back the Kilo settings that Whitney leaves out.** Naming `kilo.jsonc` there, or another file that Kilo reads as settings or code, copied it into the run whole, so a changed project could start a command on your machine. The report names what is left out.
+- **Docker mode no longer writes a provider's own key to the eval log.** It could when the key had a line break or an unusual character in it, or when a proxy named by a variable such as `OPENAI_BASE_URL` quoted the key it refused. If you have shared such a log, replace the key.
+- **A proxy password in Docker's own settings stays out of the container.**
+- **More of the keys in your global Kilo config are redacted from a local run's log:** lists such as `apiKeys`, headers under other names, and a key written around a variable.
+- **A project's text can't forge a line of Whitney's output,** in CI or in your terminal.
+- **A line of a harness's output that can't be read no longer stops the report,** or hides a run's cost from `--max-cost-usd`.
 
 ### Changed
 
