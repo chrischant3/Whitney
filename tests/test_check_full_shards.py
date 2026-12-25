@@ -212,6 +212,36 @@ def test_a_missing_verdict_is_an_error_though_one_shards_record_does_not_say_the
     assert _result(checks, "mutation score") is None
 
 
+def _forget_a_mutant(shard: Path) -> None:
+    meta = shard / "src" / "whitney" / "b.py.meta"
+    short = json.loads(meta.read_text())
+    del short["exit_code_by_key"][f"{METHOD}__mutmut_1"]  # the one that survived
+    meta.write_text(json.dumps(short))
+
+
+def _forget_a_file(shard: Path) -> None:
+    (shard / "src" / "whitney" / "b.py.meta").unlink()
+
+
+@pytest.mark.parametrize("forget, forgetful, says", [
+    (_forget_a_mutant, [1], "mutation-shard-1 and mutation-shard-2 list different mutants in src/whitney/b.py"),
+    (_forget_a_mutant, [2], "mutation-shard-1 and mutation-shard-2 list different mutants in src/whitney/b.py"),
+    (_forget_a_file, [2], "mutation-shard-2's lists of mutants don't match the files in src/: src/whitney/b.py"),
+    (_forget_a_file, [1, 2], "mutation-shard-1's lists of mutants don't match the files in src/: src/whitney/b.py"),
+])  # fmt: skip
+def test_a_list_of_mutants_that_is_cut_short_is_an_error_not_a_better_score(job, shards, forget, forgetful, says):
+    kept = shards()
+    for shard in forgetful:
+        forget(kept / f"mutation-shard-{shard}")
+
+    code, checks, mutants = job("merge", "mutation-merge", "--shards-dir", str(kept))
+
+    assert code == 2
+    assert _result(checks, "mutation shards") == ("mutation shards", "ERROR", says)
+    assert _result(checks, "mutation score") is None
+    assert not (mutants / "mutmut-stats.json").exists()  # so the workflow saves nothing for pull requests
+
+
 def test_a_merge_that_stops_part_way_leaves_no_stats(job, shards, tmp_path):
     """The workflow takes the stats to mean that every shard was merged, and saves the results for pull requests."""
     kept = shards()
@@ -252,13 +282,29 @@ def _upload(steps: list[dict], workspace: Path, artifact: Path) -> None:
         shutil.copy(file, artifact / file.relative_to(root))
 
 
+def _say_which_run(workspace: Path, restored: str) -> None:
+    """The `times` job's own step, after the cache restored the results saved under the key `restored`, or "" if it restored none."""
+    [command] = [step["run"] for step in yaml.safe_load(WORKFLOW.read_text())["jobs"]["times"]["steps"] if "run" in step]
+    subprocess.run(["bash", "-e", "-c", command], cwd=workspace, env={"PATH": "/usr/bin:/bin", "FROM": restored}, check=True)
+
+
+def test_results_that_were_only_partly_restored_give_no_times(tmp_path):
+    """One that was cut off would stop every shard."""
+    cut_off = tmp_path / "mutants" / "src" / "a.py.meta"
+    cut_off.parent.mkdir(parents=True)
+    cut_off.write_text('{"exit_code_by')
+
+    _say_which_run(tmp_path, "")
+
+    assert [file.name for file in (tmp_path / "mutants").iterdir()] == ["from.txt"]
+
+
 def test_the_workflows_jobs_leave_what_one_unsplit_full_run_would(job, tmp_path, last_run):
     """Its own commands, for each shard in its matrix, with only what each job uploads reaching the next."""
     jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
     (tmp_path / "job-times").mkdir()
     shutil.move(last_run, tmp_path / "job-times" / "mutants")
-    [say_which] = [step["run"] for step in jobs["times"]["steps"] if "run" in step]
-    subprocess.run(["bash", "-e", "-c", say_which], cwd=tmp_path / "job-times", env={"PATH": "/usr/bin:/bin", "FROM": "last-week"}, check=True)
+    _say_which_run(tmp_path / "job-times", "last-week")
     _upload(jobs["times"]["steps"], tmp_path / "job-times", last_run)
 
     def arguments(steps: list[dict], stage: str, shard: int = 0) -> list[str]:

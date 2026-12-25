@@ -202,6 +202,22 @@ def _shard_set_problem(records: list[dict]) -> str | None:
     return None
 
 
+def _mutant_list_problem(listed: dict[str, dict[str, set[str]]]) -> str | None:
+    """Why a full run's shards can't have listed every mutant there is, or None: a short list would only raise the score.
+
+    `listed` is each shard's mutants, by the source file they are in. mutmut has every shard list all of them.
+    """
+    files = {(Path("src") / path.relative_to(SRC)).as_posix() for path in SRC.rglob("*.py")}
+    first = min(listed, default=None)
+    for shard, mutants in sorted(listed.items()):
+        if files != set(mutants):
+            return f"{shard}'s lists of mutants don't match the files in src/: {', '.join(sorted(files ^ set(mutants))[:5])}"
+        for file in sorted(files):
+            if mutants[file] != listed[first][file]:
+                return f"{first} and {shard} list different mutants in {file}"
+    return None
+
+
 def owns(units: Iterable[str], name: str) -> bool:
     """Whether mutant `name` is in these units: a touched function's (prefix ending `__mutmut_`) or a survivor's own."""
     return any(name.startswith(u) if u.endswith("__mutmut_") else name == u for u in units)
@@ -513,7 +529,8 @@ class Checks:
         """Write mutants/src's .meta files from the shards' own, each mutant's verdict and times from the shard
         that ran it; the rest are the cache's, which every shard started from. False if a shard is missing its record.
 
-        A full run's shards started from no cache, so there it is also False if a mutant has no verdict. What else
+        A full run's shards started from no cache, so there it is also False if they don't list the same mutants, or
+        have no list for a file in src/ (mutmut writes one for each), or if a mutant has no verdict. What else
         a pull request starts from is kept too: one shard's stats, as each timed every test, and what caught each
         function's mutants (tests/mutmut_runs.py)."""
         if not shard_dirs:
@@ -531,19 +548,26 @@ class Checks:
             self.record("mutation shards", ERROR, problem)
             return False
         merged: dict[Path, dict] = {}
+        listed: dict[str, dict[str, set[str]]] = {folder.name: {} for folder in shard_dirs if records[folder]["ran"]}
         # Each file's .meta is built on the first shard's copy, so a shard that ran mutmut, which wrote every file afresh, goes first.
         for folder in sorted(shard_dirs, key=lambda f: (not records[f]["ran"], f.name)):
             units = records[folder]["units"]
             for meta in sorted((folder / "src").rglob("*.meta")):
                 data = json.loads(meta.read_text(encoding="utf-8"))
                 kept = merged.setdefault(meta.relative_to(folder), data)
+                listed.setdefault(folder.name, {})[meta.relative_to(folder).with_suffix("").as_posix()] = set(data["exit_code_by_key"])
                 mine = {mutant for mutant in data["exit_code_by_key"] if owns(units, mutant)}
                 for field in BY_MUTANT:
                     kept.setdefault(field, {}).update({m: value for m, value in data.get(field, {}).items() if m in mine})
+        full = any(record.get("full") for record in records.values())  # as `main` asks it
+        problem = _mutant_list_problem(listed) if full else None
+        if problem:
+            self.record("mutation shards", ERROR, problem)
+            return False
         for relative, data in merged.items():
             (self.mutants / relative).parent.mkdir(parents=True, exist_ok=True)
             (self.mutants / relative).write_text(json.dumps(data), encoding="utf-8")
-        if not any(record.get("full") for record in records.values()):  # as `main` asks it
+        if not full:
             return True
         for folder in shard_dirs:
             if (folder / "killers").is_dir():  # none if it caught nothing

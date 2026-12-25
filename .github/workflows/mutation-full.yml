@@ -4,8 +4,9 @@
 # `task` keeps the cached verdicts of functions the diff didn't touch.
 #
 # A fall in the project mutation score fails the run, and GitHub emails the
-# repository's owner when a scheduled run fails. The run never edits
-# CONSTRAINTS.md: a person records a new ratchet value, in its own commit.
+# repository's owner when a scheduled run fails. A job that runs out of time
+# shows the run as cancelled instead, so there may be no email. The run never
+# edits CONSTRAINTS.md: a person records a new ratchet value, in its own commit.
 #
 # It is split into jobs that run side by side (#161): `checks` runs everything
 # but mutation; eight `mutation` shards each test a share of the mutants, dealt
@@ -118,6 +119,7 @@ jobs:
       # folder, which is the folder that all the paths uploaded are in.
       - name: Say which run they are from
         run: |
+          [ -n "$FROM" ] || rm -rf mutants  # what a restore that failed part way left
           mkdir -p mutants
           echo "${FROM:-no full run has saved its results}" | tee mutants/from.txt
         env:
@@ -137,8 +139,8 @@ jobs:
     name: "check.py full: mutation shard ${{ matrix.shard }}/8"
     needs: times
     runs-on: ubuntu-latest
-    # Worked out from earlier runs as 35 to 45 minutes, and not yet measured. A shard that is stopped gives the run no
-    # score, so this leaves room for a slow runner and a mutant that hangs for half an hour.
+    # Worked out from earlier runs as 35 to 50 minutes, or about 80 if a mutant hangs, and not yet measured. A shard that
+    # is stopped gives the run no score, so this leaves room for a slow runner too.
     timeout-minutes: 120
     strategy:
       fail-fast: false

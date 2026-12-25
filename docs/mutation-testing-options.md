@@ -151,15 +151,15 @@ The shards must all work out the same split, or a function could be in none of t
 | Testing mutants, on four workers | 246 | 13 to 18 |
 | Workers with nothing to do, while one mutant hung | 25 | none, once a hung mutant is stopped |
 | Handing out the times, and merging | none | 3 |
-| Whole run | 298 | 35 to 45, as the shares aren't quite even |
+| Whole run | 298 | 35 to 50, as the shares aren't quite even |
 
 The 20 and the 25 weren't measured separately. Together they are what's left of mutmut's 291 minutes after the 246, and the split between them is worked out from each mutant's time.
 
-The last column hasn't been measured. The quicker test order above should bring the 246 minutes down to about 103, or about 144 on a runner as slow as that run's. That's worked out from the 1,733 caught mutants that were timed both in that run and, with the quicker order, in runs 51737303680 and 51784459387. A hung mutant is stopped by #261, a separate change. Without it, one could add half an hour to its job.
+The last column hasn't been measured. The quicker test order above should bring the 246 minutes down to about 103, or about 144 on a runner as slow as that run's. That's worked out from the 1,733 caught mutants that were timed both in that run and, with the quicker order, in runs 51737303680 and 51784459387. A hung mutant is stopped by #261, a separate change. Without it, one could add half an hour to its job, so about 80 minutes in all.
 
 - **The shares are uneven when the times are out of date.** Dealt by the 24 December run's times, 0.4.0's mutants would have given the quickest job 15 minutes of testing and the slowest 40, where an even share is 31.
 - **The merge loses nothing.** 0.4.0's saved results, dealt out to eight shards and merged by `check.py mutation-merge`, came back identical: every verdict and time, 155 survivors, 99.3%.
 - **No verdict is reused.** A shard stops if it finds results in `mutants/`. The last run's times are kept in another folder, and one job hands the same ones to every shard, so that they all share the functions out the same way.
-- **It fails, and gives no score,** if a shard is missing, if a shard's functions match no mutants, or if any mutant has no verdict.
+- **It fails, and gives no score,** if a shard is missing, if a shard's functions match no mutants, if the shards don't all list the same mutants for every file in `src/`, or if any mutant has no verdict.
 
 More than eight would save little: every job repeats 16 to 20 minutes of installing and of mutmut's own work, and GitHub's free plan runs 20 jobs at once, which pull requests' checks share. What would save more is timing the tests on every core, or once for all the jobs.
