@@ -38,6 +38,6 @@ def test_kilos_container_runs_on_the_companys_models_and_never_sees_the_key(tmp_
     # Three calls of its own a run, each of 1,000 tokens in and 100 out. Kilo counts a subagent's apart.
     assert run_costs(tmp_path) == [pytest.approx(0.0045), pytest.approx(0.0045)]
     [report] = [path.read_text(encoding="utf-8") for path in (tmp_path / "results").glob("*.md")]
-    assert f"Inspect model (Docker bridge), key from `COMPANY_LLM_KEY`, base URL `{address}`; Kilo told `company/model-a`" in report
+    assert "Inspect model (Docker bridge), key from `COMPANY_LLM_KEY`, address from the global Kilo config; Kilo told `company/model-a`" in report
     logs = [log.model_dump_json() for log in eval_logs(tmp_path)]
-    assert logs and not any(KEY in text for text in [run.stdout, run.stderr, report, *logs])
+    assert logs and not any(private in text for private in (KEY, address) for text in [run.stdout, run.stderr, report, *logs])
