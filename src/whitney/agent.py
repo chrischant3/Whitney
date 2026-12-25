@@ -14,6 +14,7 @@ Modelled on inspect_swe's opencode() agent, with deliberate differences:
 
 import asyncio
 import contextlib
+import functools
 import importlib.resources
 import json
 import os
@@ -36,7 +37,6 @@ from whitney.checks.reply import NO_REPLY
 from whitney.checks.stream import final_reply
 from whitney.container import STARTED, harness_version, run_harness
 from whitney.credentials import kilo_auth_path
-from whitney.docker_model import answering_model
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
@@ -119,6 +119,7 @@ ID_KEYED_SETTINGS = ("models", "variants")
 # A URL's user, password and host, after a scheme that a proxy variable may leave out, up to its path.
 URL_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?([^/?#]*)")
 URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+OF_THE_HOSTS = re.compile(rf"{URL_SCHEME.pattern}|\{{(env|file):")  # an address, or a value Kilo reads from a variable or a file
 # The variables in LOCAL_ENV_PASSTHROUGH that can hold a proxy's user and password.
 PROXY_VARIABLES = tuple(name for name in LOCAL_ENV_PASSTHROUGH if name.lower() in ("http_proxy", "https_proxy", "all_proxy"))
 
@@ -212,8 +213,8 @@ def kilo(
             answers: dict[str, Model | str] = {}  # what answers each name Kilo asks for, when it isn't --model
             async with sandbox_agent_bridge(state, model="inspect", model_resolver=answers.get) as bridge:
                 sbox = sandbox()
-                served = {"options": {"baseURL": f"http://localhost:{bridge.port}/v1", "apiKey": "sk-none"}}
-                global_config: dict = {"provider": {kilo_cli_model.split("/", 1)[0]: served}}
+                reached = {"baseURL": f"http://localhost:{bridge.port}/v1", "apiKey": "sk-none"}
+                global_config: dict = {"provider": kilo_models.container_provider(model, reached)}
                 if harness_permissions:
                     global_config["permission"] = harness_permissions
                 await sbox.exec(["mkdir", "-p", f"{DOCKER_HOME}/.config/kilo"])
@@ -221,12 +222,12 @@ def kilo(
                 version = await harness_version(sbox, "kilo")
                 env = {"HOME": DOCKER_HOME}
                 models = kilo_models.public_list()
-                own = kilo_models.own_models(await _containers_config(sbox, env), models)
-                for told, own_model in own.names.items():
-                    if told != kilo_cli_model:
-                        answers[told] = answering_model(own_model, model, api_key_env, base_url)
+                answer = functools.partial(kilo_models.answer_too, answers, model, api_key_env, base_url)
+                own = kilo_models.own_models(await _containers_config(sbox, env), models, answer)
                 if own.config:
-                    providers = {told.split("/", 1)[0]: served for told in own.names}
+                    providers = {}
+                    for own_model in own.names.values():
+                        providers |= kilo_models.container_provider(own_model, reached)
                     env["KILO_CONFIG_CONTENT"] = json.dumps({"provider": providers} | own.config)
                 if models:
                     listed = kilo_models.container_list(models, [model, *own.names.values()])
@@ -427,13 +428,18 @@ def kilo_home(environ: Mapping[str, str] = os.environ, inside: Path | None = Non
 
 
 def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | None = None) -> list[str]:
-    """The host's credentials a Docker Kilo run's record is redacted of: the keys in DOCKER_HOST_KEYS and api_key_env, and the Kilo login.
+    """The host's credentials a Docker Kilo run's record is redacted of.
+
+    They are the keys in DOCKER_HOST_KEYS and api_key_env, those in the user's
+    global provider settings, and the Kilo login.
 
     The container is given none of them (Inspect's bridge answers it), so
     this should find nothing; the record goes into the eval log all the same.
     """
+    settings = {"provider": global_provider_settings(environ)}
     names = [*DOCKER_HOST_KEYS, *filter(None, [api_key_env])]
-    return [*(environ[name] for name in names if environ.get(name)), *login_secrets(environ)]
+    keys = [environ[name] for name in names if environ.get(name)]
+    return [*keys, *referenced_env(settings, environ).values(), *provider_secrets(settings), *login_secrets(environ)]
 
 
 def login_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
@@ -514,6 +520,11 @@ def _header_secrets(headers: dict) -> list[str]:
     ]
 
 
+def may_hold_key(headers: dict) -> bool:
+    """Whether one of `headers` could be a key, by its name or its value."""
+    return any(_secret_name(name) for name in headers) or bool(_header_secrets(headers))
+
+
 def _secret_name(name: str) -> bool:
     """Whether a setting called `name` holds a secret: its last word is in SECRET_OPTION_WORDS, or it is one word ending in one of SECRET_IN_A_NAME."""
     words = [word.lower() for word in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
@@ -554,6 +565,24 @@ def may_hold_login(url: str) -> bool:
     """Whether `url` has a `user:pass@` part, or one that an unencoded `/`, `?` or `#` in the password cuts short."""
     authority = URL_AUTHORITY.match(url).group(1)
     return "@" in authority or ("@" in url and re.search(r":(?!\d*$)[^:\]]*$", authority) is not None)
+
+
+def without_secrets(value: object, keyed_by_id: bool = False) -> object:
+    """Provider settings less all that a container shouldn't have: each secret (as provider_secrets finds them), header and
+    address, and anything that Kilo would fill in from the host's environment or files. `keyed_by_id` is as there."""
+    if isinstance(value, list):
+        return [without_secrets(item) for item in value if not _of_the_hosts(item)]
+    if not isinstance(value, dict):
+        return value
+    return {
+        name: without_secrets(item, not keyed_by_id and name in ID_KEYED_SETTINGS)
+        for name, item in value.items()
+        if keyed_by_id or not (name == "headers" or _secret_name(name) or _of_the_hosts(item))
+    }
+
+
+def _of_the_hosts(value: object) -> bool:
+    return isinstance(value, str) and OF_THE_HOSTS.search(value) is not None
 
 
 def proxy_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:

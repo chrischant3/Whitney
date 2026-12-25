@@ -172,7 +172,7 @@ def test_a_model_the_bridge_doesnt_serve_is_refused_with_two_that_it_does(model)
 
     assert str(refused.value) == (
         "Docker mode needs an Anthropic or OpenAI model, e.g. kilo/anthropic/claude-haiku-4.5 or "
-        f"anthropic/claude-haiku-4-5; got {model!r}. Run other models locally."
+        f"anthropic/claude-haiku-4-5, or one described in your global Kilo config; got {model!r}. Run other models locally."
     )
 
 

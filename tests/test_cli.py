@@ -264,6 +264,95 @@ def test_a_task_that_cannot_be_built_exits_2(consumer, monkeypatch, capsys):
     assert "whitney: error: base_url applies to the kilo target only" in capsys.readouterr().err
 
 
+def _company_in_the_kilo_config(tmp_path, monkeypatch, **settings) -> None:
+    """The user's global Kilo config with a provider of their own, `company`, that has the model `model-a`."""
+    options = {"baseURL": "https://llm-proxy.example.com/v1", "apiKey": "{env:COMPANY_LLM_KEY}"}
+    provider = {"npm": "@ai-sdk/openai-compatible", "options": options, "models": {"model-a": {}}}
+    (tmp_path / ".config/kilo").mkdir(parents=True)
+    (tmp_path / ".config/kilo/kilo.json").write_text(json.dumps({"provider": {"company": provider | settings}}))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("COMPANY_LLM_KEY", "company-key-0123")
+
+
+def test_a_docker_run_on_the_companys_model_needs_no_other_key_and_no_public_list(consumer, recorded, tmp_path, monkeypatch, capsys):
+    _company_in_the_kilo_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(kilo_models, "public_list", lambda: None)
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a")) == 0
+
+    [(task, options)] = recorded.calls
+    assert str(options["model"]) == str(task.model) == "company/model-a"
+    assert "models.dev" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("options, named", [
+    ({"baseURL": "https://llm-proxy.example.com/v1", "apiKey": "{env:NOT_SET}"}, ["--api-key-env", "TEAM_KEY"]),
+    ({"apiKey": "company-key-0123"}, ["--base-url", "https://team.example.com/v1"]),
+])  # fmt: skip
+def test_the_key_and_address_named_for_the_run_serve_a_project_agent_of_the_same_provider(
+    consumer, recorded, tmp_path, monkeypatch, capsys, options, named
+):
+    """Each stands in for what the provider's own settings lack, so there's nothing to warn of."""
+    _company_in_the_kilo_config(tmp_path, monkeypatch, options=options, models={"model-a": {}, "model-b": {}})
+    monkeypatch.setattr(kilo_models, "public_list", lambda: None)
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    _write(consumer.project / ".kilo/agents", {"reviewer.md": "---\nmodel: company/model-b\nmode: subagent\n---\nReview it.\n"})
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a", *named)) == 0
+
+    assert "reviewer" not in capsys.readouterr().err
+
+
+def test_an_agent_on_the_companys_model_is_warned_of_only_if_docker_mode_cant_call_it(consumer, recorded, tmp_path, monkeypatch, capsys):
+    _company_in_the_kilo_config(tmp_path, monkeypatch)
+    monkeypatch.setattr(kilo_models, "public_list", lambda: None)
+    _write(consumer.project / ".kilo/agents", {"reviewer.md": "---\nmodel: company/model-a\nmode: subagent\n---\nReview it.\n"})
+    args = _run_args(consumer, "--execution", "docker", "--model", "openai/gpt-5.2")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+
+    assert cli.main(args) == 0
+    assert "reviewer" not in capsys.readouterr().err
+
+    monkeypatch.delenv("COMPANY_LLM_KEY")
+    assert cli.main(args) == 0
+    err = capsys.readouterr().err
+    assert "a run that uses the project's agent reviewer will fail, since it names a model of its own. COMPANY_LLM_KEY is not set" in err
+
+
+@pytest.mark.parametrize("settings, unset, says", [
+    ({"npm": "@ai-sdk/google"}, None, "Docker mode needs a provider that Kilo calls with @ai-sdk/openai-compatible"),
+    ({}, "COMPANY_LLM_KEY", "COMPANY_LLM_KEY is not set; put it in .env or the environment"),
+    ({"options": {"baseURL": "https://me:hunter2pw@llm-proxy.example.com/v1"}}, None, "company's address in your global Kilo config has a user, password or key in it"),
+])  # fmt: skip
+def test_a_docker_run_whose_provider_cant_be_used_exits_2(consumer, tmp_path, monkeypatch, capsys, settings, unset, says):
+    _company_in_the_kilo_config(tmp_path, monkeypatch, **settings)
+    monkeypatch.setattr(cli, "inspect_eval", lambda *a, **k: pytest.fail("ran a task"))
+    if unset:
+        monkeypatch.delenv(unset)
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a")) == 2
+
+    err = capsys.readouterr().err
+    assert f"whitney: error: {says}" in err
+    assert "hunter2pw" not in err
+
+
+@pytest.mark.parametrize("settings, says", [
+    ({"npm": "@ai-sdk/google"}, "Docker mode needs a provider that Kilo calls with @ai-sdk/openai-compatible"),
+    ({"npm": None}, "company's `npm` is not set"),
+])  # fmt: skip
+def test_a_key_named_for_the_run_doesnt_hide_a_provider_docker_mode_cant_call(consumer, tmp_path, monkeypatch, capsys, settings, says):
+    _company_in_the_kilo_config(tmp_path, monkeypatch, **settings)
+    monkeypatch.setattr(cli, "inspect_eval", lambda *a, **k: pytest.fail("ran a task"))
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a", "--api-key-env", "TEAM_KEY")) == 2
+
+    err = capsys.readouterr().err
+    assert "whitney: error: " in err and says in err
+
+
 def test_claude_code_runs_in_docker_without_checking_the_hosts_claude(consumer, monkeypatch, recorded):
     """Until Phase 5 Task 36a this exited 2: "the claude-code target runs locally only"."""
     monkeypatch.setattr(cli, "harness_version", lambda target, **kwargs: pytest.fail("checked the host's harness"))
@@ -700,6 +789,16 @@ def test_an_estimate_for_docker_needs_neither_the_key_nor_the_address_it_would_u
     assert cli.main([*args, "--estimate"]) == 0
 
     assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of anthropic/claude-haiku-4-5 on kilo")
+
+
+def test_an_estimate_for_docker_needs_no_key_of_the_companys(consumer, tmp_path, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    _company_in_the_kilo_config(tmp_path, monkeypatch)
+    monkeypatch.delenv("COMPANY_LLM_KEY")
+
+    assert cli.main(_run_args(consumer, "--execution", "docker", "--model", "company/model-a", "--estimate")) == 0
+
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of company/model-a on kilo")
 
 
 def test_an_estimate_keeps_an_earlier_runs_junit_file(consumer, monkeypatch):

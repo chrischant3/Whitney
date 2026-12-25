@@ -10,10 +10,12 @@ from typing import Any
 from inspect_ai import Task
 from inspect_ai import eval as inspect_eval
 from inspect_ai.dataset import Sample
+from inspect_ai.log import EvalLog, list_eval_logs, read_eval_log
 from scripted_model import ScriptedModel
 
-from whitney.agent import COMPOSE_FILE, PROJECT_DIR
+from whitney.agent import COMPOSE_FILE, PROJECT_DIR, RUN_STORE_KEY
 from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
+from whitney.costs import run_cost
 
 WHITNEY = Path(sys.executable).parent / "whitney"
 BUILD_AND_RUN_TIMEOUT = 1200  # seconds; a first build downloads the base image, the harness and its tools
@@ -83,6 +85,16 @@ def run_in_container(target: str, solvers: list, folder: Path, **options: Any) -
     assert log.status == "success", log.error and log.error.message
     [sample] = log.samples
     return json.loads(json.dumps(sample.store))
+
+
+def eval_logs(folder: Path) -> list[EvalLog]:
+    """What the runs started in `folder` logged."""
+    return [read_eval_log(info) for info in list_eval_logs(str(folder / "logs"))]
+
+
+def run_costs(folder: Path) -> list[float | None]:
+    """What the harness said each agent run cost, in dollars."""
+    return [run_cost(sample.store[RUN_STORE_KEY]["events"]) for log in eval_logs(folder) for sample in log.samples]
 
 
 def _write(folder: Path, files: dict[str, str]) -> None:

@@ -8,15 +8,13 @@
 Either target can run in Docker, where Inspect's bridge answers for the model.
 """
 
-import os
-from collections.abc import Mapping
 from pathlib import Path
 
 from inspect_ai.agent import Agent
 
-from whitney.agent import kilo, may_hold_login
+from whitney import docker_model as inspects
+from whitney.agent import kilo
 from whitney.claude_code import claude_code, key_variable
-from whitney.docker_model import ANTHROPIC_TOKEN, KEY_VARIABLES, address_variable
 from whitney.target_names import TARGETS
 TEMPLATE_ROOT = Path(__file__).resolve().parents[2] / "template"
 
@@ -109,36 +107,16 @@ def build_agent(
 def model_access(target: str, api_key_env: str | None, base_url: str | None, docker_model: str | None = None) -> dict:
     """How the harness reached the model, for the log: env var name and base URL, never the key.
 
-    `docker_model` is a Docker run's --model, which Inspect reached (docker_access).
+    `docker_model` is a Docker run's --model, which Inspect reached (docker_model.access).
 
     Raises:
         ValueError: unknown target.
     """
     check_target(target)
     if docker_model:
-        return docker_access(docker_model, api_key_env, base_url)
+        return inspects.access(docker_model, api_key_env, base_url, inspects.own_provider(docker_model) if target == "kilo" else None)
     if target == "claude-code":
         return {"api_key_env": key_variable(api_key_env), "base_url": None}
     if api_key_env or base_url:
         return {"api_key_env": api_key_env, "base_url": base_url}
     return {"source": "global Kilo config"}
-
-
-def docker_access(model: str, api_key_env: str | None, base_url: str | None, environ: Mapping[str, str] = os.environ) -> dict:
-    """The variable Inspect takes the key for `model` from and the address it calls. Never a key.
-
-    With no variable, the key is the user's Kilo login's. With no address, it
-    is the provider's own. One from the environment with a login in it is
-    given by its variable.
-    """
-    provider = model.partition("/")[0]
-    variable = KEY_VARIABLES.get(provider)
-    if provider == "anthropic" and environ.get(ANTHROPIC_TOKEN):
-        variable = ANTHROPIC_TOKEN
-    if provider == "kilo" and not environ.get("KILO_API_KEY"):
-        variable = None
-    redirect = address_variable(provider, environ)
-    redirected = environ[redirect] if redirect else None
-    if redirected and may_hold_login(redirected):
-        redirected = f"${redirect}"
-    return {"api_key_env": api_key_env or variable, "base_url": base_url or redirected}

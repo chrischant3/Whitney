@@ -34,7 +34,7 @@ from pathlib import Path
 from inspect_ai import Task, task
 from inspect_ai.agent import Agent, as_solver
 from inspect_ai.dataset import MemoryDataset, Sample
-from inspect_ai.model import GenerateConfig
+from inspect_ai.model import GenerateConfig, Model
 from inspect_ai.scorer import Score, Target, mean, scorer
 from inspect_ai.solver import Solver, TaskState, solver
 from inspect_ai.util import sandbox, store
@@ -45,7 +45,7 @@ from whitney.agent import COMPOSE_FILE, PROJECT_DIR, RUN_STORE_KEY, bridge_kilo_
 from whitney.checks import OUTCOMES, CheckSpec, Evidence, FolderSnapshot, Verdict, combine, registry
 from whitney.checks.skills import was_used
 from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
-from whitney.docker_model import answering_model
+from whitney.docker_model import answering_model, own_provider
 from whitney.evalfile import DEFAULT_SETUP, FIXTURES_FOLDER, V1_COMMIT_SETUP, EvalFile, EvalFileError, Variant
 from whitney.project_files import (
     CONFIG_PATHS,
@@ -502,6 +502,14 @@ def _as_written(variant: Variant, files: dict[str, str], source: str) -> Variant
     return variant
 
 
+def _answered_by(model: str, target: str, execution: str, api_key_env: str | None, base_url: str | None) -> dict[str, Model | str]:
+    """The task's own model in Docker, where Inspect calls it, with the run's key and address. {} if --model needs neither."""
+    if execution != "docker":
+        return {}
+    answers = answering_model(model, model, api_key_env, base_url, own_provider(model) if target == "kilo" else None)
+    return {} if answers == model else {"model": answers}
+
+
 def _scenario_task(
     plan: _EvalPlan,
     variant: str,
@@ -613,8 +621,7 @@ def _scenario_task(
         continue_on_fail=True,
         # In Docker the bridge drops the harness's own thinking setting, and applies the eval's.
         **({"config": GenerateConfig(reasoning_tokens=capture.DOCKER_THINKING_TOKENS)} if thinking and execution == "docker" else {}),
-        # In Docker Inspect calls the model, so the key and address are for it. Unset, the task leaves the model to --model.
-        **({"model": answering_model(model, model, api_key_env, base_url)} if execution == "docker" and (api_key_env or base_url) else {}),
+        **_answered_by(model, target, execution, api_key_env, base_url),
         metadata={
             "variant": variant,
             "target": target,

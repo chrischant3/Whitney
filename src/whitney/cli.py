@@ -35,6 +35,7 @@ validate`, re-exported from `whitney`: they return what the commands print.
 
 import argparse
 import contextlib
+import functools
 import importlib.util
 import json
 import math
@@ -64,7 +65,7 @@ from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
 from whitney.credentials import CredentialsError, resolve_gateway_credentials
-from whitney.docker_model import ANTHROPIC_TOKEN, KEY_VARIABLES, address_variable
+from whitney.docker_model import ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
@@ -546,9 +547,9 @@ def estimate(args: argparse.Namespace) -> str:
 
     _check_paths(args.project_path, args.evals_path, args.constraints)
     selected, _, _ = _validated(args, found)
-    if args.execution == "docker":  # where a task is built with the model, its key and its address, none of which a count needs
-        args = argparse.Namespace(**vars(args) | {"api_key_env": None, "base_url": None})
-    samples = [len(task.dataset) for task in _tasks(selected, args, version=None)]
+    # A Docker task is built with the model, its key and its address, none of which a count needs. A local one has as many samples.
+    counted = argparse.Namespace(**vars(args) | {"execution": "local", "api_key_env": None, "base_url": None})
+    samples = [len(task.dataset) for task in _tasks(selected, counted, version=None)]
     runs = args.epochs * sum(min(count, args.limit or count) for count in samples)
     return render_estimate(runs, _earlier_logs(args), target=args.target, model=args.model, log_dir=str(args.log_dir))
 
@@ -722,7 +723,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     version = harness_version(args.target, secrets=secrets) if args.execution == "local" else None
     tasks = _tasks(selected, args, version)
     if args.target == "kilo" and args.execution == "docker":
-        found(warnings=_model_list_warnings(args.model, _agent_models(args)))
+        found(warnings=_model_list_warnings(args.model, _agent_models(args), args.api_key_env, args.base_url))
     cap = CostCap(args.max_cost_usd) if args.max_cost_usd else None
     logs, stopped, cannot_run = [], None, False
     for done, task in enumerate(tasks):
@@ -819,8 +820,10 @@ def _agent_models(args: argparse.Namespace) -> dict:
     }
 
 
-def _model_list_warnings(model: str, project: dict) -> list[str]:
+def _model_list_warnings(model: str, project: dict, api_key_env: str | None = None, base_url: str | None = None) -> list[str]:
     """A warning when a container's Kilo will have only the model list it was built with, and for each of `project` that names a model it can't run.
+
+    A `model` described in the user's own Kilo config needs no list.
 
     Args:
         project: _agent_models.
@@ -828,16 +831,16 @@ def _model_list_warnings(model: str, project: dict) -> list[str]:
     Raises:
         CannotRun: models.dev's list doesn't have `model`, so every run would end before its first model call.
     """
-    warnings = []
+    warnings, needs_the_list = [], not kilo_models.described(model)
     models = kilo_models.public_list()
-    if models is None:
+    if needs_the_list and models is None:
         warnings.append("couldn't get the current model list from models.dev, so Kilo won't find a model newer than its own release")
-    else:
+    elif needs_the_list:
         try:
             kilo_models.listed(models, model)
         except ValueError as e:
             raise CannotRun(str(e)) from e
-    left_out = kilo_models.own_models(project, models).left_out
+    left_out = kilo_models.own_models(project, models, functools.partial(kilo_models.answer_too, {}, model, api_key_env, base_url)).left_out
     return warnings + [f"a run that uses the project's {who} will fail, since it names a model of its own. {why}" for who, why in left_out.items()]
 
 
@@ -1007,7 +1010,11 @@ def missing_credential(
     elif model.startswith("anthropic/") and environ.get(ANTHROPIC_TOKEN):
         name = ANTHROPIC_TOKEN
     else:
-        name = KEY_VARIABLES.get(model.partition("/")[0])
+        try:
+            own = own_provider(model, environ) if target == "kilo" else None
+        except ValueError as e:
+            return str(e)
+        name = None if own and own.brings_a_key else KEY_VARIABLES.get(model.partition("/")[0])
     if name is None:
         return None
     return None if environ.get(name) else f"{name} is not set; put it in .env or the environment"
@@ -1038,7 +1045,7 @@ def refused_credential(
 
 
 def missing_package(target: str, execution: str, model: str = "") -> str | None:
-    """Why a Docker run can't start for want of a package, or None.
+    """Why a Docker run can't start for want of a package, or because of the model's provider in the global Kilo config, or None.
 
     Inspect's bridge answers Claude Code with the `anthropic` package, and
     Kilo with the one for its model's vendor. It calls the Kilo Gateway with
@@ -1048,7 +1055,11 @@ def missing_package(target: str, execution: str, model: str = "") -> str | None:
     """
     if execution != "docker":
         return None
-    called = ["anthropic"] if target == "claude-code" else model.split("/")[:-1]
+    try:
+        own = own_provider(model) if target == "kilo" else None
+    except ValueError as e:
+        return str(e)
+    called = [FORMATS[own.format]] if own else ["anthropic"] if target == "claude-code" else model.split("/")[:-1]
     for package in ("openai" if name == "kilo" else name for name in called):
         if package in ("anthropic", "openai") and importlib.util.find_spec(package) is None:
             return (

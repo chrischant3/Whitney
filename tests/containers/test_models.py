@@ -1,17 +1,14 @@
 """Each target's real container, asked for models that its harness doesn't know, or that a subagent names (#233)."""
 
 import json
-from pathlib import Path
 
 import pytest
-from inspect_ai.log import list_eval_logs, read_eval_log
 from scripted_model import ScriptedModel
-from whitney_run import BUILD_AND_RUN_TIMEOUT, run_in_container, said, whitney_run
+from whitney_run import BUILD_AND_RUN_TIMEOUT, run_costs, run_in_container, said, whitney_run
 
 from whitney import kilo_models, targets
 from whitney.agent import RUN_STORE_KEY
 from whitney.checks.stream import final_reply
-from whitney.costs import run_cost
 
 pytestmark = pytest.mark.containers
 
@@ -46,7 +43,7 @@ def test_kilos_container_finds_a_model_newer_than_itself_and_knows_its_price(tmp
 
     assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
     # Two model calls a run, each of 1,000 tokens in at $7 a million and 100 out at $30.
-    assert _costs(tmp_path) == [pytest.approx(0.02), pytest.approx(0.02)]
+    assert run_costs(tmp_path) == [pytest.approx(0.02), pytest.approx(0.02)]
 
 
 def test_kilos_container_finds_a_gateway_model_whose_vendor_calls_it_deprecated(tmp_path, monkeypatch):
@@ -84,8 +81,3 @@ def test_a_subagent_that_names_its_own_model_is_answered_by_it(target, tmp_path)
         run = whitney_run(tmp_path, target, model, expect, main, project=project, home=KILOS_LIST, environ=gateway, **RUN_AND_WAIT)
 
     assert run.returncode == 0, f"The tools returned:\n{model.last_reply}\n\n{run.stdout[-3000:]}{run.stderr[-3000:]}"
-
-
-def _costs(folder: Path) -> list[float | None]:
-    logs = [read_eval_log(info) for info in list_eval_logs(str(folder / "logs"))]
-    return [run_cost(sample.store[RUN_STORE_KEY]["events"]) for log in logs for sample in log.samples]

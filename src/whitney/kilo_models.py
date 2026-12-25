@@ -16,9 +16,13 @@ import json
 import os
 import time
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+from inspect_ai.model import Model
+
+from whitney.docker_model import FORMATS, answering_model, own_provider
 
 MODELS_URL = "https://models.dev/api.json"
 HOSTS_COPY = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "kilo/models.json"  # Kilo's own, if it's installed
@@ -43,22 +47,71 @@ def bridge_kilo_model(model: str) -> str:
 
     kilo/anthropic/claude-haiku-4.5 -> anthropic/claude-haiku-4-5, and
     kilo/openai/gpt-5.1 -> openai/gpt-5.1; Inspect's own anthropic/... and
-    openai/... models map to themselves. Kilo picks its system prompt from
+    openai/... models map to themselves, and so does a model that the user
+    described in their global Kilo config. Kilo picks its system prompt from
     this name, so it matches the answering model's family.
 
     Raises:
-        ValueError: the model isn't Anthropic or OpenAI, whose formats are the ones the bridge serves.
+        ValueError: the model is none of these, or its provider's format is
+            one that the bridge doesn't serve.
     """
+    if described(model):
+        return model
     parts = model.split("/")
     if parts[0] == "kilo":  # a Kilo Gateway model: kilo/<vendor>/<id>
         parts = parts[1:]
     if len(parts) != 2 or parts[0] not in BRIDGE_PROVIDERS or not parts[1]:
         raise ValueError(
             "Docker mode needs an Anthropic or OpenAI model, e.g. kilo/anthropic/claude-haiku-4.5 or "
-            f"anthropic/claude-haiku-4-5; got {model!r}. Run other models locally."
+            f"anthropic/claude-haiku-4-5, or one described in your global Kilo config; got {model!r}. Run other models locally."
         )
     vendor, model_id = parts
     return f"{vendor}/{BRIDGE_PROVIDERS[vendor](model_id)}"
+
+
+def described(model: str) -> bool:
+    """Whether the user's global Kilo config describes `model`, so that Kilo needs no list to find it."""
+    own = own_provider(model)
+    return own is not None and model.partition("/")[2] in own.settings.get("models", {})
+
+
+def asked_for(model: str) -> str:
+    """What Inspect's bridge calls `model` when the container's Kilo asks for it: the format's vendor and the id, or an id with a slash alone."""
+    if not described(model):
+        return bridge_kilo_model(model)
+    own = own_provider(model)
+    return own.model_id if "/" in own.model_id else f"{FORMATS[own.format]}/{own.model_id}"
+
+
+def answer_too(answers: dict[str, Model | str], run_model: str, api_key_env: str | None, base_url: str | None, model: str) -> None:
+    """Add to `answers` what Inspect answers with when the container's Kilo asks for `model`, in a run of `run_model` (--model).
+
+    Args:
+        answers: each name that Kilo asks for -> what answers it. A name that isn't here is answered by `run_model`.
+        api_key_env, base_url: the run's.
+
+    Raises:
+        ValueError: Docker mode can't call `model`, or can't tell it from another of the run's.
+    """
+    if bridge_kilo_model(model) == bridge_kilo_model(run_model):
+        return
+    asked = asked_for(model)
+    if asked in answers or asked == asked_for(run_model):
+        raise ValueError(f"Docker mode can't tell {model} from another of the run's models, which has the same id. Run it locally.")
+    answers[asked] = answering_model(model, run_model, api_key_env, base_url, own_provider(model))
+
+
+def container_provider(model: str, bridge: dict[str, str]) -> dict[str, dict]:
+    """The `provider` settings that have the container's Kilo ask for `model` at `bridge`, the options that reach Inspect's bridge.
+
+    From the user's own settings for the provider, it keeps the models, their
+    limits and their prices, and no key, header or address.
+    """
+    from whitney.agent import without_secrets  # here, since agent.py imports this module
+
+    own = own_provider(model)
+    kept = without_secrets(own.settings) if own else {}
+    return {bridge_kilo_model(model).partition("/")[0]: kept | {"options": kept.get("options", {}) | bridge}}
 
 
 @dataclass(frozen=True)
@@ -119,17 +172,20 @@ def listed(models: dict, model: str) -> dict:
 def container_list(models: dict, wanted: Iterable[str]) -> dict:
     """The part of `models` (public_list) for the container, with each of `wanted` under the name Kilo is told there.
 
+    A model that the user described in their Kilo config needs no entry.
+
     Raises:
         ValueError: Docker mode can't run one of them (`listed`).
     """
     part = {name: copy.deepcopy(models[name]) for name in BRIDGE_PROVIDERS if name in models}
     for model in wanted:
-        entry = listed(models, model)
-        part[bridge_kilo_model(model).partition("/")[0]]["models"][entry["id"]] = entry
+        if not described(model):
+            entry = listed(models, model)
+            part[bridge_kilo_model(model).partition("/")[0]]["models"][entry["id"]] = entry
     return part
 
 
-def own_models(config: dict, models: dict | None) -> OwnModels:
+def own_models(config: dict, models: dict | None, answer: Callable[[str], object] = bridge_kilo_model) -> OwnModels:
     """The models that the agents and commands of a Kilo `config` name, but for an agent that's switched off.
 
     One whose model Docker mode can't run is given a name that Kilo won't
@@ -140,6 +196,7 @@ def own_models(config: dict, models: dict | None) -> OwnModels:
     Args:
         config: as `kilo debug config` prints it.
         models: public_list(). With None, whether Kilo knows a model is left for it to say.
+        answer: called once with each model, and raises a ValueError for one that can't be answered (answer_too).
     """
     own = OwnModels({}, {}, {})
     for section in ("agent", "command"):
@@ -149,8 +206,10 @@ def own_models(config: dict, models: dict | None) -> OwnModels:
                 continue
             try:
                 told = bridge_kilo_model(model)
-                if models:
+                if models and not described(model):
                     listed(models, model)
+                if told not in own.names:
+                    answer(model)
             except ValueError as e:
                 own.left_out[f"{section} {name}"] = str(e)
                 told = f"{NOT_IN_DOCKER}/{model}"

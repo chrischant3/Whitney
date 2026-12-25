@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from whitney import docker_model, targets
+from whitney import docker_model
 
 HAIKU, OPUS = "anthropic/claude-haiku-4-5", "anthropic/claude-opus-5-6"
 GATEWAY = "kilo/openai/gpt-5.1"
@@ -154,4 +154,4 @@ def test_a_subagents_model_has_the_runs_key_if_it_is_the_same_providers(monkeypa
     ("kilo/openai/gpt-5.1", (None, None), {}, {"api_key_env": None, "base_url": None}),  # the user's Kilo login
 ])  # fmt: skip
 def test_the_record_names_what_inspect_used_and_never_a_key(model, given, environ, expected):
-    assert targets.docker_access(model, *given, environ) == expected
+    assert docker_model.access(model, *given, None, environ) == expected

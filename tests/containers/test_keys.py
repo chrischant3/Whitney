@@ -3,9 +3,8 @@
 from pathlib import Path
 
 import pytest
-from inspect_ai.log import list_eval_logs, read_eval_log
 from scripted_model import ScriptedModel
-from whitney_run import BUILD_AND_RUN_TIMEOUT, said, whitney_run
+from whitney_run import BUILD_AND_RUN_TIMEOUT, eval_logs, said, whitney_run
 
 pytestmark = pytest.mark.containers
 
@@ -40,5 +39,5 @@ def _used_only_the_teams_key(folder: Path, run, model: ScriptedModel, address: s
     assert model.keys == {TEAM_KEY}
     [report] = [path.read_text(encoding="utf-8") for path in (folder / "results").glob("*.md")]
     assert f"Inspect model (Docker bridge), key from `TEAM_KEY`, base URL `{address}`" in report
-    logs = [read_eval_log(info).model_dump_json() for info in list_eval_logs(str(folder / "logs"))]
+    logs = [log.model_dump_json() for log in eval_logs(folder)]
     assert logs and not any(TEAM_KEY in text for text in [run.stdout, run.stderr, report, *logs])

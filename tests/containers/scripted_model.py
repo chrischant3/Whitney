@@ -7,6 +7,7 @@ did inside the container.
 
 import json
 import threading
+from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 Call = tuple[str, dict]  # a tool's name and its input
@@ -23,6 +24,7 @@ class ScriptedModel:
     Attributes:
         url: what ANTHROPIC_BASE_URL should be.
         keys: every API key it was called with.
+        headers: those of the latest call.
         last_reply: the latest reply that gave the tools' results, to show when a test fails.
     """
 
@@ -30,6 +32,7 @@ class ScriptedModel:
         self.calls = calls
         self.others = others or {}
         self.keys: set[str] = set()
+        self.headers: Mapping[str, str] = {}
         self.last_reply = "(the harness never got through the script)"
 
     def __enter__(self) -> "ScriptedModel":
@@ -77,6 +80,7 @@ def _handler(model: ScriptedModel) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             bearer = self.headers.get("authorization", "").removeprefix("Bearer ")
             model.keys.add(self.headers["x-api-key"] or bearer)  # Anthropic takes a key in either
+            model.headers = self.headers
             request = json.loads(self.rfile.read(int(self.headers["content-length"])))
             if self.path.endswith("/chat/completions"):
                 self._send("application/json", json.dumps(_chat_completion(request, model.reply(_from_chat(request)))))

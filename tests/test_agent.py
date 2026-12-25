@@ -790,3 +790,69 @@ def test_a_docker_run_can_capture_its_prompt_and_use_another_address():
 
     with pytest.raises(ValueError, match="^base_url and capture_prompt can't be used together"):
         kilo("anthropic/claude-haiku-4-5", execution="local", capture_prompt=True, base_url="https://proxy.example.com/v1")
+
+
+def _company_in_the_kilo_config(tmp_path, monkeypatch, *models: str, **options: str) -> None:
+    options = {"baseURL": "https://llm-proxy.example.com/v1", "apiKey": "fake-value-0123"} | options
+    provider = {"npm": "@ai-sdk/openai-compatible", "options": options, "models": {name: {} for name in models}}
+    (tmp_path / ".config/kilo").mkdir(parents=True)
+    (tmp_path / ".config/kilo/kilo.json").write_text(json.dumps({"provider": {"company": provider}}))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+
+@pytest.mark.parametrize("models", [None, {"anthropic": {"models": _listed("claude-haiku-4-5")}}])
+def test_a_docker_agents_own_model_can_be_one_of_the_companys_which_no_public_list_has(kilo_container, tmp_path, monkeypatch, models):
+    monkeypatch.setattr(kilo_models, "public_list", lambda: models)
+    _company_in_the_kilo_config(tmp_path, monkeypatch, "model-b")
+    kilo_container.config = {"agent": {"reviewer": {"model": "company/model-b"}}}
+
+    kilo_container.run()
+
+    assert str(kilo_container.answers("openai/model-b")) == "company/model-b"
+    told = json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])
+    assert told["agent"]["reviewer"]["model"] == "company/model-b"
+    assert told["provider"]["company"]["options"] == {"baseURL": "http://localhost:13131/v1", "apiKey": "sk-none"}
+
+
+def test_agents_on_two_of_the_users_providers_are_both_told_of(kilo_container, tmp_path, monkeypatch):
+    _company_in_the_kilo_config(tmp_path, monkeypatch, "model-b")
+    config = tmp_path / ".config/kilo/kilo.json"
+    company = json.loads(config.read_text())["provider"]["company"]
+    config.write_text(json.dumps({"provider": {"company": company, "other": company | {"models": {"model-c": {}}}}}))
+    models = {"reviewer": "company/model-b", "writer": "other/model-c"}
+    kilo_container.config = {"agent": {name: {"model": model} for name, model in models.items()}}
+
+    kilo_container.run()
+
+    told = json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])
+    assert {name: list(settings["models"]) for name, settings in told["provider"].items() if name in ("company", "other")} == {
+        "company": ["model-b"],
+        "other": ["model-c"],
+    }
+    assert told["agent"] == {name: {"model": model} for name, model in models.items()}
+    assert [str(kilo_container.answers(f"openai/{model}")) for model in ("model-b", "model-c")] == list(models.values())
+
+
+@pytest.mark.parametrize("agents", [["company/gpt-5.2"], ["openai/gpt-5.1", "company/gpt-5.1"]])
+def test_an_agent_whose_model_the_bridge_cant_tell_from_another_can_never_be_answered_by_it(kilo_container, tmp_path, monkeypatch, agents):
+    """Kilo asks for a model by its id alone, so the wrong one would answer. Kilo has no provider of the name it's told instead."""
+    _company_in_the_kilo_config(tmp_path, monkeypatch, "gpt-5.1", "gpt-5.2")
+    kilo_container.config = {"agent": {f"agent-{n}": {"model": model} for n, model in enumerate(agents)}}
+
+    kilo_container.run("openai/gpt-5.2")
+
+    told = json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])
+    assert told["agent"][f"agent-{len(agents) - 1}"] == {"model": f"not-in-docker-mode/{agents[-1]}"}
+    assert kilo_container.answers("openai/gpt-5.1") == (agents[0] if len(agents) > 1 else None)
+
+
+def test_an_agent_whose_provider_docker_mode_cant_call_leaves_the_other_runs_alone(kilo_container, tmp_path, monkeypatch):
+    _company_in_the_kilo_config(tmp_path, monkeypatch, "model-b", apiKey="{env:NOT_SET}")
+    kilo_container.config = {"agent": {"reviewer": {"model": "company/model-b"}, "second": {"model": "company/model-b"}}}
+
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
+    told = json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])
+    assert told == {"provider": {}, "agent": dict.fromkeys(["reviewer", "second"], {"model": "not-in-docker-mode/company/model-b"})}
