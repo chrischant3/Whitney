@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 
 TESTS = Path(__file__).resolve().parent
+# The small suites use none of pytest's add-ons, and start in half the time without them.
+ENV = os.environ | {"PYTHONPATH": str(TESTS), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
 CONFTEST = """
 import mutmut_runs
 
@@ -45,12 +47,12 @@ def suite(tmp_path):
     (tmp_path / "conftest.py").write_text(CONFTEST)
     (tmp_path / "test_it.py").write_text(SUITE)
 
-    def run(mutant: str | None, *names: str) -> tuple[int, str]:
+    def run(mutant: str | None, *names: str, files=("test_it.py",)) -> tuple[int, str]:
         (tmp_path / "ran.txt").write_text("")
-        env = {k: v for k, v in os.environ.items() if k != "MUTANT_UNDER_TEST"} | {"PYTHONPATH": str(TESTS)}
+        env = {k: v for k, v in ENV.items() if k != "MUTANT_UNDER_TEST"}
         if mutant is not None:
             env["MUTANT_UNDER_TEST"] = mutant
-        tests = [f"test_it.py::test_{name}" for name in names] or ["test_it.py"]
+        tests = [f"test_it.py::test_{name}" for name in names] or files
         command = [sys.executable, "-m", "pytest", "--rootdir=.", "-x", "-q", "-p", "no:cacheprovider", *tests]
         result = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
         assert "INTERNALERROR" not in result.stdout + result.stderr
@@ -96,46 +98,87 @@ def test_a_run_with_no_mutant_keeps_the_order_it_was_given_and_records_nothing(s
     assert not (suite.folder / "killers").exists()
 
 
+@pytest.mark.parametrize(("run", "left_out"), [("whitney.cli.x_parser__mutmut_9", True), (None, False)])
+def test_what_was_loaded_before_a_mutants_run_is_left_out_of_its_garbage_collection(suite, run, left_out):
+    (suite.folder / "test_it.py").write_text(f"import gc\ndef test_it(): assert (gc.get_freeze_count() > 0) is {left_out}\n")
+
+    assert suite(run)[0] == 0
+
+
 # The clean run, which mutmut starts with MUTANT_UNDER_TEST empty.
 
 
-def test_the_clean_run_shares_the_tests_between_the_cores_and_runs_each_once(suite):
-    (suite.folder / "test_it.py").write_text(SUITE + """
+MANY = """
+import os
+from pathlib import Path
+import pytest
+
 Path("mutmut").write_text(str(os.getpid()))  # the process that collects the tests, which mutants are forked from
 
-@pytest.mark.parametrize("n", range(20))
+@pytest.mark.parametrize("n", range(3))
 def test_many(n):
-    ran(f"many-{n}", seconds=0.05)
-    Path(f"process-{os.getpid()}").touch()
-""")
+    with open(f"process-{os.getpid()}", "a") as file:
+        file.write(f"{Path(__file__).stem}-{n} ")
+"""
 
-    code, ran = suite("")
+
+def test_the_clean_run_shares_the_files_between_the_cores_and_runs_each_test_once(suite):
+    cores = os.cpu_count()
+    names = [f"test_file{n}" for n in range(cores * 2)]
+    for name in names:
+        (suite.folder / f"{name}.py").write_text(MANY)
+
+    code, _ = suite("", files=[f"{name}.py" for name in names])
 
     assert code == 0
-    assert sorted(ran.split()) == sorted(["a", "b", "c", "d", *(f"many-{n}" for n in range(20))])
-    assert len(list(suite.folder.glob("process-*"))) == min(os.cpu_count(), 20)
+    ran = {path.name: path.read_text().split() for path in suite.folder.glob("process-*")}
+    assert sorted(sum(ran.values(), [])) == sorted(f"{name}-{n}" for name in names for n in range(3))
+    assert len(ran) == cores
+    for tests in ran.values():  # a file's tests stay together and in order, so they share its fixtures
+        assert tests == [f"{name}-{n}" for name in dict.fromkeys(t.rpartition("-")[0] for t in tests) for n in range(3)]
     # It runs a share too, so what the tests import is ready for every mutant.
-    assert (suite.folder / f"process-{(suite.folder / 'mutmut').read_text()}").exists()
+    assert f"process-{(suite.folder / 'mutmut').read_text()}" in ran
 
 
-@pytest.mark.parametrize("place", [0, 1], ids=["in mutmut's process", "in a forked one"])
-def test_a_test_that_fails_in_the_clean_run_stops_mutmut_and_is_named(suite, place):
-    (suite.folder / "test_it.py").write_text(SUITE + "\ndef test_broken(): assert 'left' == 'right'\n")
-    names = ["a", "b"]
-    names.insert(place, "broken")
+def test_what_inspect_loads_for_its_first_run_is_loaded_before_the_clean_run_is_shared_out(suite):
+    """Or every share would load it at the same time, and its first Inspect run come close to the time limit."""
+    (suite.folder / "inspect_ai.py").touch()
+    (suite.folder / "anthropic.py").touch()
+    for name in ("test_one.py", "test_two.py"):
+        (suite.folder / name).write_text("import sys, inspect_ai\ndef test_it(): assert 'anthropic' in sys.modules\n")
 
-    code, _ = suite("", *names)
-
-    assert code == 1
-    assert "FAILED test_it.py::test_broken - AssertionError: assert 'left' == 'right'" in suite.printed[-1]
+    assert suite("", files=["test_one.py", "test_two.py"])[0] == 0
 
 
-def test_a_test_that_kills_its_process_in_the_clean_run_does_not_pass_for_clean(suite):
-    (suite.folder / "test_it.py").write_text(SUITE + "\ndef test_dies(): os._exit(3)\n")
+@pytest.fixture
+def clean_run(suite):
+    """Do a clean run of `test` with two others, in mutmut's own process or in a forked one; return its exit code."""
+    def run(test: str, forked: bool) -> int:
+        (suite.folder / "test_broken.py").write_text(f"import os\nMUTMUT = os.getpid()\n\ndef test_broken(): {test}\n")
+        # mutmut's process takes the file that takes the longest, so with no times yet the one with the most tests.
+        (suite.folder / "test_others.py").write_text("def test_a(): pass\ndef test_b(): pass\n" if forked else "")
+        code, _ = suite("", files=["test_others.py", "test_broken.py"])
+        return code
 
-    code, _ = suite("")
+    return run
 
-    assert code == 3
+
+@pytest.mark.parametrize("forked", [False, True], ids=["in mutmut's process", "in a forked one"])
+def test_a_test_that_fails_in_the_clean_run_stops_mutmut_and_is_named(suite, clean_run, forked):
+    assert clean_run("assert 'left' == 'right'", forked) == 1
+    assert "FAILED test_broken.py::test_broken - AssertionError: assert 'left' == 'right'" in suite.printed[-1]
+
+
+def test_a_test_that_fails_only_in_a_forked_process_is_not_clean(suite, clean_run):
+    """mutmut forks a process for each mutant, so such a test would seem to catch every one it is run for."""
+    assert clean_run("assert os.getpid() == MUTMUT, 'this process is forked'", forked=True) == 1
+    assert "FAILED test_broken.py::test_broken - AssertionError: this process is forked" in suite.printed[-1]
+
+
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_test_that_ends_its_process_in_the_clean_run_does_not_pass_for_clean(suite, clean_run, status):
+    assert clean_run(f"os._exit({status})", forked=True) == 1
+    assert "a process running 1 of the tests ended before it had finished them" in suite.printed[-1]
 
 
 def test_a_slow_test_that_catches_mutants_does_not_keep_out_a_quick_one_not_tried_yet(suite):
@@ -235,7 +278,7 @@ def _run_in_a_project(folder: Path, suite: str, code: str) -> str:
     (tests / "test_it.py").write_text(suite)
     (folder / "src").mkdir()
     (folder / "pyproject.toml").write_text('[tool.mutmut]\nsource_paths = ["src/"]\npytest_add_cli_args_test_selection = ["tests/"]\n')
-    result = subprocess.run([sys.executable, "-c", code], cwd=folder, env=os.environ | {"PYTHONPATH": str(TESTS)},
+    result = subprocess.run([sys.executable, "-c", code], cwd=folder, env=ENV,
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
@@ -315,6 +358,29 @@ def test_slow_at_first():
     printed = _run_in_a_project(tmp_path, SUITE + slow_at_first, RUN_AS_MUTMUT_DOES)
 
     assert json.loads(printed.split("RAN", 1)[1]) == ["a b slow ", "slow "]
+
+
+RUN_A_SURVIVOR_AFTER_THE_FORCED_FAIL = """
+import os
+from mutmut.mutation.trampoline import set_mutant_under_test
+from mutmut.runners.harness import PytestRunner
+runner = PytestRunner()
+set_mutant_under_test("fail")
+assert runner.run_forced_fail() == 1
+set_mutant_under_test("whitney.cli.x_parser__mutmut_9")
+child = os.fork()
+if child == 0:
+    os._exit(runner.run_tests(mutant_name=None, tests=[]))
+assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+"""
+
+
+def test_the_test_that_failed_in_the_forced_fail_run_is_not_said_to_have_caught_a_mutant(tmp_path):
+    fails_when_forced = '\ndef test_forced(): assert os.environ["MUTANT_UNDER_TEST"] != "fail"\n'
+
+    _run_in_a_project(tmp_path, SUITE + fails_when_forced, RUN_A_SURVIVOR_AFTER_THE_FORCED_FAIL)
+
+    assert not (tmp_path / "mutants" / "killers").exists()
 
 
 def test_mutmut_counts_a_tests_setup_in_its_time(stats):

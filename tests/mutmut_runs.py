@@ -16,8 +16,13 @@ one fails, and the first files hold tests that call no function of Whitney's. He
 a session-scoped fixture. The hooks do nothing outside mutmut's runs.
 """
 
+import contextlib
+import gc
+import importlib
 import json
 import os
+import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import NoReturn
@@ -31,7 +36,7 @@ FIRST_CATCHES = FIRST_SECONDS = 0.02
 
 _record: Path | None = None  # what caught this function's mutants: {test: [mutants caught, seconds spent]}
 _seconds: defaultdict[str, float] = defaultdict(float)  # by test, in this run
-_caught_by: str | None = None
+_failed: list[pytest.TestReport] = []  # in this run
 _shared: dict = {}  # the functions each shared fixture's setup reached
 
 
@@ -52,6 +57,16 @@ def _read(record: Path) -> dict[str, tuple[float, float]]:
         return {}
 
 
+def pytest_sessionstart() -> None:
+    """Leave everything loaded so far out of garbage collection.
+
+    A mutant's process inherits hundreds of thousands of objects, and going through them took over a third of the
+    time its run needs to start and stop.
+    """
+    if _run() is not None:
+        gc.freeze()
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items) -> None:
     """Order a mutant's tests by the mutants of its function each has caught per second; ties keep mutmut's order."""
@@ -65,7 +80,8 @@ def pytest_collection_modifyitems(config, items) -> None:
     function, _, number = (_run() or "").rpartition("__mutmut_")
     if not number.isdigit():
         return
-    _seconds.clear()  # mutmut forks each mutant's run from the process that ran its stats and clean runs
+    _seconds.clear()  # mutmut forks each mutant's run from the process that did its own runs
+    _failed.clear()
     _record = config.rootpath / "killers" / f"{function}.json"
     seen = _read(_record)
 
@@ -81,58 +97,94 @@ def pytest_runtestloop(session) -> bool | None:
     """In mutmut's clean run, give each core a share of the tests: this process one, and forked ones the rest.
 
     This process runs a share because mutmut forks every mutant's from it, so what its tests import is ready for
-    them all. A forked share that fails is run again here, so that pytest reports the failure as usual.
+    them all. It reports a forked share's failures as its own.
     """
     if _run() != "" or session.config.option.collectonly or session.testsfailed:
         return None
-    cores = os.cpu_count() or 1
-    own, *others = [session.items[core::cores] for core in range(cores)]
-    forked = {}
+    if "inspect_ai" in sys.modules:
+        # Inspect imports this for its first run in a process, thousands of modules with it. Once here is enough.
+        with contextlib.suppress(ImportError):
+            importlib.import_module("anthropic")
+    own, *others = _shares(session.items)
+    forked = []
     for share in others:
+        failures = tempfile.TemporaryFile("w+", encoding="utf-8")
         child = os.fork()
         if child == 0:
-            _run_share(session, share)
-        forked[child] = share
+            _run_share(session, share, failures)
+        forked.append((child, share, failures))
     session.items = own
     try:
         run_tests_in_turn(session)
     finally:
-        failed = [share for child, share in forked.items() if os.waitpid(child, 0)[1] != 0]
-    session.items = [item for share in failed for item in share]
-    return None if failed else True
+        for child, _, _ in forked:
+            os.waitpid(child, 0)
+    hook = session.config.hook
+    for _, share, failures in forked:
+        failures.seek(0)
+        written = failures.read()
+        if not written:
+            session.shouldfail = f"a process running {len(share)} of the tests ended before it had finished them"
+            raise session.Failed(session.shouldfail)
+        for failure in json.loads(written):
+            report = hook.pytest_report_from_serializable(config=session.config, data=failure)
+            hook.pytest_runtest_logreport(report=report)
+    return True
 
 
-def _run_share(session, share) -> NoReturn:
-    """Run some of the tests in this forked process, and end it: 0 if they all passed."""
-    code = 1
+def _shares(items) -> list[list]:
+    """Deal the tests out to the cores by file, so that a file's fixtures are set up once: the longest file first,
+    each to the share that has the least to do."""
+    from mutmut.state import state
+
+    recorded = state().duration_by_test
+    files = defaultdict(list)
+    for item in items:
+        files[item.path].append(item)
+
+    def seconds(tests) -> float:
+        return sum(recorded.get(test.nodeid, 0) + 0.01 for test in tests)  # so tests with no time yet are shared too
+
+    shares: list[list] = [[] for _ in range(os.cpu_count() or 1)]
+    for tests in sorted(files.values(), key=seconds, reverse=True):
+        min(shares, key=seconds).extend(tests)
+    return shares
+
+
+def _run_share(session, share, failures) -> NoReturn:
+    """Run some of the tests in this forked process, write down those that failed, and end the process.
+
+    It writes only at the end, even if none failed, so an empty file means that it never got there.
+    """
     try:
         capture = session.config.pluginmanager.getplugin("capturemanager")
         capture.stop_global_capturing()  # the file it captures into is shared with the other processes
         capture.start_global_capturing()
         session.items = share
-        run_tests_in_turn(session)
-        code = 0 if session.testsfailed == 0 else 1
+        with contextlib.suppress(session.Failed):  # mutmut asks for a stop at the first failure
+            run_tests_in_turn(session)
+        to_data = session.config.hook.pytest_report_to_serializable
+        json.dump([to_data(config=session.config, report=report) for report in _failed], failures)
+        failures.flush()
     finally:
-        os._exit(code)
+        os._exit(0)
 
 
 def pytest_runtest_logreport(report) -> None:
-    global _caught_by
-    if _record is None:
-        return
-    _seconds[report.nodeid] += report.duration
     if report.failed:
-        _caught_by = report.nodeid
+        _failed.append(report)
+    if _record is not None:
+        _seconds[report.nodeid] += report.duration
 
 
 def pytest_sessionfinish() -> None:
     """Add this run to the record if a test caught the mutant. If none did, it says nothing about which to try first."""
-    if _record is None or _caught_by is None:
+    if _record is None or not _failed:
         return
     seen = _read(_record)
     for test, seconds in _seconds.items():
         catches, before = seen.get(test, (0, 0))
-        seen[test] = (catches + (test == _caught_by), before + seconds)
+        seen[test] = (catches + (test == _failed[-1].nodeid), before + seconds)
     _record.parent.mkdir(exist_ok=True)
     # Four mutants of one function can finish together. Replacing the file whole means a reader never sees
     # half of one; the last to finish wins, and losing another's count only makes the order a little worse.

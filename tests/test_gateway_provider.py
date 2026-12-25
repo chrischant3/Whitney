@@ -97,8 +97,8 @@ def test_kilo_provider_without_credentials_explains_options(no_kilo_env):
 def test_kilo_provider_can_be_built_in_a_child_forked_from_a_threaded_process(no_kilo_env, monkeypatch):
     """mutmut runs each mutant's tests in a child forked from its multi-threaded main process.
 
-    The main process has run the same tests once already, so the parent here
-    builds the provider before forking too. On macOS the child used to crash
+    The main process may have run the same tests already, so the parent here
+    builds the provider before forking. On macOS the child used to crash
     while building the client, and mutmut recorded a segfault, which the
     mutation score leaves out, instead of whether the tests caught the mutant.
     """
