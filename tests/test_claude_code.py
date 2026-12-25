@@ -232,6 +232,16 @@ def test_an_unreadable_line_hides_the_reply_but_not_the_runs_outcome(fake_claude
     assert fake_claude.stored[RUN_STORE_KEY]["ended_early"] is False
 
 
+@pytest.mark.parametrize("line", ["not json", "[" * 100_000, "[1, 2]"], ids=["not JSON", "too deep", "no event"])
+def test_a_result_after_an_unreadable_line_still_says_how_the_run_ended(fake_claude, line):
+    fake_claude.control(FAKE_RESULT=f"{line}\n{SUCCESS}")
+
+    _run(claude_code(model=MODEL))
+
+    run = fake_claude.stored[RUN_STORE_KEY]
+    assert run["ended_early"] is False and run_completed(run)
+
+
 @pytest.mark.parametrize(
     "result",
     [
