@@ -1,9 +1,14 @@
-"""Makes mutmut's runs quicker without changing what they find (#161).
+"""Makes mutmut's runs quicker without changing what they find, but for one rare case (#161).
 
 A mutant's tests: mutmut runs them until one fails, in the same order for every mutant of a function. Most of
 a function's mutants fall to the same few tests, so this remembers what caught the earlier ones and moves it
 to the front. Until then the quickest go first, by what the clean run found each takes with its setup. Only the
 order changes: a mutant still survives only when every test that reaches it has passed.
+
+A mutant's test that hangs: its time limit (pytest-timeout, 30 seconds) fails it once, and is off once a test has
+failed at all. If the clean-up after that waits too, only mutmut's own limit is left, which can be over half an hour.
+Here a hard stop ends the process first, and the mutant counts as caught. The rare case: a test that catches the
+limit's failure and goes on for 10 seconds more could have passed, and left its mutant alive.
 
 The stats run, which times each test and finds the functions it reaches: mutmut leaves a test's setup out of
 its time, and credits a shared fixture's work to the first test that uses it. Both are put right here.
@@ -21,6 +26,7 @@ a session-scoped fixture. The hooks do nothing outside mutmut's runs.
 """
 
 import contextlib
+import faulthandler
 import importlib
 import json
 import os
@@ -39,6 +45,9 @@ from rich.traceback import Traceback
 # more. So a quick one not tried yet goes ahead of one that takes over a second for each mutant it catches, a slow
 # one doesn't, and any falls back if it keeps catching nothing.
 FIRST_CATCHES = FIRST_SECONDS = 0.02
+# How many seconds a mutant's test has to finish in, once it has failed or gone past its time limit, which covers its
+# setup and teardown too.
+CLEAN_UP = 10
 
 _draw = Traceback.__init__
 # Which of mutmut's runs this is: "stats", "" for the clean run, "fail", or a mutant's name. None outside mutmut.
@@ -191,6 +200,34 @@ def _run_share(session, share, found) -> NoReturn:
         found.flush()
     finally:
         os._exit(0)  # whatever happened: past here is the rest of mutmut's run, which is for its own process alone
+
+
+def _set_hard_stop(seconds: float) -> None:
+    """In a mutant's run, end this process if the test isn't over in time, with exit code 1, a caught mutant.
+
+    faulthandler does that from a thread outside Python, whatever the test is stuck in. It writes every thread's
+    traceback first, and very rarely that hangs or crashes instead. Neither counts as a mutant caught by mistake.
+    """
+    if _record is not None:
+        with contextlib.suppress(Exception):  # an error in a hook would count as a caught mutant too
+            faulthandler.dump_traceback_later(seconds, exit=True, file=2)
+
+
+@pytest.hookimpl(tryfirst=True, optionalhook=True)
+def pytest_timeout_set_timer(settings) -> None:
+    _set_hard_stop(settings.timeout + CLEAN_UP)
+
+
+@pytest.hookimpl(tryfirst=True, optionalhook=True)
+def pytest_timeout_cancel_timer() -> None:
+    if _record is not None:
+        faulthandler.cancel_dump_traceback_later()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_exception_interact() -> None:
+    """Set the hard stop again for a failed test's teardown: pytest and pytest-timeout both cancel it in this same hook."""
+    _set_hard_stop(CLEAN_UP)
 
 
 def pytest_runtest_logreport(report) -> None:

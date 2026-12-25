@@ -291,6 +291,9 @@ forced-fail run starts with tests that reach a function. mutmut is also told how
 setup takes, and every test that uses a shared fixture, not only the first. What it saves, and what
 limits a shard now, is in docs/mutation-testing-options.md. A fixture shared by a file or a session
 counts towards the 30-second limit of whichever test asks for it first, so keep it well under that.
+That limit fails a test once. If a mutant's test is still not over 10 seconds after that, or after it
+fails for another reason, the plugin ends its process, and the mutant counts as caught, as one that
+runs out of time does.
 
 CI runs on GitHub's hosted runners, which cost nothing for a public
 repository. Every pull request into main gets `check.py task`
