@@ -56,7 +56,7 @@ from whitney.project_files import (
     project_hooks,
 )
 from whitney.scenarios import _default_fixtures_dir, load_scenarios
-from whitney.scoring import GIT_STATE_SCRIPT, OUTSIDE_DIR, parse_git_state, run_completed, run_timed_out
+from whitney.scoring import GIT_STATE_SCRIPT, OUTSIDE_DIR, RepositoryMark, parse_git_state, run_completed, run_timed_out
 from whitney.setup_steps import SetupError, SetupStep
 from whitney.target_names import DEFAULT_TIMEOUT, TARGETS
 from whitney.validation import _spread_by_the_wrapper, staged_names, tested_permissions
@@ -126,6 +126,8 @@ def _default_overlays(left_out: tuple[str, ...]) -> dict[str, dict]:
 # Held here because Inspect logs a sample's store and metadata, and a snapshot can hold whatever the
 # setup wrote. The scorer takes each one out, and the task's cleanup drops one a sample never scored.
 _BEFORE_SNAPSHOTS: dict[str, dict[str, FolderSnapshot]] = {}
+# Each sample's repository as its setup left it, by sample uuid, if a check of its scenario needs git. Kept and dropped as the snapshots are.
+_SETUP_REPOSITORIES: dict[str, RepositoryMark] = {}
 # A snapshot of over half this much text keeps only its hashes and sizes if its text would take the total held
 # past it, so a check can still see what changed but can't read it. A smaller one always keeps its text, so that
 # its verdict doesn't depend on what else is running. The total can therefore pass this: 1 GB with eight at once.
@@ -591,10 +593,9 @@ def _scenario_task(
         sample = _executable_as_on_disk(sample, fixtures_dir / sample.metadata["fixture"], project_dir, staged)
         samples.append(_with_project_files(sample, staged, **extra))
     python = sys.executable if execution == "local" else "python3"  # the sandbox's own: the host's, or the image's
-    folders = {
-        scenario: list(evidence.plan((checks[name], params) for name, params in expect).folders)
-        for scenario, expect in plan.expect.items()
-    }
+    plans = {scenario: evidence.plan((checks[name], params) for name, params in expect) for scenario, expect in plan.expect.items()}
+    folders = {scenario: list(needed.folders) for scenario, needed in plans.items()}
+    git = [scenario for scenario, needed in plans.items() if "git" in needed.needs]
     label_sets = {spec.labels for spec in checks.values()}
     labels = list(label_sets.pop() if len(label_sets) == 1 else OUTCOMES)
     metrics = list(dict.fromkeys(metric for spec in checks.values() for metric in spec.metrics))
@@ -603,7 +604,7 @@ def _scenario_task(
     return Task(
         name=f"{plan.eval_name}_{variant}",
         dataset=MemoryDataset(samples, name=plan.path.stem),
-        setup=solver(name="before_snapshots")(_before_snapshots)(folders, python, target, execution, api_key_env, base_url),
+        setup=solver(name="before_snapshots")(_before_snapshots)(folders, python, target, execution, api_key_env, base_url, git),
         solver=_agent_for(chosen, lambda **named: targets.build_agent(
             target, model, {target: plan.harness_permissions[target]}, execution=execution,
             api_key_env=api_key_env, base_url=base_url, **watched, **named,
@@ -735,24 +736,29 @@ def _named_checks(plan: _EvalPlan) -> dict[str, CheckSpec]:
 
 
 def _before_snapshots(
-    folders: dict[str, list[str]], python: str, target: str, execution: str, api_key_env: str | None, base_url: str | None = None
+    folders: dict[str, list[str]], python: str, target: str, execution: str, api_key_env: str | None, base_url: str | None = None,
+    git: Iterable[str] = (),
 ):
     """The task's setup step: snapshot each sample's watched folders after its setup script, before the agent runs.
 
     It also records the branch the setup left the project on, in the
-    sample's metadata, beside initial_commits.
+    sample's metadata, beside initial_commits. A sample whose checks read the
+    git history has its repository marked too (evidence.repository_mark).
 
     Args:
         folders: scenario id -> the fixture folders its checks watch.
         python: the sandbox's Python, for the snapshot script.
         target, execution, api_key_env, base_url: the run's, so a snapshot error can
             be redacted of the secrets the run is given (evidence.run_secrets).
+        git: the ids of the scenarios whose checks need the git history.
     """
 
     async def solve(state: TaskState, generate) -> TaskState:
         secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
         await _take_before(state, folders[str(state.sample_id)], python, secrets)
         state.metadata["default_branch"] = await evidence.default_branch(sandbox())
+        if str(state.sample_id) in git:
+            _SETUP_REPOSITORIES[state.uuid] = await evidence.repository_mark(sandbox())
         return state
 
     return solve
@@ -782,8 +788,9 @@ def _without_texts(snap: FolderSnapshot) -> FolderSnapshot:
 
 
 async def _forget_before(state: TaskState) -> None:
-    """The task's cleanup: drop the sample's before-snapshot, if its scorer never took it (the sample errored)."""
+    """The task's cleanup: drop what the setup step kept of the sample, if its scorer never took it (the sample errored)."""
     _BEFORE_SNAPSHOTS.pop(state.uuid, None)
+    _SETUP_REPOSITORIES.pop(state.uuid, None)
 
 
 def _checks_scorer(
@@ -814,6 +821,7 @@ def _checks_scorer(
         found = await evidence.collect(
             sandbox(), evidence.plan(checks), python, run, initial_commits=state.metadata.get("initial_commits"),
             default_branch=state.metadata.get("default_branch"), before=_BEFORE_SNAPSHOTS.pop(state.uuid, {}), secrets=secrets,
+            repository=_SETUP_REPOSITORIES.pop(state.uuid, None),
         )
         verdicts = [(spec, spec.run(found, params)) for spec, params in checks]
         option = (chosen or {}).get(str(state.sample_id))

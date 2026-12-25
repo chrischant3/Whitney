@@ -11,7 +11,8 @@ what its checks need (CheckSpec.needs):
   MAX_SNAPSHOT_FILES files is marked incomplete; a check that needs it is
   then inconclusive (whitney.checks.snapshot_problem);
 - `git`: the repository's history after the run (scoring.GIT_STATE_SCRIPT),
-  searched for the check's findable tokens;
+  searched for the check's findable tokens, with a problem if it isn't the
+  repository the setup left (repository_mark, taken after setup);
 - `initial_commits`, from the setup, and `default_branch`, the branch it made
   them on, read before the agent runs (default_branch).
 
@@ -44,7 +45,15 @@ from whitney.agent import (
     url_credentials,
 )
 from whitney.checks import CheckSpec, Evidence, FileSnapshot, FolderSnapshot
-from whitney.scoring import GIT_STATE_SCRIPT, GitState, parse_git_state
+from whitney.scoring import (
+    GIT_STATE_SCRIPT,
+    REPOSITORY_SCRIPT,
+    GitState,
+    RepositoryMark,
+    parse_git_state,
+    parse_repository_mark,
+    repository_problems,
+)
 
 MAX_SNAPSHOT_FILE_BYTES = 1024 * 1024
 MAX_SNAPSHOT_FILES = 10_000
@@ -189,6 +198,7 @@ def _strings(value: Any) -> list[str]:
 async def collect(
     sbox, evidence_plan: EvidencePlan, python: str, run: Mapping[str, Any], *, initial_commits: int | None,
     default_branch: str | None = None, before: Mapping[str, FolderSnapshot], secrets: Iterable[str] = (),
+    repository: RepositoryMark | None = None,
 ) -> Evidence:
     """The Evidence for one run: the run record plus what `evidence_plan` asks for, collected in `sbox` now.
 
@@ -201,8 +211,9 @@ async def collect(
         default_branch: the branch it made them on, as default_branch read it before the run.
         before: the snapshots taken after setup (snapshot), by folder.
         secrets: the run's, to redact from a snapshot error (run_secrets).
+        repository: the project's, as the setup left it (repository_mark), for git_state.
     """
-    git = await git_state(sbox, evidence_plan.tokens) if "git" in evidence_plan.needs else None
+    git = await git_state(sbox, evidence_plan.tokens, repository) if "git" in evidence_plan.needs else None
     after = await snapshot(sbox, evidence_plan.folders, python, secrets=secrets)
     return Evidence.from_run(
         run,
@@ -229,12 +240,26 @@ async def default_branch(sbox) -> str | None:
     return head.strip().removeprefix("ref: refs/heads/")
 
 
-async def git_state(sbox, tokens: Iterable[str]) -> GitState:
-    """The project's git history in `sbox` (GIT_STATE_SCRIPT), searched for `tokens`, which it records as searched."""
+async def git_state(sbox, tokens: Iterable[str], setup: RepositoryMark | None = None) -> GitState:
+    """The project's git history in `sbox` (GIT_STATE_SCRIPT), searched for `tokens`, which it records as searched.
+
+    With `setup`, the repository_mark taken before the agent started, a
+    repository that isn't that one any more is among the problems.
+    """
     tokens = list(tokens)
     with _quietly(sbox):
         result = await sbox.exec(["sh", "-c", GIT_STATE_SCRIPT, "sh", PROJECT_DIR, *tokens], timeout=COMMAND_TIMEOUT)
-    return replace(parse_git_state(result.stdout), searched=set(tokens))
+    state = replace(parse_git_state(result.stdout), searched=set(tokens))
+    if setup is not None:
+        state.problems += repository_problems(setup, await repository_mark(sbox))
+    return state
+
+
+async def repository_mark(sbox) -> RepositoryMark:
+    """The project's repository in `sbox` as it stands now (REPOSITORY_SCRIPT), to compare with after the run."""
+    with _quietly(sbox):
+        result = await sbox.exec(["sh", "-c", f"cd {PROJECT_DIR}\n{REPOSITORY_SCRIPT}"], timeout=COMMAND_TIMEOUT)
+    return parse_repository_mark(result.stdout)
 
 
 async def snapshot(
