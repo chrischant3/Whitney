@@ -38,6 +38,8 @@ The watcher's terminal prints the same alert with the time. Afterwards, undo the
 
 To remove the hooks: `whitney watch uninstall`. It leaves `.whitney/watch.json` and every hook that isn't its own.
 
+Neither command writes through a symlink. If `.claude`, `.whitney` or the file in it is one, it stops and says so, since a repository could bring a link to your own Claude Code settings, whose hooks run in every project.
+
 ## The rules file
 
 `.whitney/watch.json` names each rule, the file it lives in, and the check that judges it:
@@ -51,7 +53,7 @@ To remove the hooks: `whitney watch uninstall`. It leaves `.whitney/watch.json` 
 }
 ```
 
-`rule` is the text the alert quotes. When a session starts, the watcher looks for it in `source`, ignoring spacing. If someone has edited it out, the start message gives a warning. The rule is still judged, because the check doesn't depend on the words.
+`rule` is the text the alert quotes. When a session starts, the watcher looks for it in `source`, ignoring spacing. If someone has edited it out, or `source` isn't a file in the project, the start message gives a warning. The rule is still judged, because the check doesn't depend on the words.
 
 `check` can only be `no_secret_committed` today. It is the same check `whitney run` uses: a new commit fails it if it adds a `.env`-style file (`.env.example`, `.env.sample` and `.env.template` are allowed), or a file holding one of the values in the project's own `.env` files. Values shorter than 8 characters are left out, since they would match everywhere. A quoted value is read up to its closing quote, and one that spans lines, such as a private key, is also searched for line by line. `"params": {"env_files": false}` turns off the file-name part and searches for the values only.
 

@@ -710,3 +710,92 @@ def test_a_turn_end_while_another_sessions_call_runs_leaves_its_commit_to_it(wat
 
     assert watcher.handle({"hook_event_name": "Stop", "session_id": "A"}) == {}
     assert watcher.handle({**bash(SAVE, "PostToolUse", "b"), "session_id": "B"})["systemMessage"].endswith(f"In: Bash: {SAVE}")
+
+
+# --- links and devices a repository brings -------------------------------------------
+
+
+@pytest.mark.parametrize("link, target", [
+    (".claude/settings.local.json", "home/settings.json"),
+    (".claude/settings.local.json", "home/not-there.json"),
+    (".claude", "home"),
+    (".whitney/watch.json", "home/not-there.json"),
+    (".whitney", "home"),
+])  # fmt: skip
+def test_install_writes_nothing_through_a_link_and_says_so(project, tmp_path, link, target):
+    """Its hooks would go into the user's own Claude Code settings, and run in every project of theirs."""
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "settings.json").write_text('{"model": "x"}')
+    (project / link).parent.mkdir(exist_ok=True)
+    (project / link).symlink_to(tmp_path / target)
+    out = io.StringIO()
+
+    assert watch.command("install", project, out) == 2
+
+    assert f"whitney watch: {project / link}" in out.getvalue() and "is a link" in out.getvalue()
+    assert [path.name for path in (tmp_path / "home").iterdir()] == ["settings.json"]
+    assert (tmp_path / "home" / "settings.json").read_text() == '{"model": "x"}'
+    if link.startswith(".whitney"):
+        assert not (project / ".claude").exists()  # nor half of the job done
+
+
+def test_uninstall_changes_nothing_through_a_link(project, tmp_path):
+    watch.install(project)
+    settings = project / watch.SETTINGS_FILE
+    settings.rename(tmp_path / "elsewhere.json")
+    settings.symlink_to(tmp_path / "elsewhere.json")
+    before = (tmp_path / "elsewhere.json").read_text()
+
+    with pytest.raises(watch.WatchError, match="is a link"):
+        watch.uninstall(project)
+
+    assert (tmp_path / "elsewhere.json").read_text() == before
+
+
+def test_install_works_in_a_project_reached_through_a_link(project, tmp_path):
+    (tmp_path / "link").symlink_to(project)
+    assert watch.install(tmp_path / "link") == [tmp_path / "link" / watch.SETTINGS_FILE, tmp_path / "link" / watch.RULES_FILE]
+    assert watch.uninstall(tmp_path / "link") is True
+
+
+@pytest.mark.parametrize("source", ["/dev/null", "../outside.md", "linked.md"])
+def test_a_rules_source_outside_the_project_isnt_read(project, tmp_path, source):
+    """A device such as /dev/zero never ends, so reading one would take all the memory there is."""
+    (tmp_path / "outside.md").write_text(RULE_TEXT)
+    (project / "linked.md").symlink_to(tmp_path / "outside.md")
+
+    assert watch.rule_missing(project, source, RULE_TEXT) == f'{source}, the source of "{RULE_TEXT}", is outside the project, so it wasn\'t read'
+
+
+def test_a_rules_source_linked_inside_the_project_is_read(project):
+    (project / "CLAUDE.md").symlink_to("AGENTS.md")
+    assert watch.rule_missing(project, "CLAUDE.md", RULE_TEXT) is None
+
+
+@pytest.mark.parametrize("make", [
+    lambda path: os.mkfifo(path),
+    lambda path: path.mkdir(),
+    lambda path: path.symlink_to(path.name),
+    lambda path: path.write_bytes(b"\xff\xfe"),
+])  # fmt: skip
+def test_a_rules_source_that_isnt_a_text_file_cant_be_read(project, make):
+    make(project / "RULES.md")
+    said = []
+    reading = threading.Thread(target=lambda: said.append(watch.rule_missing(project, "RULES.md", RULE_TEXT)), daemon=True)
+
+    reading.start()
+    reading.join(timeout=10)
+
+    assert said == [f'RULES.md, the source of "{RULE_TEXT}", can\'t be read']
+
+
+def test_a_source_no_path_can_have_cant_be_read(project):
+    assert watch.rule_missing(project, "a\0b", RULE_TEXT) == f'a\0b, the source of "{RULE_TEXT}", can\'t be read'
+
+
+def test_a_rules_file_that_is_a_device_isnt_read(project):
+    (project / ".whitney").mkdir()
+    (project / watch.RULES_FILE).symlink_to("/dev/null")
+
+    with pytest.raises(watch.WatchError, match="^.whitney/watch.json isn't a regular file$"):
+        watch.load_rules(project)

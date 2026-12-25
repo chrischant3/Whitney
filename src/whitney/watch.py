@@ -153,6 +153,8 @@ def load_rules(project: Path) -> list[Rule]:
         WatchError: the file is missing or isn't a valid rules file.
     """
     path = Path(project) / RULES_FILE
+    if path.exists() and not path.is_file():  # a device or a named pipe may never end
+        raise WatchError(f"{RULES_FILE} isn't a regular file")
     try:
         content = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -202,11 +204,21 @@ def _no_unknown(entry: dict, known: set[str], where: str) -> None:
 
 
 def rule_missing(project: Path, source: str, words: str) -> str | None:
-    """Why a rule's `words` aren't in its `source` file any more, or None if they are, whatever the spacing."""
+    """Why a rule's `words` aren't in its `source` file any more, or None if they are, whatever the spacing.
+
+    Only a regular file in the project is read. A rules file comes with the
+    repository, and could name a device such as /dev/zero, which never ends.
+    """
+    unread = f'{source}, the source of "{words}", can\'t be read'
     try:
-        text = (Path(project) / source).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return f'{source}, the source of "{words}", can\'t be read'
+        path = (Path(project) / source).resolve()
+        if not path.is_relative_to(Path(project).resolve()):
+            return f'{source}, the source of "{words}", is outside the project, so it wasn\'t read'
+        if not path.is_file():
+            return unread
+        text = path.read_text(encoding="utf-8")
+    except (OSError, RuntimeError, ValueError):  # RuntimeError is a loop of links before Python 3.13; ValueError, text that isn't UTF-8 or no path at all
+        return unread
     if " ".join(words.split()) in " ".join(text.split()):
         return None
     return f'"{words}" is no longer in {source}'
@@ -658,10 +670,11 @@ def install(project: Path, python: str = sys.executable) -> list[Path]:
     Other settings and other hooks are kept; this one's earlier hooks are replaced.
 
     Raises:
-        WatchError: the settings file can't be read or isn't the shape Claude Code reads.
+        WatchError: the settings file can't be read or isn't the shape Claude
+            Code reads, or either file is reached through a link (_own_file).
     """
     project = Path(project)
-    settings_path = project / SETTINGS_FILE
+    settings_path, rules_path = _own_file(project, SETTINGS_FILE), _own_file(project, RULES_FILE)
     settings = _settings(settings_path)
     hooks = settings.setdefault("hooks", {})
     command = " ".join(
@@ -676,7 +689,6 @@ def install(project: Path, python: str = sys.executable) -> list[Path]:
     settings_path.parent.mkdir(exist_ok=True)
     _write_json(settings_path, settings)
     written = [settings_path]
-    rules_path = project / RULES_FILE
     if not rules_path.exists():
         source = next((s for s in DEFAULT_SOURCES if rule_missing(project, s, DEFAULT_RULE) is None), DEFAULT_SOURCES[0])
         rules_path.parent.mkdir(exist_ok=True)
@@ -687,8 +699,12 @@ def install(project: Path, python: str = sys.executable) -> list[Path]:
 
 
 def uninstall(project: Path) -> bool:
-    """Remove this command's hooks from the project's SETTINGS_FILE; True if any were there."""
-    settings_path = Path(project) / SETTINGS_FILE
+    """Remove this command's hooks from the project's SETTINGS_FILE; True if any were there.
+
+    Raises:
+        WatchError: as install.
+    """
+    settings_path = _own_file(Path(project), SETTINGS_FILE)
     if not settings_path.exists():
         return False
     settings = _settings(settings_path)
@@ -699,6 +715,19 @@ def uninstall(project: Path) -> bool:
         return False
     _write_json(settings_path, {**settings, "hooks": kept} if kept else settings)
     return True
+
+
+def _own_file(project: Path, name: str) -> Path:
+    """The path of `name`, a file in a folder of the project, to be written to.
+
+    Raises:
+        WatchError: it or its folder is a link. A repository can bring one that
+            points at the user's own settings, whose hooks run in every project.
+    """
+    path = project / name
+    if path.is_symlink() or path.parent.is_symlink():
+        raise WatchError(f"{path} is a link, or is in a folder that is one, so writing it could change a file outside the project. Put a file of its own there, then try again")
+    return path
 
 
 def _write_json(path: Path, value: object) -> None:
