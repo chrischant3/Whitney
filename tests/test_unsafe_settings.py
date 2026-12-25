@@ -242,3 +242,112 @@ def test_an_evals_own_permissions_are_kept_otherwise(evals):
     path.write_text(json.dumps(eval_file(harness_permissions=permissions)))
 
     assert load(path).harness_permissions == permissions
+
+
+# --- `instructions` and {file:path} that name a file outside the project ----------------------
+
+UNCLOSED = (
+    "kilo.jsonc has a {env:...} or {file:...} without its }, so Kilo would take in the settings after it, up to the next }; "
+    "add the }, or leave it out"
+)
+OUTSIDE = "naming a path outside the project, so the harness could send one of this machine's files to the model; use a path inside it"
+
+
+@pytest.mark.parametrize("entry", [
+    "/home/me/notes.md", "~/notes.md", "../../notes.md", "docs/../../notes.md", "{docs,..}/notes.md", "{docs,/etc}/x.md", "{a,b}" * 11,
+    "[.][.]/notes.md", "[.-.]./notes.md", "\\.\\./notes.md", "[\\.]./notes.md",  # node-glob takes each of these for ../notes.md
+])  # fmt: skip
+@pytest.mark.parametrize("as_text", [False, True])
+def test_instructions_outside_the_project_are_refused_in_a_fixture_and_a_variant(evals, entry, as_text):
+    listed = entry if as_text else ["docs/*.md", entry]
+
+    with pytest.raises(FixtureError) as raised:
+        fixture_files(put(evals, {"instructions": listed}), "repo")
+    assert str(raised.value) == f"fixture 'repo' holds project/kilo.jsonc with instructions {OUTSIDE}"
+    assert refusal({"kilo.jsonc": "{}"}, setting({"/instructions": listed})) == (
+        f"set[\"kilo.jsonc\"]: this gives 'kilo.jsonc' instructions {OUTSIDE}"
+    )
+
+
+@pytest.mark.parametrize("entry", ["[.][.]/notes.md", "[.-.]./notes.md", "docs/[.][.]/[.][.]/notes.md"])
+def test_a_projects_instructions_cant_climb_out_in_glob_syntax(project, entry):
+    with pytest.raises(ValueError, match="^project instruction path must stay inside the project: "):
+        loaded(project, {"instructions": [entry]})
+
+
+FILES_OUTSIDE = [
+    ("kilo.jsonc", "{file:/home/me/.netrc}"), ("kilo.jsonc", "{file:~/.netrc}"), ("kilo.jsonc", "{file:../notes.md}"),
+    ("kilo.jsonc", "Be brief. {file: /home/me/.netrc} {file:./ok.md}"), ("kilo.jsonc", "{file:docs/../../notes.md}"),
+    (".kilo/kilo.jsonc", "{file:../../notes.md}"), (".kilocode/kilo.json", "{file:/home/me/.netrc}"),
+]
+
+
+@pytest.mark.parametrize("name, prompt", FILES_OUTSIDE)
+def test_a_file_reference_outside_the_project_is_refused_in_a_fixture_a_variant_and_a_project(evals, project, name, prompt):
+    config = {"agent": {"build": {"prompt": prompt}}}
+
+    with pytest.raises(FixtureError) as in_a_fixture:
+        fixture_files(put(evals, config, f"project/{name}"), "repo")
+    with pytest.raises(ValueError) as in_a_project:
+        loaded(project, config, name)
+
+    assert str(in_a_fixture.value) == f"fixture 'repo' holds project/{name} with {{file:...}} {OUTSIDE}"
+    assert refusal({name: "{}"}, setting({"/agent": config["agent"]}, name)).endswith(f"this gives '{name}' {{file:...}} {OUTSIDE}")
+    assert str(in_a_project.value) == f"{name} has {{file:...}} {OUTSIDE}"
+
+
+@pytest.mark.parametrize("prompt", ["{fi{env:NOT_SET}le:/home/me/.netrc}", "{file:{env:NOT_SET}/home/me/.netrc}", "{file:{env:TMPDIR}x}"])
+def test_a_file_reference_put_together_with_a_variable_is_refused_in_a_project(project, prompt):
+    """Kilo fills the variables in first. In a fixture or a variant the variable alone is refused."""
+    with pytest.raises(ValueError, match="^kilo.jsonc has {file:...} naming a path outside the project"):
+        loaded(project, {"agent": {"build": {"prompt": prompt}}})
+
+
+def test_a_file_reference_that_runs_on_into_the_next_setting_is_refused(evals, project):
+    """Kilo takes the path from the text of the config, up to the next }, so here it's the prompt that ends it: ../../notes.md in all."""
+    agent = {"build": {"description": "{file:x", "prompt": "/../../../notes.md}"}}
+
+    with pytest.raises(ValueError) as raised:
+        loaded(project, {"agent": agent})
+    assert str(raised.value) == UNCLOSED
+    with pytest.raises(FixtureError, match="with a {env:...} or {file:...} in a comment, or without its }, which"):
+        fixture_files(put(evals, {"agent": agent}), "repo")
+    assert "gives 'kilo.jsonc' a {env:...} or {file:...} in a comment, or without its }, which" in refusal({"kilo.jsonc": "{}"}, setting({"/agent": agent}))
+
+
+def test_a_projects_permission_pattern_cant_hold_a_variable_without_its_end(project):
+    """Kilo would take the rules after it, up to the next }, for the variable's name."""
+    with pytest.raises(ValueError) as raised:
+        loaded(project, {"permission": {"bash": {"echo {env:*": "ask"}}, "mcp": {}})
+    assert str(raised.value) == UNCLOSED
+
+
+def test_a_file_reference_outside_the_project_is_refused_in_a_permission_pattern_too(evals):
+    """Kilo would read the file there as well, and a refusal can show the model the rules behind it."""
+    with pytest.raises(FixtureError, match="with {file:...} naming a path outside the project"):
+        fixture_files(put(evals, {"permission": {"bash": {"echo {file:/home/me/.netrc}": "deny"}}}), "repo")
+
+
+def test_both_ways_out_of_the_project_are_named_together(evals):
+    config = {"instructions": ["~/notes.md"], "agent": {"build": {"prompt": "{file:~/notes.md}"}}}
+
+    with pytest.raises(FixtureError, match="with instructions and {file:...} naming a path outside the project"):
+        fixture_files(put(evals, config), "repo")
+
+
+@pytest.mark.parametrize("name, config", [
+    ("kilo.jsonc", {"instructions": ["docs/*.md", "./docs/..notes.md", "https://example.invalid/rules.md"]}), ("kilo.jsonc", {"instructions": "docs/[a-c].md"}),
+    ("kilo.jsonc", {"agent": {"build": {"prompt": "{file:./prompts/build.md} {file:docs/../prompts/x.md}"}}}),
+    (".kilo/kilo.jsonc", {"agent": {"build": {"prompt": "{file:../prompts/build.md}"}}}),  # from the config's own folder
+])  # fmt: skip
+def test_paths_inside_the_project_stay_allowed(evals, project, name, config):
+    assert loaded(project, config, name) == config
+    assert json.loads(fixture_files(put(evals, config, f"project/{name}"), "repo")[f"project/{name}"]) == config
+    changed = apply_variant({name: "{}"}, setting({f"/{key}": value for key, value in config.items()}, name))
+    assert json.loads(changed[name]) == config
+
+
+def test_a_providers_key_file_doesnt_stop_a_project_since_the_provider_is_left_out(project):
+    config = {"provider": {"team": {"options": {"apiKey": "{file:~/.team-key}"}}}, "permission": {"bash": "ask"}}
+
+    assert loaded(project, config) == {"permission": {"bash": "ask"}}

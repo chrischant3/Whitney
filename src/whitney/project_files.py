@@ -69,13 +69,17 @@ KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DI
 KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
 KILO_SETTINGS_REASON = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
 RUNS_OR_SENDS = "which the harness could use to run commands on this machine, or to send your key elsewhere"  # why unsafe_settings refuses a setting
+READS_OUTSIDE = "naming a path outside the project, so the harness could send one of this machine's files to the model; use a path inside it"
 # Kilo puts a variable's value in place of {env:NAME}, or nothing if it isn't set, and a file's text in place of
 # {file:path}, in a config's text before it parses it. So a key that holds one could be read as another, `mcp` among
 # them. So could what is under a `__proto__` key: setting that one in JavaScript makes it the object's own settings.
 # Whitney has no capture of either, so it takes both to be possible.
 REFERENCE = re.compile(r"\{(?:env|file):[^}]*\}")
+REFERENCE_IN_A_STRING = re.compile(r'\{(?:env|file):[^}"]*\}')
 REFERENCE_START = re.compile(r"\{(?:env|file):")
+VARIABLE = re.compile(r"\{env:[^}]*\}")
 VARIABLE_START = re.compile(r"\{env:(\w*)")
+FILE_PATH = re.compile(r"\{file:([^}]*)")
 DISGUISED_KEY = re.compile(rf"{REFERENCE_START.pattern}|^__proto__$")
 KILO_PERMISSION = "permission"
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
@@ -86,6 +90,7 @@ KILO_PERMISSION = "permission"
 # [^...], [:class:], backslash escapes and a leading !.
 UNEXPANDED_GLOB = re.compile(r"^!|[!@+*?]\(|\{[^{},]*\}|\{[^{}]*\.\.[^{}]*\}|\[\^|\[:|\\")
 GLOB_CASE_BLIND = sys.platform in ("darwin", "win32")
+ONE_DOT_CLASS = re.compile(r"\[\.(?:-\.)?\]")  # node-glob takes [.] and [.-.] for a dot, so [.][.]/x.md is ../x.md (tried on 10.3.3)
 # The claude-code loader stages what Claude Code reads, as its memory docs say
 # (https://code.claude.com/docs/en/memory.md, read 2026-11-11; tasks/plan-phase5.md, decision 8):
 # CLAUDE.md and .claude/CLAUDE.md together, and AGENTS.md and .claude/AGENTS.md only when neither
@@ -229,8 +234,8 @@ def load_project_files(project_dir: Path, *, evals_path: Path | None = None) -> 
         ValueError: project_dir isn't a folder or is inside evals_path, has no
             Kilo config, an `instructions` pattern reaches outside it or can't
             be expanded as Kilo expands it, a config has a setting that Kilo
-            could fill in to be one Whitney leaves out (_refuse_references),
-            or a staged file isn't UTF-8.
+            could fill in to be one Whitney leaves out, or with a file outside
+            the project (_refuse_references), or a staged file isn't UTF-8.
     """
     return _load_kilo(_project_root(project_dir), evals_path)[0]
 
@@ -311,11 +316,12 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
 
 
 def _refuse_references(relative: str, config: dict) -> None:
-    """Stop at a setting left in a project's Kilo config that Kilo could fill in to be one of those left out, or to send the key elsewhere.
+    """Stop at a setting left in a project's Kilo config that Kilo could fill in to be one of those left out, or to send the key or a file elsewhere.
 
     Raises:
-        ValueError: a key that Kilo could read as another (DISGUISED_KEY), or a variable in an address in `skills`.
-            (A variable in `instructions` is refused as glob syntax: see UNEXPANDED_GLOB.)
+        ValueError: a key that Kilo could read as another (DISGUISED_KEY), a loose reference (_has_a_loose_reference), a
+            variable in an address in `skills`, or a {file:...} outside the project. (_instruction_matches refuses a
+            variable or a file in `instructions`.)
     """
     for key in keys_and_strings(config, but_not_under=KILO_PERMISSION)[0]:
         if DISGUISED_KEY.search(key):
@@ -323,11 +329,18 @@ def _refuse_references(relative: str, config: dict) -> None:
                 f"{relative} has the key {key!r}, which Kilo could read as another, such as mcp, so Whitney can't tell what the config sets; "
                 "write the key's own name"
             )
+    if _has_a_loose_reference(json.dumps(config), config):
+        raise ValueError(
+            f"{relative} has a {{env:...}} or {{file:...}} without its }}, so Kilo would take in the settings after it, up to the next }}; "
+            "add the }, or leave it out"
+        )
     if any(VARIABLE_START.search(string) for string in keys_and_strings(config.get(SKILLS_KEY))[1]):
         raise ValueError(
             f"{relative} names an environment variable ({{env:...}}) in `{SKILLS_KEY}`, so Kilo could send its value, such as your key, "
             "to that address; write the address out"
         )
+    if _file_reference_leaves(relative, config):
+        raise ValueError(f"{relative} has {{file:...}} {READS_OUTSIDE}")
 
 
 def _is_kilo_settings_or_code(relative: str) -> bool:
@@ -347,7 +360,9 @@ def unsafe_settings(relative: str, text: str, before: str | None = None) -> str 
 
     An eval file has two ways to put settings in a run after the loaders have
     cut the project's own: a fixture, which is copied whole, and a variant's
-    `set`. Both are refused with this, so neither can bring what a project can't.
+    `set`. Both are refused with this, so neither can bring what a project
+    can't: a setting that runs or connects to something (reaches_the_host), or
+    a path outside the project for Kilo to read (_reads_outside).
 
     A command's, skill's or agent's own text isn't looked at. The harness can
     run or read what it names once a scenario uses it, but it is what an eval
@@ -363,7 +378,10 @@ def unsafe_settings(relative: str, text: str, before: str | None = None) -> str 
     """
     kept = [] if before is None else reaches_the_host(relative, before)
     found = [name for name in reaches_the_host(relative, text) if name not in kept]
-    return f"{', '.join(found)}, {RUNS_OR_SENDS}; leave it out" if found else None
+    if found:
+        return f"{', '.join(found)}, {RUNS_OR_SENDS}; leave it out"
+    outside = _reads_outside(relative, text)  # needs no `before`: the loader refuses a project whose own config does
+    return f"{' and '.join(outside)} {READS_OUTSIDE}" if outside else None
 
 
 def reaches_the_host(relative: str, text: str) -> list[str]:
@@ -402,6 +420,46 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _reads_outside(relative: str, text: str) -> list[str]:
+    """Which of `instructions` and {file:...} in the file `relative` of an eval's project, if a Kilo config, name a path outside that project.
+
+    Kilo puts the file in the prompt, or in a setting, without asking.
+    """
+    if relative.casefold() not in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS) or not isinstance(config := parse_jsonc(text), dict):
+        return []
+    instructions = ["instructions"] if any(_instruction_leaves(entry) for entry in instructions_in(config)) else []
+    return instructions + (["{file:...}"] if _file_reference_leaves(relative, config) else [])
+
+
+def _instruction_leaves(pattern: str) -> bool:
+    """True if an `instructions` entry names a path outside the project, or has too many alternatives to tell."""
+    try:
+        return any(_leaves_the_project(path) for path in (pattern, *_expand_braces(pattern)))
+    except _TooManyAlternatives:
+        return True
+
+
+def _leaves_the_project(path: str) -> bool:
+    """True if a path, or a glob pattern without braces, is absolute, starts from the home folder or has a `..` in it, also as [.][.] or \\.\\."""
+    parts = PurePosixPath(ONE_DOT_CLASS.sub(".", path.replace("\\", ""))).parts
+    return path.startswith("~") or Path(path).is_absolute() or ".." in parts
+
+
+def _file_reference_leaves(relative: str, config: dict) -> bool:
+    """True if a {file:path} in the Kilo config `relative` names a file outside the project. Kilo takes the path from the config's own folder.
+
+    Read from the text, as Kilo does, with and without its variables: `{fi{env:NOT_SET}le:/x}` is a {file:/x} once Kilo has filled
+    in the variable. A path that holds a variable can't be judged, so it counts as outside.
+    """
+    text = json.dumps(config, ensure_ascii=False)
+    paths = [path.strip() for view in (text, VARIABLE.sub("", text)) for path in FILE_PATH.findall(view)]
+    return any(
+        path.startswith("~") or VARIABLE_START.search(path)
+        or posixpath.normpath(posixpath.join(posixpath.dirname(relative), path)).startswith(("/", "../"))
+        for path in paths
+    )
+
+
 def _has_a_loose_reference(text: str, config: dict) -> bool:
     """True if filling in the references of a Kilo config, `text` as written, changes more than the strings they are in.
 
@@ -410,7 +468,7 @@ def _has_a_loose_reference(text: str, config: dict) -> bool:
     could read a setting that `config`, `text` as Whitney reads it, doesn't have.
     """
     try:
-        return json.dumps(parse_jsonc(REFERENCE.sub("*/", text))) != REFERENCE.sub("*/", json.dumps(config))
+        return json.dumps(parse_jsonc(REFERENCE.sub("*/", text))) != REFERENCE_IN_A_STRING.sub("*/", json.dumps(config))
     except (ValueError, RecursionError):
         return True
 
@@ -1162,7 +1220,7 @@ def _instruction_matches(root: Path, pattern: str, evals: "_EvalsFolder | None" 
             "split it into smaller ones"
         ) from None
     for candidate in [pattern, *expanded]:
-        if candidate.startswith("~") or Path(candidate).is_absolute() or ".." in PurePosixPath(candidate).parts:
+        if _leaves_the_project(candidate):
             raise ValueError(f"project instruction path must stay inside the project: {pattern!r}")
     if UNEXPANDED_GLOB.search(pattern):
         raise ValueError(
