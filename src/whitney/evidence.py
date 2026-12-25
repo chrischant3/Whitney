@@ -421,7 +421,8 @@ def run_secrets(
     kilo run, the variables its config overlay names as {env:NAME}
     (those in the global Kilo config's provider settings, and api_key_env),
     the values in the copy of the user's Kilo login, the literal secrets in
-    the provider settings it copies (agent.provider_secrets) and the proxy
+    the provider settings it copies and those in the files they name as
+    {file:...} (agent.provider_secrets) and the proxy
     credentials it passes on (agent.proxy_secrets), and the user and
     password in base_url, the `--base-url` its overlay gives the provider
     (agent.url_credentials). A Docker kilo run is

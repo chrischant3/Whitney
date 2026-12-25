@@ -42,7 +42,7 @@ from whitney.checks.stream import final_reply
 from whitney.container import STARTED, harness_version, run_harness
 from whitney.credentials import kilo_auth_path
 from whitney.docker_bridge import as_a_local_run_records, asking_to_think, replies_to_kilo
-from whitney.docker_model import ENTITIES, ORDINARY, however_written
+from whitney.docker_model import ENTITIES, FILE_REFERENCE, ORDINARY, however_written
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
@@ -112,6 +112,7 @@ USERS_OWN = {".claude/CLAUDE.md": "the file if it isn't your own Claude Code mem
 }
 MIN_SECRET_LENGTH = 8  # shorter values would redact ordinary words
 MIN_SECRET_LINE = 16  # and so would a shorter line of a secret of several lines
+MAX_KEY_FILE_BYTES = 64 * 1024  # how much of a file named as {file:...} is read, where a key is far shorter
 # The last word of a setting's name (apiKey, auth_token, X-Api-Key, Authorization) that marks its value as a
 # secret. The last word, so tokenUrl and sessionId are kept; a URL among them is still read for a password.
 SECRET_OPTION_WORDS = {
@@ -551,7 +552,8 @@ def provider_secrets(overlay: dict | None, environ: Mapping[str, str] = os.envir
     and the evidence read them: provider and model names and ids, URLs without
     a user, a header such as `Content-Type`, and a whole `{env:NAME}`
     reference, whose value referenced_env redacts. Text with a reference in
-    it is given as Kilo fills it in too.
+    it is given as Kilo fills it in too, and so is each file that any setting
+    names as `{file:...}` (_from_files).
 
     Args:
         overlay: from local_config_overlay, or None.
@@ -576,8 +578,45 @@ def provider_secrets(overlay: dict | None, environ: Mapping[str, str] = os.envir
             pending.extend((item, False) for item in value)
         elif isinstance(value, str) and URL_SCHEME.match(value):
             found += url_credentials(value)
-    texts = [text for text in found if not ENV_REFERENCE.fullmatch(text)]
-    return texts + [ENV_REFERENCE.sub(lambda name: environ.get(name[1], ""), text) for text in texts if ENV_REFERENCE.search(text)]
+    texts = [text for text in found if not (ENV_REFERENCE.fullmatch(text) or FILE_REFERENCE.fullmatch(text))]
+    texts += [ENV_REFERENCE.sub(lambda name: environ.get(name[1], ""), text) for text in texts if ENV_REFERENCE.search(text)]
+    return texts + [secret for setting in _strings(overlay or {}) for secret in _from_files(setting, environ)]
+
+
+def _from_files(setting: str, environ: Mapping[str, str]) -> list[str]:
+    """The secrets that Kilo takes from files for `setting`: the text of each it names as {file:...}, and the setting with them filled in.
+
+    An address is one only if it has a login in it (url_credentials), and a
+    few plain words aren't. Kilo fills in {env:NAME} first, so a path can have
+    one. A path is read as Kilo reads it in the global config: from that
+    config's folder, with ~/ for the user's HOME. In a local run, where both
+    folders are temporary, Kilo itself finds only a path from the root.
+    """
+    setting = ENV_REFERENCE.sub(lambda name: environ.get(name[1], ""), setting)
+    texts = {reference: _key_file(reference[len("{file:"):-1], environ) for reference in FILE_REFERENCE.findall(setting)}
+    if not any(texts.values()):
+        return []
+    whole = FILE_REFERENCE.sub(lambda reference: texts[reference[0]], setting)
+    return [
+        secret
+        for text in (*texts.values(), whole)
+        for secret in (url_credentials(text) if URL_SCHEME.match(text) else [text])
+        if not plain_words(secret)
+    ]
+
+
+def _key_file(path: str, environ: Mapping[str, str]) -> str:
+    """The text of the file at `path`, without the space around it, as Kilo takes it; "" if there is none that can be read."""
+    home = Path(environ.get("HOME", Path.home()))
+    folder = Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / "kilo"
+    file = home / path[2:] if path.startswith("~/") else folder / path
+    try:
+        if not file.is_file():  # nor is a pipe, which would never end
+            return ""
+        with file.open("rb") as opened:
+            return opened.read(MAX_KEY_FILE_BYTES).decode(errors="replace").strip()
+    except OSError:
+        return ""
 
 
 def _header_secrets(headers: dict) -> list[str]:
