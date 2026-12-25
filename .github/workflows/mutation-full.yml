@@ -28,8 +28,9 @@ jobs:
     name: check.py full
     runs-on: ubuntu-latest
     # Full runs took 51 minutes on 2026-11-29 and 69 on 2026-12-06 and 2026-12-13; the one on 2026-12-20 was
-    # cancelled at 90 with 1,137 of 19,208 mutants still to test, so it needed about 100 (#166).
-    timeout-minutes: 180
+    # cancelled at 90 with 1,137 of 19,208 mutants still to test, so it needed about 100 (#166). The one on
+    # 2026-12-24 took 154 for 20,501 mutants, and a run that is cancelled gives no score (#161).
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
