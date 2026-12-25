@@ -351,3 +351,44 @@ def test_a_providers_key_file_doesnt_stop_a_project_since_the_provider_is_left_o
     config = {"provider": {"team": {"options": {"apiKey": "{file:~/.team-key}"}}}, "permission": {"bash": "ask"}}
 
     assert loaded(project, config) == {"permission": {"bash": "ask"}}
+
+
+# --- Claude Code's mode that approves everything ----------------------------------------------
+
+
+def test_a_fixtures_claude_settings_cant_approve_everything(evals):
+    settings = {"permissions": {"allow": ["Bash"], "defaultMode": "bypassPermissions", "deny": []}}
+    with pytest.raises(FixtureError) as raised:
+        fixture_files(put(evals, settings, "project/.claude/settings.json"), "repo")
+
+    assert str(raised.value) == f"fixture 'repo' holds project/.claude/settings.json with permissions.defaultMode bypassPermissions, {RUNS_OR_SENDS}"
+
+
+def test_an_evals_own_claude_permissions_cant_approve_everything(evals):
+    path = evals / "agents-md.json"
+    path.write_text(json.dumps(eval_file(harness_permissions={"claude-code": {"allow": ["Bash"], "defaultMode": "bypassPermissions"}})))
+
+    assert [str(p) for p in validate_evals(evals).problems] == [
+        f"{path}: harness_permissions: Value error, claude-code sets defaultMode to bypassPermissions, which approves every action "
+        "without a rule; leave it out, and list what the agent may do in `allow`"
+    ]
+
+
+@pytest.mark.parametrize("permissions", [
+    {"defaultMode": "acceptEdits", "additionalDirectories": ["../docs"], "allow": ["Bash"]}, {"deny": ["Bash(git push:*)"]}, {},
+    {"allow": ["bypassPermissions"]},
+])  # fmt: skip
+def test_claude_codes_other_permission_settings_are_kept(evals, permissions):
+    path = evals / "agents-md.json"
+    path.write_text(json.dumps(eval_file(harness_permissions={"claude-code": permissions})))
+    settings = json.dumps({"permissions": permissions})
+
+    assert load(path).harness_permissions == {"claude-code": permissions}
+    assert fixture_files(put(evals, settings, "project/.claude/settings.json"), "repo")["project/.claude/settings.json"] == settings
+
+
+@pytest.mark.parametrize("permissions", [None, [], "bypassPermissions"])
+def test_a_fixtures_claude_permissions_of_another_shape_are_left_to_claude_code(evals, permissions):
+    settings = json.dumps({"permissions": permissions})
+
+    assert fixture_files(put(evals, settings, "project/.claude/settings.json"), "repo")["project/.claude/settings.json"] == settings

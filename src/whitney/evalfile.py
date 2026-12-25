@@ -35,7 +35,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, field_validator, model_validator
 
-from whitney.project_files import REFERENCE_START, keys_and_strings, unsafe_settings
+from whitney.project_files import CLAUDE_APPROVES_ALL, REFERENCE_START, approves_everything, keys_and_strings, unsafe_settings
 
 # SETUP_STEPS is imported here for older callers; whitney.setup_steps owns it.
 from whitney.setup_steps import SETUP_STEPS, SetupStep
@@ -418,6 +418,17 @@ class EvalFile(BaseModel):
             raise ValueError(
                 "kilo holds a {env:...} or {file:...}, which Kilo fills in from this machine, so the run could be given a variable "
                 "or a file of yours; write the rule without it"
+            )
+        return permissions
+
+    @field_validator("harness_permissions")
+    @classmethod
+    def _approves_by_rule(cls, permissions: dict[str, dict[str, Any]] | None) -> dict[str, dict[str, Any]] | None:
+        """Refuse Claude Code's mode that approves everything: the agent works on this machine, by the rules a file gives it."""
+        if approves_everything((permissions or {}).get("claude-code")):
+            raise ValueError(
+                f"claude-code sets {' to '.join(CLAUDE_APPROVES_ALL)}, which approves every action without a rule; "
+                "leave it out, and list what the agent may do in `allow`"
             )
         return permissions
 

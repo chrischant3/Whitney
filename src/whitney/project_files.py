@@ -105,6 +105,7 @@ CLAUDE_CODE_DIR = ".claude"
 CLAUDE_CODE_ASSET_DIRS = (f"{CLAUDE_CODE_DIR}/skills", f"{CLAUDE_CODE_DIR}/agents")
 CLAUDE_SETTINGS = f"{CLAUDE_CODE_DIR}/settings.json"
 CLAUDE_PERMISSIONS = "permissions"  # the one key of CLAUDE_SETTINGS that is staged
+CLAUDE_APPROVES_ALL = ("defaultMode", "bypassPermissions")  # the setting of that block that has Claude Code run every tool without asking
 CLAUDE_INERT_KEYS = {CLAUDE_PERMISSIONS, "hooks", "$schema"}  # those that a fixture's may have, since every run turns hooks off
 # The keys of that block that are staged, each a list of rules. Its others, such as defaultMode and
 # additionalDirectories, could let a run do more than the eval's own grant allows on the machine running it.
@@ -365,8 +366,9 @@ def unsafe_settings(relative: str, text: str, before: str | None = None) -> str 
     a path outside the project for Kilo to read (_reads_outside).
 
     A command's, skill's or agent's own text isn't looked at. The harness can
-    run or read what it names once a scenario uses it, but it is what an eval
-    tests, and a project's own is staged as it is too.
+    run or read what it names once a scenario uses it, and a Claude Code agent
+    can name a `permissionMode` of its own, but it is what an eval tests, and a
+    project's own is staged as it is too.
 
     Args:
         relative: the file's path in the project.
@@ -408,7 +410,8 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     if not isinstance(config, dict):
         return []
     if name == CLAUDE_SETTINGS:
-        return [key for key in config if key not in CLAUDE_INERT_KEYS]
+        approves_all = [f"{CLAUDE_PERMISSIONS}.{' '.join(CLAUDE_APPROVES_ALL)}"] if approves_everything(config.get(CLAUDE_PERMISSIONS)) else []
+        return [*(key for key in config if key not in CLAUDE_INERT_KEYS), *approves_all]
     skills = config.get(SKILLS_KEY)
     paths = [f"{SKILLS_KEY}.{SKILL_PATHS_KEY}"] if isinstance(skills, dict) and SKILL_PATHS_KEY in skills else []
     commands = [f"{key}.{entry}" for key in COMMAND_CONFIG_KEYS for entry in _with_a_command(config, key)]
@@ -418,6 +421,12 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text, config) else []
     found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands, *disguised, *variables, *loose]
     return list(dict.fromkeys(found))
+
+
+def approves_everything(permissions) -> bool:
+    """True if a Claude Code `permissions` block, parsed, turns on the mode that approves every action. Whitney never runs an agent in it."""
+    key, value = CLAUDE_APPROVES_ALL
+    return isinstance(permissions, dict) and permissions.get(key) == value
 
 
 def _reads_outside(relative: str, text: str) -> list[str]:
