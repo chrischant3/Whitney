@@ -437,7 +437,7 @@ Tools from a version manager (asdf, mise, rbenv, pyenv, nvm) still run in that e
 
 If Kilo or Claude Code itself comes from a version manager (asdf, mise, nodenv, pyenv, rbenv or Volta), a local run starts the one your home folder's version gives, not the one the project pins, so set a version there. The commands the agent runs still get the versions the project asks for. An entry in your `PATH` that is empty or relative would mean a folder of the project, so Whitney leaves it out and says so.
 
-That keeps your settings out, but the agent's shell commands still run on your machine: they can read files outside the project, and nothing limits the network. For a run that is isolated from the host, use Docker mode.
+That keeps your settings out, but the agent's shell commands still run on your machine: they can read files outside the project, and nothing limits the network. In a local run on either target, git over ssh uses none of your SSH keys, so an eval can't fetch or push to a private repository that way. `ssh` or `scp` run on its own still finds your keys and `~/.ssh/config`, whatever `HOME` says. For a run that is isolated from the host, use Docker mode.
 
 #### Docker mode (isolated)
 

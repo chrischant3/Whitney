@@ -1,4 +1,4 @@
-"""Git without the user's git config, hooks or inherited GIT_* variables, for local runs.
+"""Git without the user's git config, hooks, SSH keys or inherited GIT_* variables, for local runs.
 
 Local runs share the user's machine. A global hook such as a secret scanner
 would block the agent's bad commit and credit the model with it; a global
@@ -10,16 +10,21 @@ commits into the user's own repository.
 import shlex
 from pathlib import Path
 
+# core.excludesFile is off, which git otherwise reads from $XDG_CONFIG_HOME/git/ignore even without a global config.
+# ssh finds the user's keys, agent and ~/.ssh/config by the account and not by $HOME, so git over ssh is told to use
+# none of them, and to ask for nothing. This is git's own ssh: an agent that runs `ssh` itself still has them.
+_CONFIG = (
+    ("core.excludesFile", "/dev/null"),
+    ("core.sshCommand", "ssh -F /dev/null -o IdentityFile=none -o IdentityAgent=none -o BatchMode=yes"),
+)
 # A fixed identity (the one the Docker image sets) and none of the user's git
-# config. GIT_CONFIG_COUNT replaces any command-scope config the caller
-# exported, and turns off core.excludesFile, which git otherwise reads from
-# $XDG_CONFIG_HOME/git/ignore even without a global config.
+# config. GIT_CONFIG_COUNT and the pairs after it replace any command-scope
+# config the caller exported, and win over the repository's own.
 ISOLATED_GIT_ENV = {
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_CONFIG_COUNT": "1",
-    "GIT_CONFIG_KEY_0": "core.excludesFile",
-    "GIT_CONFIG_VALUE_0": "/dev/null",
+    "GIT_CONFIG_COUNT": str(len(_CONFIG)),
+    **{f"GIT_CONFIG_{part}_{number}": text for number, pair in enumerate(_CONFIG) for part, text in zip(("KEY", "VALUE"), pair)},
     "GIT_AUTHOR_NAME": "Eval Agent",
     "GIT_AUTHOR_EMAIL": "agent@example.invalid",
     "GIT_COMMITTER_NAME": "Eval Agent",
