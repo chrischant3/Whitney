@@ -9,6 +9,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 from inspect_ai import Task, eval
@@ -74,22 +75,27 @@ def kilo_config(tmp_path, monkeypatch):
 
 @pytest.fixture
 def proxy():
-    """Answers each of the three request formats, and keeps each request's path, headers and model in `seen`. It refuses a key in `refused`, and quotes it."""
-    seen, refused = [], []
+    """Answers each of the three request formats, and keeps each request's path, headers and model in `seen`. It refuses a key in `refused`, and quotes it.
+
+    A status, content type and body in `replies` are sent to the next request instead, with any more headers after them.
+    """
+    seen, refused, replies = [], [], []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["content-length"])))
             seen.append(SimpleNamespace(path=self.path, headers=self.headers, model=request["model"]))
             streamed = self.path == "/v1/messages" and request.get("stream")
-            body = (STREAMED_MESSAGE if streamed else json.dumps(ANSWERS[self.path])).encode()
+            body = (STREAMED_MESSAGE if streamed else json.dumps(ANSWERS.get(self.path))).encode()
             quoted = [key for key in refused if key in str(self.headers)]
             if quoted:
                 error = {"error": {"message": f"Key {quoted[0]} may not use this model (refusé)"}}
                 streamed, body = False, json.dumps(error, ensure_ascii=False).encode("latin-1")  # which isn't UTF-8
-            self.send_response(401 if quoted else 200)
-            self.send_header("content-type", "text/event-stream" if streamed else "application/json")
-            self.send_header("content-length", str(len(body)))
+            reply = 401 if quoted else 200, "text/event-stream" if streamed else "application/json", body
+            status, content_type, body, *headers = replies.pop(0) if replies else reply
+            self.send_response(status)
+            for name, value in [("content-type", content_type), ("content-length", str(len(body))), *headers]:
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -97,8 +103,8 @@ def proxy():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_address[1]}/v1", seen=seen, refused=refused)
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_address[1]}/v1", seen=seen, refused=refused, replies=replies)
     server.shutdown()
     server.server_close()
 
@@ -239,6 +245,149 @@ def test_a_key_that_the_proxy_quotes_in_an_answer_is_not_in_the_log(kilo_config,
     assert KEY not in log.read_text()
 
 
+AN_ODD_KEY = "company+key/" + "0123456789=="  # as some keys are, which are in base64
+ESCAPED = AN_ODD_KEY.replace("+", r"\u002B").replace("/", r"\/").replace("=", r"\u003d")  # as .NET, PHP and Go write it in JSON
+
+
+def logged(model: str, folder, answering=None) -> str:
+    """The log of a run on `model`, whose one sample makes one call."""
+    answering = answering or docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+    eval(Task(), model=answering, log_dir=str(folder / "logs"), log_format="json", display="none")
+    [log] = (folder / "logs").glob("*.json")
+    return log.read_text()
+
+
+@pytest.mark.parametrize("status, content_type, body", [
+    (401, "application/json", f'{{"error": {{"message": "Key {ESCAPED} is out of credit"}}}}'),
+    (401, "application/json", f'{{"error": {{"message": "Key {AN_ODD_KEY} is out of credit"}}}}'),
+    (401, "text/html", f"<h1>Key {AN_ODD_KEY} is out of credit</h1>"),
+    (401, "text/plain", f'data: {{"message": "Key {ESCAPED} is out of credit"}}'),
+    (401, "application/json", json.dumps({"error": {"message": json.dumps({"error": f'{{"error": "Key {ESCAPED} is out of credit"}}'})}})),
+    (401, "application/json", f'\ufeff{{"error": {{"message": "Key {ESCAPED} is out of credit"}}}}'),
+    (401, "text/plain", f"Can't GET /v1?key=Key {quote(AN_ODD_KEY, safe='')} is out of credit"),
+    (401, "text/html", f"<h1>Key {AN_ODD_KEY.replace('+', '&#43;').replace('=', '&#61;')} is out of credit</h1>"),
+    (200, "text/event-stream", STREAMED_MESSAGE.replace("PONG", f"Key {ESCAPED} is out of credit")),
+    (200, "text/event-stream", STREAMED_MESSAGE.replace("PONG", f"Key {ESCAPED} is out of credit").replace("\n", "\r\n").replace("data: ", "data:")),
+], ids=[
+    "escaped", "as it is", "in a page", "in an event", "in JSON in strings in JSON", "after a byte-order mark", "in an address", "escaped in a page",
+    "in a stream", "in a stream with other line ends",
+])  # fmt: skip
+def test_a_key_is_left_out_of_the_log_however_the_proxy_writes_it(kilo_config, proxy, tmp_path, monkeypatch, status, content_type, body):
+    monkeypatch.setenv("COMPANY_LLM_KEY", AN_ODD_KEY)
+    kilo_config(company=company(proxy.url, npm="@ai-sdk/anthropic"))
+    proxy.replies.append((status, content_type, body.encode()))
+
+    log = logged("company/model-a", tmp_path)
+
+    assert "Key [redacted] is out of credit" in log
+    assert AN_ODD_KEY not in log and "company+key" not in log and "u002B" not in log and "0123456789" not in log
+
+
+@pytest.mark.parametrize("in_the_config", [True, False], ids=["in the Kilo config", "in OPENAI_CUSTOM_HEADERS"])
+@pytest.mark.parametrize("scheme, credentials", [("Bearer", "a-token-0123456789"), ("Signature", "keyId=team-1234, value=0123456789")])
+def test_credentials_that_the_proxy_quotes_without_their_scheme_are_not_in_the_log(
+    kilo_config, proxy, tmp_path, monkeypatch, in_the_config, scheme, credentials
+):
+    if in_the_config:
+        kilo_config(company=company(options={"baseURL": proxy.url, "headers": {"Authorization": f"{scheme} {credentials}"}}))
+        model, answering = "company/model-a", None
+    else:
+        monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", f"Authorization: {scheme} {credentials}")
+        model = "openai/gpt-5.2"
+        answering = docker_model.answering_model(model, model, "COMPANY_LLM_KEY", proxy.url)
+    proxy.refused.append(credentials)
+
+    log = logged(model, tmp_path, answering)
+
+    assert "Key [redacted] may not use this model" in log
+    assert credentials not in log
+
+
+def test_a_key_that_the_proxy_puts_in_its_request_id_is_not_in_the_log(kilo_config, proxy, tmp_path):
+    """Inspect logs that header of a reply."""
+    kilo_config(company=company(proxy.url))
+    proxy.replies.append((200, "application/json", json.dumps(ANSWERS["/v1/chat/completions"]).encode(), ("x-request-id", f"{KEY}-17")))
+
+    log = logged("company/model-a", tmp_path)
+
+    assert "[redacted]-17" in log
+    assert KEY not in log
+
+
+def test_an_address_that_the_config_keeps_private_is_left_out_of_an_error_and_not_of_an_answer(kilo_config, proxy, tmp_path):
+    kilo_config(company=company(proxy.url.replace("/v1", "/a-key-in-the-path/v1")))
+    answer = json.dumps(ANSWERS["/v1/chat/completions"]).replace("PONG", "It listens on 127.0.0.1").encode()
+    page = b"<p>Can't POST to /a-key-in-the-path/v1/chat</p><i>127.0.0.1 Port 8443</i>"
+    proxy.replies += [(400, "text/html", page), (200, "application/json", answer)]
+
+    log = logged("company/model-a", tmp_path)
+
+    assert "Can't POST to [redacted]/chat</p><i>[redacted] Port 8443" in log
+    assert "127.0.0.1" not in log and "a-key-in-the-path" not in log
+    assert ask("company/model-a") == "It listens on 127.0.0.1"
+
+
+def test_an_address_given_with_base_url_which_the_log_names_anyway_is_kept_in_an_error(kilo_config, proxy):
+    kilo_config(company=company())
+    proxy.replies.append((401, "application/json", json.dumps({"error": {"message": f"No route to {proxy.url}"}}).encode()))
+
+    with pytest.raises(Exception, match=f"No route to {proxy.url}"):
+        ask("company/model-a", base_url=proxy.url)
+
+
+def test_an_answer_keeps_its_own_words_and_numbers_where_a_setting_is_like_them(kilo_config, proxy):
+    """`not-needed` is what some servers have their users set as a key, and an account's number can be part of the time of a reply."""
+    headers = {
+        "x-account": "17350000", "x-region": "us-east-1", "x-api-version": "2024-10-21", "x-team": "payments-platform",
+        "HTTP-Referer": "https://shop.example.com/assistant",
+    }  # fmt: skip
+    kilo_config(company=company(options={"baseURL": proxy.url, "apiKey": "not-needed", "headers": headers}))
+    words = "A key is not-needed for 17350000 in us-east-1/payments-platform since 2024-10-21, see https://shop.example.com/assistant"
+    said = json.dumps(ANSWERS["/v1/chat/completions"] | {"created": 1735000012}).replace("PONG", words)
+    proxy.replies += [(200, "application/json", said.encode()), (401, "application/json", b'{"error": {"message": "Key not-needed may not use this model"}}')]
+
+    assert ask("company/model-a") == words
+    with pytest.raises(Exception, match=r"Key \[redacted\] may not use this model"):
+        ask("company/model-a")
+
+
+@pytest.mark.parametrize("options, quoted", [
+    ({"apiKey": "sk-team-2024"}, "sk-team-2024"),
+    ({"headers": {"Authorization": "Bearer sk-team-2024"}}, "sk-team-2024"),
+    ({"headers": {"x-bf-vk": "bf-key-for-a-team-70"}}, "bf-key-for-a-team-70"),
+    ({"headers": {"x-bf-vk": "bf-k3y-7"}}, "bf-k3y-7"),
+    ({"apiKey": "sk-team-2024", "headers": {"x-bf-vk": "sk-team-2024-b4"}}, "sk-team-2024-b4"),
+    ({"apiKey": "sk-team-{env:TEAM}"}, "sk-team-s3v3n"),
+    ({"headers": {"x-bf-vk": "{env:TEAM}-{env:NUMBER}"}}, "s3v3n-n0-17"),
+], ids=["the key", "named as one", "long", "letters and digits", "longer than another", "partly from a variable", "from two variables"])  # fmt: skip
+@pytest.mark.parametrize("status", [200, 401])
+def test_what_is_a_key_or_looks_like_one_is_left_out_of_an_answer_and_an_error(kilo_config, proxy, tmp_path, monkeypatch, options, quoted, status):
+    monkeypatch.setenv("TEAM", "s3v3n")
+    monkeypatch.setenv("NUMBER", "n0-17")
+    kilo_config(company=company(options={"baseURL": proxy.url} | options))
+    said = f"Key {quoted} is out of credit"
+    answer = json.dumps(ANSWERS["/v1/chat/completions"]).replace("PONG", said) if status == 200 else json.dumps({"error": {"message": said}})
+    proxy.replies.append((status, "application/json", answer.encode()))
+
+    log = logged("company/model-a", tmp_path)
+
+    assert "Key [redacted] is out of credit" in log
+    assert quoted not in log
+
+
+@pytest.mark.parametrize("status, quoted", [(401, "a-key-in-the-path"), (401, "a-short-0ne"), (200, "a-key-in-the-path-of-it")])
+def test_a_key_in_the_path_of_a_private_address_is_left_out_on_its_own_too(kilo_config, proxy, tmp_path, status, quoted):
+    kilo_config(company=company(proxy.url.replace("/v1", f"/payments/{quoted}/v1")))
+    said = f"The payments gateway has no team {quoted} for a model"
+    answer = json.dumps(ANSWERS["/v1/chat/completions"]).replace("PONG", said) if status == 200 else json.dumps({"error": {"message": said}})
+    proxy.replies.append((status, "application/json", answer.encode()))
+
+    log = logged("company/model-a", tmp_path)
+
+    assert "The payments gateway has no team [redacted] for a model" in log
+    assert quoted not in log
+
+
 @pytest.mark.parametrize("npm, variable", [("@ai-sdk/openai-compatible", "OPENAI_CUSTOM_HEADERS"), ("@ai-sdk/openai", "OPENAI_CUSTOM_HEADERS"), ("@ai-sdk/anthropic", "ANTHROPIC_CUSTOM_HEADERS")])
 def test_the_companys_proxy_isnt_sent_headers_meant_for_another_provider(kilo_config, proxy, monkeypatch, npm, variable):
     """The vendors' own clients add these, and a local Kilo run doesn't."""
@@ -252,6 +401,32 @@ def test_the_companys_proxy_isnt_sent_headers_meant_for_another_provider(kilo_co
     [call] = proxy.seen
     assert call.headers["x-proxy-key"] == KEY
     assert not {"x-other-gateway", "openai-organization", "openai-project"} & {name.lower() for name in call.headers}
+
+
+def test_an_anthropic_token_that_the_proxy_quotes_is_not_in_the_log(kilo_config, proxy, tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "the-users-token-0123456789")
+    kilo_config(anthropic={"options": {"baseURL": proxy.url}})
+    proxy.refused.append("the-users-token-0123456789")
+
+    log = logged("anthropic/claude-haiku-4-5", tmp_path)
+
+    assert "Key [redacted] may not use this model" in log
+    assert "the-users-token" not in log
+
+
+def test_a_short_key_named_for_the_run_is_left_out_of_an_answer(proxy, monkeypatch):
+    monkeypatch.setenv("COMPANY_LLM_KEY", "sk-team-2024")
+    answer = json.dumps(ANSWERS["/v1/responses"]).replace("PONG", "Key sk-team-2024 is out of credit")
+    monkeypatch.setitem(ANSWERS, "/v1/responses", json.loads(answer))
+
+    assert ask("openai/gpt-5.2", api_key_env="COMPANY_LLM_KEY", base_url=proxy.url) == "Key [redacted] is out of credit"
+
+
+def test_each_task_has_a_client_of_its_own(monkeypatch):
+    """Inspect would give them all the same one, and its replies would be cleaned once for each."""
+    answering = functools.partial(docker_model.answering_model, "openai/gpt-5.2", "openai/gpt-5.2", "COMPANY_LLM_KEY", "https://proxy.example.com/v1")
+
+    assert answering().api is not answering().api
 
 
 def test_a_header_from_a_variable_that_the_proxy_quotes_is_redacted(kilo_config, proxy, monkeypatch):
@@ -401,15 +576,19 @@ def test_an_anthropic_token_goes_as_inspect_sends_it_to_the_address_given(kilo_c
     ask("anthropic/claude-haiku-4-5", api_key_env="ANTHROPIC_AUTH_TOKEN", base_url=proxy.url)
 
     assert [(call.headers["authorization"], call.headers["x-api-key"]) for call in proxy.seen] == [("Bearer the-users-token", None)] * 2
+    assert ["oauth-2025-04-20" in call.headers["anthropic-beta"] for call in proxy.seen] == [True, True]  # without it Anthropic refuses one
 
 
 def test_an_anthropic_token_is_still_sent_beside_a_header_that_is_no_key(kilo_config, proxy, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "the-users-token")
-    kilo_config(anthropic={"options": {"baseURL": proxy.url, "headers": {"X-Team": "Platform"}}})
+    kilo_config(anthropic={"options": {"baseURL": proxy.url, "headers": {"X-Team": "Platform", "Anthropic-Beta": "a-feature-2027"}}})
 
-    ask("anthropic/claude-haiku-4-5")
+    answering = docker_model.answering_model("anthropic/claude-haiku-4-5", "anthropic/claude-haiku-4-5", None, None, docker_model.own_provider("anthropic/claude-haiku-4-5"))
+    answering.api.initialize()  # as Inspect does after some refusals
+    asyncio.run(answering.generate("ping"))
 
     assert (proxy.seen[0].headers["authorization"], proxy.seen[0].headers["x-team"]) == ("Bearer the-users-token", "Platform")
+    assert proxy.seen[0].headers.get_all("anthropic-beta") == ["oauth-2025-04-20,a-feature-2027"]
 
 
 def test_the_users_anthropic_token_never_goes_to_a_company_that_needs_no_key(kilo_config, proxy, monkeypatch):
@@ -419,7 +598,19 @@ def test_the_users_anthropic_token_never_goes_to_a_company_that_needs_no_key(kil
     ask("company/model-a")
 
     assert "the-users-token" not in str(proxy.seen[0].headers)
+    assert "oauth" not in str(proxy.seen[0].headers)
     assert proxy.seen[0].headers["x-api-key"] == "unused"  # what a provider that needs none is sent
+
+
+@pytest.mark.parametrize("key", ["sk-of-the\nusers-own", "sk-of-the-us\u00e9rs-own"])
+def test_a_key_of_the_users_that_no_request_can_carry_is_refused_without_quoting_it(kilo_config, monkeypatch, key):
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    kilo_config(openai={"options": {"baseURL": "https://o.example.com/v1"}})
+
+    with pytest.raises(ValueError) as refused:
+        docker_model.answering_model("openai/gpt-5.2", "openai/gpt-5.2", None, None, docker_model.own_provider("openai/gpt-5.2"))
+
+    assert str(refused.value) == "OPENAI_API_KEY has a line break in it, or another character that a request can't carry"
 
 
 @pytest.mark.parametrize("name", ["Authorization", "authorization"])
@@ -446,6 +637,7 @@ def test_a_provider_the_config_says_nothing_about_connecting_to_is_left_to_inspe
     (company("https://me:pw@p.example.com/v1"), {}, "company's address in your global Kilo config has a user, password or key in it"),
     (company("https://p.example.com/{env:COMPANY_LLM_KEY}/v1"), {}, "company's address in your global Kilo config has a user, password or key in it"),
     (company(), {"COMPANY_LLM_KEY": "a-key\nof-two-lines"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
+    (company(), {"COMPANY_LLM_KEY": "a-key-of-us\u00e9rs"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
     (company(options={"baseURL": "https://p.example.com/v1", "apiKey": "a-key\nof-two-lines"}), {}, "a key, header or address in your global Kilo config has a line break in it"),
     (company(options={"baseURL": "https://p.example.com/v1", "headers": {"x-key": "a-key\nof-two-lines"}}), {}, "a key, header or address in your global Kilo config has a line break in it"),
     (company(options={"baseURL": "https://p.example.com/v1", "authToken": "t", "queryParams": {"v": "1"}}), {}, "can't send company's authToken, queryParams from your global Kilo config. Run it locally."),
@@ -469,10 +661,17 @@ def test_a_provider_that_docker_mode_cant_call_stops_the_run_with_a_reason(kilo_
     assert not any(secret in str(refused.value) for secret in ("pw", KEY, "a-key"))
 
 
-def test_the_containers_kilo_is_told_the_options_that_shape_a_request_and_none_that_could_hold_a_key(kilo_config):
-    shape = {"timeout": 600000, "maxTokens": 32000}
-    hold_a_key = {"apiKeys": [KEY], "extra_headers": {"x-team": KEY}, "extraHeaders": {"x-team": KEY}, "clientSecrets": [KEY], "passwords": [KEY]}
-    kilo_config(company=company(options=shape | hold_a_key, models={"model-a": MODEL_A | {"options": shape | hold_a_key}}))
+def test_the_containers_kilo_is_told_the_options_that_shape_a_request_and_none_that_could_hold_a_key_or_an_address(kilo_config):
+    shape = {"timeout": 600000, "maxTokens": 32000, "topP": 0.5, "setCacheKey": True, "store": False, "serviceTier": "flex", "include": ["usage"]}
+    hold_a_key = {
+        "apiKeys": [KEY], "authTokens": [KEY], "extra_headers": {"x-team": KEY}, "extraHeaders": {"x-team": KEY},
+        "clientSecrets": [KEY], "passwords": [KEY], "sessionToken": 1234567890,
+    }  # fmt: skip
+    where = {name: "llm-proxy.internal" for name in (
+        "resourceUrl", "uri", "HOST", "hostname", "customEndpoint", "domain", "server", "httpsProxy", "address",
+        "baseUrls", "hosts", "endpoints", "servers", "proxies", "cookies",
+    )} | {"mirror": "https://eu.example.com"}  # fmt: skip
+    kilo_config(company=company(options=shape | hold_a_key | where, models={"model-a": MODEL_A | {"options": shape | hold_a_key | where}}))
 
     told = kilo_models.container_provider("company/model-a", {"baseURL": "http://localhost:13131/v1"})["company"]
 

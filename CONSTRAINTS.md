@@ -256,8 +256,9 @@ A container's run (issue #230, 2026-12-24) adds two in `container.run_harness`: 
 for the agent and `concurrency=None` for the clean-up, both in place of `False`. Inspect's Docker
 sandbox reads each only as a truth value.
 A provider in the global Kilo config, and Docker's settings (issues #236 and #237, 2026-12-25), add
-five: in `docker_model._api`, `X-Api-Key` and `Authorization` in lower and in upper case, since a
-header's name means the same in any; and `"XXXX"` as the default `model` in `cli.missing_package`,
+four: in `docker_model._api`, `Authorization` in lower and in upper case, since a header's name
+means the same in any; in `docker_model.answering_model`, `memoize=None` in place of `False`, which
+Inspect reads only as a truth value; and `"XXXX"` as the default `model` in `cli.missing_package`,
 which, like `""`, has no provider's name before a slash.
 
 ## Not covered, on purpose

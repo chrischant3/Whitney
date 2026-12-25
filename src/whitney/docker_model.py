@@ -6,11 +6,13 @@ whitney.agent imports this module, so a function here that needs something of it
 imports it itself.
 """
 
+import functools
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from inspect_ai._util.registry import RegistryInfo, set_registry_info
 from inspect_ai.model import GenerateConfig, Model, ModelAPI, get_model
@@ -27,6 +29,8 @@ FORMATS = {CHAT: "openai", OPENAI: "openai", ANTHROPIC: "anthropic"}
 BUILT_IN = {"openai": OPENAI, "anthropic": ANTHROPIC}  # what Kilo calls these two with if `npm` isn't set
 ONLY_KILO_SENDS = ("authToken", "queryParams", "organization", "project")  # options that change its requests, and Inspect's aren't given
 FILE_REFERENCE = re.compile(r"\{file:[^}]*\}")
+# What a header can hold that a model may say too: a region, a date, a team's name. A key is longer, or mixes letters and digits.
+ORDINARY = re.compile(r"(?=.{1,19}$)([A-Za-z]+|\d+)([ ._/-]([A-Za-z]+|\d+))*")
 GLOBAL_CONFIG = "global Kilo config"  # what the log says of a key or address from there
 
 
@@ -141,17 +145,16 @@ def answering_model(
         key, address = _gateway(key, address)
     secrets = [secret.strip() for secret in docker_secrets(os.environ, api_key_env)]  # as filled gives them
     if own is None and not (anthropic and address):
-        inspects = get_model(model, api_key=key, base_url=address)
-        _leave_keys_out(inspects.api, secrets)
+        inspects = get_model(model, api_key=key, base_url=address, memoize=False)  # or it would be cleaned again for each task
+        _leave_keys_out(inspects.api, key, {}, secrets)
         return inspects
     if not key:  # with none anywhere else, it's in a header, or the provider needs none
-        key = "unused" if own and own.brings_a_key else os.environ.get(KEY_VARIABLES[provider])
-        if not key and not token:
-            raise ValueError(f"{KEY_VARIABLES[provider]} is not set; put it in .env or the environment")
+        key = "unused" if own and own.brings_a_key else None if token else filled(f"{{env:{KEY_VARIABLES[provider]}}}")
     sent = None if token and provider == "anthropic" else key  # with none, Inspect sends the token, as a bearer token
     speaks, model_id = (own.format, own.model_id) if own else (ANTHROPIC, model.partition("/")[2])
-    api = _api(speaks, provider, model_id, sent, address, {name: filled(value) for name, value in headers.items()})
-    _leave_keys_out(api, secrets)
+    headers = {name: filled(value) for name, value in headers.items()}
+    api = _api(speaks, provider, model_id, sent, address, headers)
+    _leave_keys_out(api, key, headers, secrets, None if base_url else address)
     return Model(set_registry_info(api, RegistryInfo(type="modelapi", name=f"whitney/{provider}")), GenerateConfig())
 
 
@@ -176,27 +179,67 @@ def _gateway(key: str | None, base_url: str | None) -> tuple[str, str]:
     return found.api_key, found.base_url
 
 
-def _leave_keys_out(api: ModelAPI, secrets: list[str]) -> None:
-    """Have `api`, one of Inspect's clients, take the run's `secrets` out of each reply.
+def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], secrets: list[str], address: str | None = None) -> None:
+    """Have `api`, one of Inspect's clients, take the run's keys out of each reply, and the user's private `address` out of an error.
 
-    A proxy may quote the key it refuses, and Inspect logs the reply and gives
-    it to the container. Some proxies send their errors as a success, so every
-    reply is read whole and cleaned, a streamed one too. A secret that a
-    stream sends in two pieces isn't found.
+    A proxy may quote the key it refuses, without the `Bearer` before it, and
+    Inspect logs the reply and gives it to the container. Some proxies send
+    their errors as a success, so every reply is read whole and cleaned, a
+    streamed one too. A secret that a stream sends in two pieces isn't found,
+    nor one in a reply in UTF-16.
+
+    Args:
+        key, headers: what its requests carry.
+        secrets: the run's others, some of which only could be a key (docker_secrets).
     """
-    from whitney.agent import redact
+    from whitney.agent import _secret_name, may_hold_key, plain_words
 
-    new_client = api.initialize
+    renew = api.initialize
+    keys = _parts([key, *(value for name, value in headers.items() if _secret_name(name))])
+    hidden = keys + _parts([*(value for name, value in headers.items() if may_hold_key({name: value})), *secrets])
+    where = []
+    if address:
+        url = urlsplit(address)
+        where = [url.hostname, url.path]
+        hidden += [part for part in url.path.split("/") if not plain_words(part)]  # as a key can be
+    in_an_error = _without([*hidden, *where])
+    in_an_answer = _without([secret for secret in hidden if not plain_words(secret) and (secret in keys or not ORDINARY.fullmatch(secret))])
 
     async def clean(response) -> None:
-        response._content = redact((await response.aread()).decode(errors="replace"), secrets).encode()
+        cleaned = in_an_error if response.is_error else in_an_answer
+        response.headers = type(response.headers)([(name, cleaned(value)) for name, value in response.headers.raw])
+        response._content = cleaned(await response.aread())
+
+    def clean_first() -> None:
+        api.client._client.event_hooks["response"].insert(0, clean)  # before Inspect's own, which logs a header
 
     def initialize() -> None:
-        new_client()
-        api.client._client.event_hooks["response"].append(clean)
+        renew()
+        clean_first()
 
     api.initialize = initialize  # which Inspect calls again after some refusals
-    api.client._client.event_hooks["response"].append(clean)
+    clean_first()
+
+
+def _parts(secrets: Iterable[str | None]) -> list[str]:
+    """Each of `secrets`, and what follows a scheme such as `Bearer` in it."""
+    return [part for secret in secrets if secret for part in (secret, secret.partition(" ")[2])]
+
+
+def _without(secrets: Iterable[str | None]) -> Callable[[bytes], bytes]:
+    """What takes `secrets` out of a reply, however each character is written there: JSON may escape it, and JSON
+    in a string of its own does so again, and an address or a page has a way of its own (%2B, &#43;)."""
+    from whitney.agent import MIN_SECRET_LENGTH, REDACTED
+
+    def written(character: str) -> str:
+        code = ord(character)
+        return rf"\\{{0,7}}(?:{re.escape(character)}|(?i:u{code:04x}|%{code:02x})|&\#{code};)"
+
+    long_enough = {secret for secret in secrets if secret and len(secret) >= MIN_SECRET_LENGTH}
+    if not long_enough:
+        return bytes  # which leaves it as it is
+    found = "|".join("".join(map(written, secret)) for secret in sorted(long_enough, reverse=True))  # one before another that starts it
+    return functools.partial(re.compile(found.encode()).sub, REDACTED.encode())
 
 
 class _AsConfigured:
@@ -218,7 +261,10 @@ class _AsConfigured:
 
     def initialize(self) -> None:
         super().initialize()
-        self.client._custom_headers = self.model_args["default_headers"]
+        headers = self.model_args["default_headers"]
+        if getattr(self.client, "auth_token", None) and "X-Api-Key" not in headers:  # Anthropic takes ANTHROPIC_AUTH_TOKEN with a header of its own
+            headers = self._oauth_default_headers(self.model_args.copy())
+        self.client._custom_headers = headers
         self.client.organization = self.client.project = None
 
 
@@ -266,12 +312,17 @@ def filled(text: str | None, environ: Mapping[str, str] = os.environ) -> str | N
     for name in ENV_REFERENCE.findall(text):
         if not environ.get(name):
             raise ValueError(f"{name} is not set; put it in .env or the environment")
-        if not environ[name].strip().isprintable():
+        if not _sendable(environ[name].strip()):
             raise ValueError(f"{name} has a line break in it, or another character that a request can't carry")
     whole = ENV_REFERENCE.sub(lambda reference: environ[reference[1]], text).strip()
-    if not whole.isprintable():
+    if not _sendable(whole):
         raise ValueError("a key, header or address in your global Kilo config has a line break in it, or another character that a request can't carry")
     return whole
+
+
+def _sendable(text: str) -> bool:
+    """Whether a request can carry `text`: the error for one that can't would quote it."""
+    return text.isascii() and text.isprintable()
 
 
 def access(model: str, api_key_env: str | None, base_url: str | None, own: OwnProvider | None, environ: Mapping[str, str] = os.environ) -> dict:
