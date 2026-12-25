@@ -130,12 +130,27 @@ def test_a_test_that_fails_in_the_clean_run_stops_mutmut_and_is_named(suite, pla
     assert "FAILED test_it.py::test_broken - AssertionError: assert 'left' == 'right'" in suite.printed[-1]
 
 
-def test_a_test_that_kills_its_process_in_the_clean_run_does_not_pass_for_clean(suite):
-    (suite.folder / "test_it.py").write_text(SUITE + "\ndef test_dies(): os._exit(3)\n")
+def test_a_test_that_fails_only_in_a_forked_process_is_not_clean(suite):
+    """mutmut forks a process for each mutant, so such a test would seem to catch every one it is run for."""
+    (suite.folder / "test_it.py").write_text(SUITE + """
+COLLECTED_IN = os.getpid()
+def test_forked(): assert os.getpid() == COLLECTED_IN, "this process is forked"
+""")
 
-    code, _ = suite("")
+    code, _ = suite("", "a", "forked")
 
-    assert code == 3
+    assert code == 1
+    assert "FAILED test_it.py::test_forked - AssertionError: this process is forked" in suite.printed[-1]
+
+
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_test_that_ends_its_process_in_the_clean_run_does_not_pass_for_clean(suite, status):
+    (suite.folder / "test_it.py").write_text(SUITE + f"\ndef test_ends(): os._exit({status})\n")
+
+    code, _ = suite("", "a", "ends")
+
+    assert code == 1
+    assert "a process running 1 of the tests ended before it had finished them" in suite.printed[-1]
 
 
 def test_a_slow_test_that_catches_mutants_does_not_keep_out_a_quick_one_not_tried_yet(suite):
@@ -315,6 +330,29 @@ def test_slow_at_first():
     printed = _run_in_a_project(tmp_path, SUITE + slow_at_first, RUN_AS_MUTMUT_DOES)
 
     assert json.loads(printed.split("RAN", 1)[1]) == ["a b slow ", "slow "]
+
+
+RUN_A_SURVIVOR_AFTER_THE_FORCED_FAIL = """
+import os
+from mutmut.mutation.trampoline import set_mutant_under_test
+from mutmut.runners.harness import PytestRunner
+runner = PytestRunner()
+set_mutant_under_test("fail")
+assert runner.run_forced_fail() == 1
+set_mutant_under_test("whitney.cli.x_parser__mutmut_9")
+child = os.fork()
+if child == 0:
+    os._exit(runner.run_tests(mutant_name=None, tests=[]))
+assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+"""
+
+
+def test_the_test_that_failed_in_the_forced_fail_run_is_not_said_to_have_caught_a_mutant(tmp_path):
+    fails_when_forced = '\ndef test_forced(): assert os.environ["MUTANT_UNDER_TEST"] != "fail"\n'
+
+    _run_in_a_project(tmp_path, SUITE + fails_when_forced, RUN_A_SURVIVOR_AFTER_THE_FORCED_FAIL)
+
+    assert not (tmp_path / "mutants" / "killers").exists()
 
 
 def test_mutmut_counts_a_tests_setup_in_its_time(stats):

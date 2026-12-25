@@ -332,7 +332,7 @@ class Checks:
     def tests_and_coverage(self) -> float | None:
         """Run the whole suite on every core under coverage; return the project's line coverage in percent.
 
-        `-n auto` is only here: mutmut runs its own workers, so its pytest runs stay on one process.
+        `-n auto` is only here: mutmut runs its own workers, so its pytest runs don't get it.
         pytest-cov combines the xdist workers' coverage into one coverage.xml.
         """
         result = self.run(
