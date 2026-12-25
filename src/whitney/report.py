@@ -1179,7 +1179,8 @@ def _model_access_label(execution: str, access: dict | None, kilo_cli_model: str
 def _key_and_address(access: dict) -> list[str]:
     """The variable the key came from and the address called, as far as the log names them."""
     labels = {"api_key_env": "key from", "base_url": "base URL"}
-    return [f"{label} `{access[name]}`" for name, label in labels.items() if access.get(name)]
+    named = [f"{label} `{access[name]}`" for name, label in labels.items() if access.get(name)]
+    return [*named, f"address from the {access['source']}"] if "source" in access else named
 
 
 def _row(label: str, cells: dict[str, Cell], variants: tuple[str, ...], others: list[str], neither: str) -> str:

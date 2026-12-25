@@ -59,6 +59,7 @@ CONFIG_TIMEOUT = 60  # seconds; `kilo debug config` took under 4 on Kilo 7.10.0
 # log, so provider keys, cloud and CI tokens and GIT_* variables stay out.
 # The host's keys Inspect may answer a bridged Docker call with, which a Docker Kilo run's record is redacted of.
 DOCKER_HOST_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "KILO_API_KEY")
+CUSTOM_HEADERS = ("ANTHROPIC_CUSTOM_HEADERS", "OPENAI_CUSTOM_HEADERS")  # headers, one a line, that the vendors' clients add to Inspect's calls
 # Variables the run's config names as {env:NAME} are added to these.
 LOCAL_ENV_PASSTHROUGH = (
     "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "USER", "LOGNAME",
@@ -108,6 +109,7 @@ SECRET_OPTION_WORDS = {
 # The end of a name written in one case with no word breaks (apikey, ACCESSTOKEN), which is one word; not
 # anywhere in it, so tokenizer is kept.
 SECRET_IN_A_NAME = ("apikey", "token", "secret", "password", "passphrase")
+PLURAL_SECRETS = ("headers", "keys", "secrets", "passwords")  # and of one that a container isn't given; not tokens, for maxTokens
 # Request headers that hold no secret, in lower case. A proxy can take its key in a header of any name (x-bf-vk),
 # so any other header's value is a secret, unless it is a few plain words: redacting "Platform" from an
 # `X-Team: Platform` would take that word out of the whole record.
@@ -438,8 +440,8 @@ def kilo_home(environ: Mapping[str, str] = os.environ, inside: Path | None = Non
 def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | None = None) -> list[str]:
     """The host's credentials a Docker Kilo run's record is redacted of.
 
-    They are the keys in DOCKER_HOST_KEYS and api_key_env, those in the user's
-    global provider settings, and the Kilo login.
+    They are the keys in DOCKER_HOST_KEYS and api_key_env, those in
+    CUSTOM_HEADERS and the user's global provider settings, and the Kilo login.
 
     The container is given none of them (Inspect's bridge answers it), so
     this should find nothing; the record goes into the eval log all the same.
@@ -447,7 +449,9 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
     settings = {"provider": global_provider_settings(environ)}
     names = [*DOCKER_HOST_KEYS, *filter(None, [api_key_env])]
     keys = [environ[name] for name in names if environ.get(name)]
-    return [*keys, *referenced_env(settings, environ).values(), *provider_secrets(settings), *login_secrets(environ)]
+    lines = [line.partition(":") for name in CUSTOM_HEADERS if name in environ for line in environ[name].splitlines()]
+    headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()})]
+    return [*keys, *headers, *referenced_env(settings, environ).values(), *provider_secrets(settings), *login_secrets(environ)]
 
 
 def login_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
@@ -585,7 +589,7 @@ def without_secrets(value: object, keyed_by_id: bool = False) -> object:
     return {
         name: without_secrets(item, not keyed_by_id and name in ID_KEYED_SETTINGS)
         for name, item in value.items()
-        if keyed_by_id or not (name == "headers" or _secret_name(name) or _of_the_hosts(item))
+        if keyed_by_id or not (name.lower().endswith(PLURAL_SECRETS) or _secret_name(name) or _of_the_hosts(item))
     }
 
 

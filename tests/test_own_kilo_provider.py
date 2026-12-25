@@ -15,6 +15,7 @@ from inspect_ai import Task, eval
 
 from whitney import cli, docker_model, kilo_models, targets, tasks
 from whitney.agent import docker_secrets
+from whitney.report import _model_access_label
 
 KEY = "company-key-0123456789"
 PRICES = {"input": 1, "output": 5, "cache_read": 0.1, "cache_write": 1.25}
@@ -52,6 +53,8 @@ def no_keys_of_the_developers(monkeypatch):
     for provider in ("ANTHROPIC", "OPENAI", "KILO", "COMPANY", "INSPECT_EVAL_MODEL"):
         for name in ("API_KEY", "BASE_URL", "AUTH_TOKEN"):
             monkeypatch.delenv(f"{provider}_{name}", raising=False)
+    for name in ("ANTHROPIC_CUSTOM_HEADERS", "OPENAI_CUSTOM_HEADERS", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("COMPANY_LLM_KEY", KEY)
 
 
@@ -132,15 +135,13 @@ def test_an_address_the_config_gives_as_the_providers_api_is_called(kilo_config,
     ask("company/model-a")
 
     assert proxy.seen[0].headers["authorization"] == f"Bearer {KEY}"
-    assert targets.model_access("kilo", None, None, "company/model-a") == {"api_key_env": "COMPANY_LLM_KEY", "base_url": proxy.url}
 
 
-def test_an_address_from_a_variable_is_called_and_recorded(kilo_config, proxy, monkeypatch):
+def test_an_address_from_a_variable_is_called(kilo_config, proxy, monkeypatch):
     monkeypatch.setenv("COMPANY_PROXY_URL", proxy.url)
     kilo_config(company=company("{env:COMPANY_PROXY_URL}"))
 
     assert ask("company/model-a") == "PONG"
-    assert targets.model_access("kilo", None, None, "company/model-a") == {"api_key_env": "COMPANY_LLM_KEY", "base_url": proxy.url}
 
 
 def test_a_model_whose_name_has_a_slash_in_it_is_asked_for_by_all_of_it(kilo_config, proxy):
@@ -179,6 +180,113 @@ def test_a_key_that_the_proxy_quotes_in_an_error_is_not_in_the_log(kilo_config, 
     [log] = (tmp_path / "logs").glob("*.json")
     assert "Key [redacted] may not use this model" in log.read_text()
     assert KEY not in log.read_text()
+    assert proxy.url not in log.read_text()
+
+
+@pytest.mark.parametrize("model, address_in", [
+    ("openai/gpt-5.2", "--base-url"), ("kilo/openai/gpt-5.2", "--base-url"), ("anthropic/claude-haiku-4-5", "--base-url"),
+    ("anthropic/claude-haiku-4-5", "ANTHROPIC_BASE_URL"),
+])  # fmt: skip
+def test_a_key_named_for_the_run_that_the_proxy_quotes_is_not_in_the_log(kilo_config, proxy, tmp_path, monkeypatch, model, address_in):
+    """The Kilo Gateway's client takes only an https address, which the stand-in hasn't got, so it is pointed there afterwards."""
+    given = "https://proxy.example.com/v1" if model.startswith("kilo/") else proxy.url
+    if address_in != "--base-url":
+        monkeypatch.setenv(address_in, proxy.url.removesuffix("/v1"))
+    proxy.refused.append(KEY)
+
+    answering = docker_model.answering_model(model, model, "COMPANY_LLM_KEY", given if address_in == "--base-url" else None)
+    if model.startswith("kilo/"):
+        answering.api.client.base_url = proxy.url
+    eval(Task(), model=answering, log_dir=str(tmp_path / "logs"), log_format="json", display="none")
+
+    [log] = (tmp_path / "logs").glob("*.json")
+    assert "Key [redacted] may not use this model" in log.read_text()
+    assert KEY not in log.read_text()
+
+
+@pytest.mark.parametrize("model, provider, named", [
+    ("company/model-a", "company", None), ("openai/gpt-5.2", "openai", "COMPANY_LLM_KEY"),
+])  # fmt: skip
+def test_a_key_is_still_left_out_of_the_error_after_inspect_renews_its_client(kilo_config, proxy, model, provider, named):
+    """Inspect closes the client and makes another after some refusals."""
+    if not named:
+        kilo_config(company=company(proxy.url))
+    answering = docker_model.answering_model(model, model, named, named and proxy.url, None if named else docker_model.own_provider(model))
+    proxy.refused.append(KEY)
+
+    async def renew_and_ask() -> None:
+        await answering.api.aclose()
+        answering.api.initialize()
+        await answering.generate("ping")
+
+    with pytest.raises(Exception, match=r"Key \[redacted\] may not"):
+        asyncio.run(renew_and_ask())
+
+
+@pytest.mark.parametrize("npm", ["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic"])
+def test_a_key_that_the_proxy_quotes_in_an_answer_is_not_in_the_log(kilo_config, proxy, tmp_path, monkeypatch, npm):
+    """Some proxies send an error with the status of a success."""
+    kilo_config(company=company(proxy.url, npm=npm))
+    for path, answer in ANSWERS.items():
+        monkeypatch.setitem(ANSWERS, path, json.loads(json.dumps(answer).replace("PONG", f"Key {KEY} is out of credit")))
+    monkeypatch.setitem(globals(), "STREAMED_MESSAGE", STREAMED_MESSAGE.replace("PONG", f"Key {KEY} is out of credit"))
+    answering = docker_model.answering_model("company/model-a", "company/model-a", None, None, docker_model.own_provider("company/model-a"))
+
+    eval(Task(), model=answering, log_dir=str(tmp_path / "logs"), log_format="json", display="none")
+
+    [log] = (tmp_path / "logs").glob("*.json")
+    assert "Key [redacted] is out of credit" in log.read_text()
+    assert KEY not in log.read_text()
+
+
+@pytest.mark.parametrize("npm, variable", [("@ai-sdk/openai-compatible", "OPENAI_CUSTOM_HEADERS"), ("@ai-sdk/openai", "OPENAI_CUSTOM_HEADERS"), ("@ai-sdk/anthropic", "ANTHROPIC_CUSTOM_HEADERS")])
+def test_the_companys_proxy_isnt_sent_headers_meant_for_another_provider(kilo_config, proxy, monkeypatch, npm, variable):
+    """The vendors' own clients add these, and a local Kilo run doesn't."""
+    monkeypatch.setenv(variable, "x-other-gateway: another-gateways-key\nx-proxy-key: another-gateways-key")
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-1")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "project-1")
+    kilo_config(company=company(proxy.url, npm=npm))
+
+    ask("company/model-a")
+
+    [call] = proxy.seen
+    assert call.headers["x-proxy-key"] == KEY
+    assert not {"x-other-gateway", "openai-organization", "openai-project"} & {name.lower() for name in call.headers}
+
+
+def test_a_header_from_a_variable_that_the_proxy_quotes_is_redacted(kilo_config, proxy, monkeypatch):
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Team: Platform\nx-gateway-key: another-gateways-key\nnot a header")
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "x-corp-auth: a-corporate:key")
+    proxy.refused.append("another-gateways-key")
+
+    with pytest.raises(Exception, match=r"Key \[redacted\] may not"):
+        ask("openai/gpt-5.2", api_key_env="COMPANY_LLM_KEY", base_url=proxy.url)
+    assert {"another-gateways-key", "a-corporate:key"} <= set(docker_secrets())
+    assert "Platform" not in docker_secrets()
+
+
+@pytest.mark.parametrize("model_id", ["claude-haiku-4-5", "team/claude-haiku-4-5"])
+def test_an_anthropic_proxy_at_base_url_is_asked_for_all_of_the_models_name(kilo_config, proxy, model_id):
+    ask(f"anthropic/{model_id}", api_key_env="COMPANY_LLM_KEY", base_url=proxy.url)
+
+    assert proxy.seen[0].model == model_id
+
+
+def test_a_subagents_provider_is_reached_with_its_own_key_and_not_the_runs(kilo_config, proxy, monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team-0123456789")
+    kilo_config(company=company(proxy.url))
+
+    assert ask("company/model-a", run_model="openai/gpt-5.2", api_key_env="TEAM_KEY", base_url="https://o.example.com/v1") == "PONG"
+
+    assert proxy.seen[0].headers["x-proxy-key"] == KEY
+    assert "sk-team-0123456789" not in str(proxy.seen[0].headers)
+
+
+def test_the_kilo_gateways_own_settings_in_the_config_are_left_to_the_gateway(kilo_config, monkeypatch):
+    monkeypatch.setenv("KILO_API_KEY", "a-gateway-key")
+    kilo_config(kilo={"options": {"headers": {"X-Team": "Platform"}}})
+
+    assert docker_model.own_provider("kilo/openai/gpt-5.2") is None
 
 
 def test_a_space_around_a_key_is_left_out(kilo_config, proxy, monkeypatch):
@@ -338,6 +446,8 @@ def test_a_provider_the_config_says_nothing_about_connecting_to_is_left_to_inspe
     (company("https://me:pw@p.example.com/v1"), {}, "company's address in your global Kilo config has a user, password or key in it"),
     (company("https://p.example.com/{env:COMPANY_LLM_KEY}/v1"), {}, "company's address in your global Kilo config has a user, password or key in it"),
     (company(), {"COMPANY_LLM_KEY": "a-key\nof-two-lines"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
+    (company(options={"baseURL": "https://p.example.com/v1", "apiKey": "a-key\nof-two-lines"}), {}, "a key, header or address in your global Kilo config has a line break in it"),
+    (company(options={"baseURL": "https://p.example.com/v1", "headers": {"x-key": "a-key\nof-two-lines"}}), {}, "a key, header or address in your global Kilo config has a line break in it"),
     (company(options={"baseURL": "https://p.example.com/v1", "authToken": "t", "queryParams": {"v": "1"}}), {}, "can't send company's authToken, queryParams from your global Kilo config. Run it locally."),
     (company(options={"baseURL": "https://p.example.com/v1", "organization": "o", "project": "p"}), {}, "can't send company's organization, project from"),
     (company(models={"model-a": MODEL_A | {"provider": {"npm": "@ai-sdk/google"}}}), {}, "company/model-a has a provider setting of its own in your global Kilo config"),
@@ -357,6 +467,27 @@ def test_a_provider_that_docker_mode_cant_call_stops_the_run_with_a_reason(kilo_
 
     assert says in f"{refused.value}\n"
     assert not any(secret in str(refused.value) for secret in ("pw", KEY, "a-key"))
+
+
+def test_the_containers_kilo_is_told_the_options_that_shape_a_request_and_none_that_could_hold_a_key(kilo_config):
+    shape = {"timeout": 600000, "maxTokens": 32000}
+    hold_a_key = {"apiKeys": [KEY], "extra_headers": {"x-team": KEY}, "extraHeaders": {"x-team": KEY}, "clientSecrets": [KEY], "passwords": [KEY]}
+    kilo_config(company=company(options=shape | hold_a_key, models={"model-a": MODEL_A | {"options": shape | hold_a_key}}))
+
+    told = kilo_models.container_provider("company/model-a", {"baseURL": "http://localhost:13131/v1"})["company"]
+
+    assert told["options"] == shape | {"baseURL": "http://localhost:13131/v1"}
+    assert told["models"]["model-a"]["options"] == shape
+
+
+def test_a_model_with_the_id_of_the_runs_own_is_refused_by_name(kilo_config):
+    """Kilo asks Inspect for a model by its id, so the wrong one of the two could answer."""
+    kilo_config(company=company(), other=company())
+
+    with pytest.raises(ValueError) as refused:
+        kilo_models.answer_too({}, "company/model-a", None, None, "other/model-a")
+
+    assert str(refused.value) == "Docker mode can't tell other/model-a from another of the run's models, which has the same id. Run it locally."
 
 
 def test_the_containers_kilo_is_told_of_the_models_and_nothing_about_how_to_reach_them(kilo_config):
@@ -391,13 +522,22 @@ def test_kilo_is_told_the_models_own_name_and_needs_no_public_list_for_it(kilo_c
         kilo_models.bridge_kilo_model("company/model-b")
 
 
-def test_the_run_is_recorded_as_using_the_providers_variable_and_address(kilo_config):
-    kilo_config(company=company(), anthropic={"options": {"baseURL": "https://a.example.com/v1"}})
+@pytest.mark.parametrize("address", ["{env:COMPANY_PROXY_URL}", "https://llm-proxy.example.com/a-key-in-the-path/v1"])
+def test_the_log_and_report_name_the_providers_variables_and_not_its_address(kilo_config, monkeypatch, address):
+    """A company may keep the address private, and it can have a key in its path. A local run doesn't name it either."""
+    monkeypatch.setenv("COMPANY_PROXY_URL", "https://llm-proxy.example.com/a-key-in-the-path/v1")
+    headers = {"x-proxy-key": "{env:COMPANY_LLM_KEY}", "x-route": "{env:COMPANY_ROUTE}"}
+    kilo_config(company=company(options={"baseURL": address, "headers": headers}), anthropic={"options": {"baseURL": address}})
 
-    assert targets.model_access("kilo", None, None, "company/model-a") == {
-        "api_key_env": "COMPANY_LLM_KEY", "base_url": "https://llm-proxy.example.com/v1",
+    recorded = targets.model_access("kilo", None, None, "company/model-a")
+
+    assert recorded == {"api_key_env": "COMPANY_LLM_KEY, COMPANY_ROUTE", "base_url": None, "source": "global Kilo config"}
+    assert _model_access_label("docker", recorded) == (
+        "Inspect model (Docker bridge), key from `COMPANY_LLM_KEY, COMPANY_ROUTE`, address from the global Kilo config"
+    )
+    assert targets.model_access("kilo", None, None, "anthropic/m") == {
+        "api_key_env": "ANTHROPIC_API_KEY", "base_url": None, "source": "global Kilo config",
     }
-    assert targets.model_access("kilo", None, None, "anthropic/m") == {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "https://a.example.com/v1"}
     assert targets.model_access("claude-code", None, None, "anthropic/m") == {"api_key_env": "ANTHROPIC_API_KEY", "base_url": None}
 
 
@@ -416,10 +556,11 @@ def test_a_key_written_in_the_config_is_recorded_as_no_variable_and_redacted(kil
     assert "sk-literal-0123" in docker_secrets()
 
 
-def test_the_values_of_the_variables_the_config_names_are_redacted(kilo_config):
+def test_the_values_of_the_variables_the_config_names_are_redacted(kilo_config, tmp_path):
     kilo_config(company=company())
 
     assert KEY in docker_secrets()
+    assert "another-value-of-it" in docker_secrets({"HOME": str(tmp_path), "COMPANY_LLM_KEY": "another-value-of-it"})
 
 
 @pytest.mark.parametrize("missing, npm, expected", [
@@ -444,11 +585,17 @@ def test_the_package_the_providers_format_needs_is_checked_first(kilo_config, mo
     ({"anthropic": {"options": {"headers": {"X-Team": "Platform"}}}}, {}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
     ({"anthropic": {"options": {"baseURL": "https://a.example.com/v1"}}}, {}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
 ])  # fmt: skip
-def test_a_run_whose_provider_brings_its_own_key_needs_no_other(kilo_config, tmp_path, settings, environ, expected):
+def test_a_run_whose_provider_brings_its_own_key_needs_no_other(kilo_config, tmp_path, monkeypatch, settings, environ, expected):
     kilo_config(**settings)
     model = "company/model-a" if "company" in settings else "anthropic/claude-haiku-4-5"
 
-    assert cli.missing_credential("kilo", "docker", None, {"HOME": str(tmp_path)} | environ, model=model) == expected
+    environ = {"HOME": str(tmp_path)} | environ
+    monkeypatch.setenv("HOME", "/nowhere")
+
+    assert cli.missing_credential("kilo", "docker", None, environ, model=model) == expected
+    assert cli.missing_credential("claude-code", "docker", None, environ, model="anthropic/claude-haiku-4-5") == (
+        "ANTHROPIC_API_KEY is not set; put it in .env or the environment"
+    )
 
 
 def test_a_claude_code_run_takes_nothing_from_the_kilo_config(kilo_config, monkeypatch):
@@ -470,6 +617,7 @@ def test_a_task_on_the_companys_model_is_answered_by_it(kilo_config):
     assert str(task.model) == "company/model-a"
     assert task.model.model_args == {}  # Inspect logs them
     assert (task.metadata["model"], task.metadata["kilo_cli_model"]) == ("company/model-a", "company/model-a")
+    assert task.metadata["model_access"] == {"api_key_env": "COMPANY_LLM_KEY", "base_url": None, "source": "global Kilo config"}
 
 
 def test_a_name_the_user_gave_a_providers_model_is_answered_by_that_model(kilo_config, monkeypatch):

@@ -119,4 +119,4 @@ def model_access(target: str, api_key_env: str | None, base_url: str | None, doc
         return {"api_key_env": key_variable(api_key_env), "base_url": None}
     if api_key_env or base_url:
         return {"api_key_env": api_key_env, "base_url": base_url}
-    return {"source": "global Kilo config"}
+    return {"source": inspects.GLOBAL_CONFIG}
