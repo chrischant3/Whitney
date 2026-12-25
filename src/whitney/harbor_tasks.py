@@ -25,7 +25,8 @@ HARBOR_HARNESS_PERMISSIONS = {
     "edit": "allow",
     "external_directory": "deny",
 }
-# The same in Claude Code's terms; it already keeps edits inside the project.
+# The same in Claude Code's terms. By name alone, `Read`, `Edit` and `Write` are allowed on every path on the
+# machine, so both benchmarks also build the agent with claude_stays_in_project, which refuses the rest.
 HARBOR_PERMISSIONS = {
     "kilo": HARBOR_HARNESS_PERMISSIONS,
     "claude-code": {"allow": ["Read", "Edit", "Write"], "deny": ["Bash"]},
@@ -174,6 +175,7 @@ def bigcodebench_hard_complete(
             HARBOR_PERMISSIONS,
             local_project_files=project_files,
             local_output_targets={"solution.py": HARBOR_OUTPUT_PATH},
+            claude_stays_in_project=True,
             api_key_env=api_key_env,
             base_url=base_url,
         ),

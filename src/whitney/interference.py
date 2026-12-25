@@ -112,6 +112,7 @@ def ifevalcode(
             model,
             IFEVALCODE_PERMISSIONS,
             local_project_files=project_files,
+            claude_stays_in_project=True,
             api_key_env=api_key_env,
             base_url=base_url,
         ),

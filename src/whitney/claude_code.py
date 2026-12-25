@@ -60,6 +60,9 @@ COMPOSE_FILE = Path(str(importlib.resources.files("whitney") / "sandbox" / "clau
 DOCKER_HOME = "/tmp/claude-eval-home"  # empty, and made for each run: the container's own HOME holds nothing either
 # The key Claude Code is given in the container. The real one stays with Inspect, on the host.
 BRIDGE_KEY = "sk-none"
+# Claude Code's own settings, which refuse its file tools a path outside the project in every permission mode, whatever is
+# allowed (https://code.claude.com/docs/en/permissions). An older Claude Code ignores them: reads need 2.1.257, writes 2.1.314.
+STAYS_IN_PROJECT = {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True}
 KEY_CHECK_URL = f"{capture_proxy.CLAUDE_CODE_UPSTREAM}/v1/models"  # listing models calls none, so the check costs nothing
 KEY_CHECK_TIMEOUT_SECONDS = 15
 ANTHROPIC_VERSION_HEADER = "2023-06-01"
@@ -84,6 +87,7 @@ def claude_code(
     capture_prompt: bool = False,
     thinking: bool = False,
     capture_texts: dict[str, str] | None = None,
+    stays_in_project: bool = False,
 ) -> Agent:
     """Run `claude -p` once on the sample's prompt, in the project folder.
 
@@ -118,6 +122,9 @@ def claude_code(
             in --settings), so the text is in the stream; its level stays
             Claude Code's own.
         capture_texts: what to look for in the requests (capture.texts_to_find), redacted.
+        stays_in_project: refuse Claude Code's file tools every path outside the project (STAYS_IN_PROJECT),
+            for a prompt from a downloaded dataset. An eval file's runs leave it out: what the
+            project's own rules stop is what they measure.
 
     Side effects: stores exit_code, the stream-json events, stderr,
     ended_early, permission_denials and api_key_source under RUN_STORE_KEY
@@ -145,7 +152,8 @@ def claude_code(
         raise ValueError(DOCKER_NEEDS_A_KEY)
     if execution == "docker" and local_project_files is not None:
         raise ValueError("files staged on the host can't be used in Docker mode, where the project is the container's")
-    command = _claude_command(model.removeprefix(MODEL_PREFIX), harness_permissions or {}, thinking)
+    permissions = {**(harness_permissions or {}), **(STAYS_IN_PROJECT if stays_in_project else {})}
+    command = _claude_command(model.removeprefix(MODEL_PREFIX), permissions, thinking)
     asked_for = asked("claude-code", harness_permissions or {})
     told = f"--settings {json.dumps(capture.CLAUDE_CODE_THINKING)}"
     watch = capture.watch_for(capture_prompt, thinking, capture_texts, told, model)
@@ -248,7 +256,7 @@ def key_refused(key: str) -> bool:
     return False
 
 
-def _claude_command(model_id: str, harness_permissions: dict[str, list[str]], thinking: bool) -> list[str]:
+def _claude_command(model_id: str, harness_permissions: dict[str, list[str] | bool], thinking: bool) -> list[str]:
     # A skill or a fixture can bring hooks of its own, which run commands on this machine with the API key in reach.
     settings = {"permissions": harness_permissions, "disableAllHooks": True, **(capture.CLAUDE_CODE_THINKING if thinking else {})}
     return [

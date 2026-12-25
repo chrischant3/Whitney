@@ -53,6 +53,7 @@ def build_agent(
     thinking: bool = False,
     capture_texts: dict[str, str] | None = None,
     timeout: int | None = None,
+    claude_stays_in_project: bool = False,
 ) -> Agent:
     """The agent that runs `target`'s harness on `model`.
 
@@ -68,6 +69,9 @@ def build_agent(
             Each is passed on only when set, so a run without them builds
             the agent, and logs its arguments, as it always did.
         timeout: seconds before either agent's run is stopped; None leaves its default (target_names.DEFAULT_TIMEOUT).
+        claude_stays_in_project: claude-code only: refuse its file tools every path outside the project
+            (the claude_code agent's stays_in_project). It changes nothing for kilo, whose own
+            grant says so with `external_directory: deny`.
         Other arguments are passed through to the kilo or claude_code agent.
 
     Raises:
@@ -88,6 +92,7 @@ def build_agent(
             # given only for Docker, so a local run builds the agent as it always did.
             **({"api_key_env": api_key_env, "execution": execution} if execution == "docker"
                else {"api_key_env": key_variable(api_key_env)}),
+            **({"stays_in_project": True} if claude_stays_in_project else {}),
             **watched,
         )
     return kilo(

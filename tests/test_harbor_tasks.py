@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_benchmark_file_access import GRANT, STAYS_IN, built, fake_claude, permissions_given
 
 from whitney.harbor_cache import file_digests
 from whitney.harbor_tasks import bigcodebench_hard_complete
@@ -709,3 +710,11 @@ def test_only_the_first_five_changed_files_are_named(tmp_path):
         (tmp_path / f"file-{number}").write_text("x")
     with pytest.raises(CacheIntegrityError, match=r": file-0, file-1, file-2, file-3, file-4 \(6 in all\)\. These"):
         check_unchanged(tmp_path, digests)
+
+
+def test_a_harbor_prompt_cannot_have_claude_code_read_or_write_outside_the_project(tmp_path, built, permissions_given):
+    dataset = tmp_path / "dataset"
+    write_task(dataset)
+    load(dataset, target="claude-code", model="anthropic/claude-haiku-4-5")
+
+    assert permissions_given(built[0]) == GRANT | STAYS_IN
