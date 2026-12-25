@@ -41,16 +41,13 @@ from rich.traceback import Traceback
 FIRST_CATCHES = FIRST_SECONDS = 0.02
 
 _draw = Traceback.__init__
+# Which of mutmut's runs this is: "stats", "" for the clean run, "fail", or a mutant's name. None outside mutmut.
+_run: str | None = None
 _record: Path | None = None  # what caught this function's mutants: {test: [mutants caught, seconds spent]}
 _seconds: defaultdict[str, float] = defaultdict(float)  # by test, in this run
 _failed: list[pytest.TestReport] = []  # in this run
 _shared: dict = {}  # each shared fixture's setup: the functions it reached, and how long it took
 _usual: defaultdict[str, float] = defaultdict(float)  # by test, what it took in the clean run, with all its setup
-
-
-def _run() -> str | None:
-    """Which of mutmut's runs this is: "stats", "" for the clean run, "fail", a mutant's name; None outside mutmut."""
-    return os.environ.get("MUTANT_UNDER_TEST")
 
 
 def _read(record: Path) -> dict[str, tuple[float, float]]:
@@ -66,11 +63,14 @@ def _read(record: Path) -> dict[str, tuple[float, float]]:
 
 
 def pytest_sessionstart(session) -> None:
-    """In mutmut's runs, draw a traceback with each frame's file and line but not its code, for files in mutmut's folder.
+    """Note which run this is, now, as a test can clear the environment. In mutmut's runs, draw a traceback with
+    each frame's file and line but not its code, for files in mutmut's folder.
 
     To show a few lines of a file, rich copies the rest of it once for every line before them.
     """
-    if _run() is None:
+    global _run
+    _run = os.environ.get("MUTANT_UNDER_TEST")
+    if _run is None:
         return
     folder = str(session.config.rootpath)
 
@@ -84,13 +84,13 @@ def pytest_sessionstart(session) -> None:
 def pytest_collection_modifyitems(config, items) -> None:
     """Order a mutant's tests by the mutants of its function each has caught per second; ties keep mutmut's order."""
     global _record
-    if _run() == "fail":
+    if _run == "fail":
         from mutmut.state import state
 
         reach_a_function = set().union(*state().tests_by_mangled_function_name.values())
         items.sort(key=lambda item: item.nodeid not in reach_a_function)
         return
-    function, _, number = (_run() or "").rpartition("__mutmut_")
+    function, _, number = (_run or "").rpartition("__mutmut_")
     if not number.isdigit():
         return
     _seconds.clear()  # mutmut forks each mutant's run from the process that did its own runs
@@ -113,7 +113,7 @@ def pytest_runtestloop(session) -> bool | None:
     This process runs a share because mutmut forks every mutant's from it, so what its tests import is ready for
     them all. It reports a forked share's failures as its own.
     """
-    if _run() != "" or session.config.option.collectonly or session.testsfailed:
+    if _run != "" or session.config.option.collectonly or session.testsfailed:
         return None
     if "inspect_ai" in sys.modules:
         # Inspect imports this for its first run in a process, thousands of modules with it. Once here is enough.
@@ -195,7 +195,7 @@ def pytest_runtest_logreport(report) -> None:
         _failed.append(report)
     if _record is not None:
         _seconds[report.nodeid] += report.duration
-    elif _run() == "":
+    elif _run == "":
         _usual[report.nodeid] += report.duration
 
 
@@ -218,7 +218,7 @@ def pytest_sessionfinish() -> None:
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_makereport(item, call) -> None:
     """In mutmut's stats run, add a test's setup to the time of its call, the only part mutmut counts."""
-    if _run() == "stats":
+    if _run == "stats":
         _seconds[item.nodeid] += call.duration
         if call.when == "call":
             call.duration = _seconds[item.nodeid]
@@ -227,7 +227,7 @@ def pytest_runtest_makereport(item, call) -> None:
 @pytest.hookimpl(wrapper=True)
 def pytest_fixture_setup(fixturedef):
     """In mutmut's stats and clean runs, note which functions a shared fixture's setup reaches, and how long it takes."""
-    if fixturedef.scope == "function" or _run() not in ("stats", ""):
+    if fixturedef.scope == "function" or _run not in ("stats", ""):
         return (yield)
     from mutmut.state import state
 
@@ -246,12 +246,12 @@ def pytest_fixture_setup(fixturedef):
 def pytest_runtest_teardown(item) -> None:
     """Put a shared fixture's setup down to every test that uses it, not just the first: in mutmut's stats run the
     functions it reached, and in the clean run the time it took, as any of them can be the first in a mutant's run."""
-    if _run() not in ("stats", ""):
+    if _run not in ("stats", ""):
         return
     from mutmut.state import state
 
     for fixture in item._request._fixture_defs.values():  # every one it used, asked for by name or not
         functions, seconds = _shared.get(fixture, ((), 0))
         state()._stats.update(functions)
-        if _run() == "":
+        if _run == "":
             _usual[item.nodeid] += seconds  # twice for the first, which is near enough for a first guess

@@ -276,6 +276,10 @@ def shared_by_all():
 def shared_by_name():
     calls("whitney.shared_by_name.x_f")
 
+@pytest.fixture(scope="session")
+def shared_with_one_that_clears_its_environment():
+    calls("whitney.shared_by_cleared.x_f")
+
 def test_slow_setup(slow_setup): pass
 def test_quick(): calls("whitney.quick.x_f")
 def test_first(shared): calls("whitney.first.x_f")
@@ -284,6 +288,8 @@ def test_third(shared_by_all): pass
 def test_fourth(shared_by_all): pass
 def test_fifth(request): request.getfixturevalue("shared_by_name")
 def test_sixth(request): request.getfixturevalue("shared_by_name")
+def test_seventh(shared_with_one_that_clears_its_environment): pass
+def test_eighth(shared_with_one_that_clears_its_environment, monkeypatch): monkeypatch.delenv("MUTANT_UNDER_TEST")
 """
 RUN_STATS = """
 import json
@@ -464,5 +470,6 @@ def test_mutmut_is_told_that_every_user_of_a_shared_fixture_reaches_what_it_runs
     assert tests["whitney.shared.x_f"] == ["tests/test_it.py::test_first", "tests/test_it.py::test_second"]
     assert tests["whitney.shared_by_all.x_f"] == ["tests/test_it.py::test_fourth", "tests/test_it.py::test_third"]
     assert tests["whitney.shared_by_name.x_f"] == ["tests/test_it.py::test_fifth", "tests/test_it.py::test_sixth"]
+    assert tests["whitney.shared_by_cleared.x_f"] == ["tests/test_it.py::test_eighth", "tests/test_it.py::test_seventh"]
     assert tests["whitney.first.x_f"] == ["tests/test_it.py::test_first"]
     assert tests["whitney.quick.x_f"] == ["tests/test_it.py::test_quick"]
