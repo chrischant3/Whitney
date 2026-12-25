@@ -87,8 +87,8 @@ KILO_PERMISSION = "permission"
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
 # {a,b} the same way, and refuses the rest of node-glob's syntax rather than stage other files than
 # Kilo would read: extglobs such as !(a), ranges such as {1..3}, a brace group without a comma,
-# [^...], [:class:], backslash escapes and a leading !.
-UNEXPANDED_GLOB = re.compile(r"^!|[!@+*?]\(|\{[^{},]*\}|\{[^{}]*\.\.[^{}]*\}|\[\^|\[:|\\")
+# [^...], [:class:], backslash escapes and a leading !. A {file:...} is refused with them, also with a comma in it.
+UNEXPANDED_GLOB = re.compile(r"^!|[!@+*?]\(|\{file:|\{[^{},]*\}|\{[^{}]*\.\.[^{}]*\}|\[\^|\[:|\\")
 GLOB_CASE_BLIND = sys.platform in ("darwin", "win32")
 ONE_DOT_CLASS = re.compile(r"\[\.(?:-\.)?\]")  # node-glob takes [.] and [.-.] for a dot, so [.][.]/x.md is ../x.md (tried on 10.3.3)
 # The claude-code loader stages what Claude Code reads, as its memory docs say
@@ -352,7 +352,7 @@ def _refuse_references(relative: str, config: dict) -> None:
             f"{relative} names an environment variable ({{env:...}}) in `{SKILLS_KEY}`, so Kilo could send its value, such as your key, "
             "to that address; write the address out"
         )
-    if _file_reference_leaves(relative, config):
+    if _file_reference_leaves(relative, json.dumps(config, ensure_ascii=False)):
         raise ValueError(f"{relative} has {{file:...}} {READS_OUTSIDE}")
 
 
@@ -427,9 +427,13 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     skills = config.get(SKILLS_KEY)
     paths = [f"{SKILLS_KEY}.{SKILL_PATHS_KEY}"] if isinstance(skills, dict) and SKILL_PATHS_KEY in skills else []
     commands = [f"{key}.{entry}" for key in COMMAND_CONFIG_KEYS for entry in _with_a_command(config, key)]
-    keys, strings = keys_and_strings(config, but_not_under=KILO_PERMISSION)
-    disguised = [key for key in keys if DISGUISED_KEY.search(key)]
-    variables = [f"{{env:{variable}}}" for string in strings for variable in VARIABLE_START.findall(string)]
+    disguised = [key for key in keys_and_strings(config, but_not_under=KILO_PERMISSION)[0] if DISGUISED_KEY.search(key)]
+    # One in `skills` is named apart: Kilo sends it to that address, so a variant can't put one there that the project names elsewhere.
+    variables = [
+        f"{{env:{variable}}}{f' in `{SKILLS_KEY}`' if key == SKILLS_KEY else ''}"
+        for key, setting in config.items() if key != KILO_PERMISSION
+        for string in keys_and_strings(setting, but_not_under=KILO_PERMISSION)[1] for variable in VARIABLE_START.findall(string)
+    ]
     loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text, config) else []
     found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands, *disguised, *variables, *loose]
     return list(dict.fromkeys(found))
@@ -449,13 +453,14 @@ def _reads_outside(relative: str, text: str) -> list[str]:
     if relative.casefold() not in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS) or not isinstance(config := parse_jsonc(text), dict):
         return []
     instructions = ["instructions"] if any(_instruction_leaves(entry) for entry in instructions_in(config)) else []
-    return instructions + (["{file:...}"] if _file_reference_leaves(relative, config) else [])
+    leaves = any(_file_reference_leaves(relative, written) for written in (text, json.dumps(config, ensure_ascii=False)))
+    return instructions + (["{file:...}"] if leaves else [])
 
 
 def _instruction_leaves(pattern: str) -> bool:
-    """True if an `instructions` entry names a path outside the project, or has too many alternatives to tell."""
+    """True if an `instructions` entry names a path outside the project, or can't be judged, as Kilo would fill it in or it has too many alternatives."""
     try:
-        return any(_leaves_the_project(path) for path in (pattern, *_expand_braces(pattern)))
+        return bool(REFERENCE_START.search(pattern)) or any(_leaves_the_project(path) for path in (pattern, *_expand_braces(pattern)))
     except _TooManyAlternatives:
         return True
 
@@ -466,13 +471,12 @@ def _leaves_the_project(path: str) -> bool:
     return path.startswith("~") or Path(path).is_absolute() or ".." in parts
 
 
-def _file_reference_leaves(relative: str, config: dict) -> bool:
-    """True if a {file:path} in the Kilo config `relative` names a file outside the project. Kilo takes the path from the config's own folder.
+def _file_reference_leaves(relative: str, text: str) -> bool:
+    """True if a {file:path} in `text`, of the Kilo config `relative`, names a file outside the project. Kilo takes the path from the config's own folder.
 
     Read from the text, as Kilo does, with and without its variables: `{fi{env:NOT_SET}le:/x}` is a {file:/x} once Kilo has filled
     in the variable. A path that holds a variable can't be judged, so it counts as outside.
     """
-    text = json.dumps(config, ensure_ascii=False)
     paths = [path.strip() for view in (text, VARIABLE.sub("", text)) for path in FILE_PATH.findall(view)]
     return any(
         path.startswith("~") or VARIABLE_START.search(path)
