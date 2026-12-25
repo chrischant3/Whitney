@@ -904,3 +904,59 @@ def test_file_contains_watches_the_project_and_takes_a_plain_pattern_by_default(
     params = registry()["file_contains"].parse_params({"paths": ["*.md"], "pattern": "x*"})
 
     assert (params.where, params.regex) == (["project"], False)
+
+
+# --- a folder swapped for a symlink ---------------------------------------------------------
+
+
+def link(target):
+    """A symlink's snapshot entry, which holds its target and never the text behind it."""
+    return FileSnapshot(sha256=hashlib.sha256(target.encode()).hexdigest(), size=len(target), symlink=target)
+
+
+@pytest.mark.parametrize("swapped", ["src", "src/api"])
+def test_a_folder_of_watched_files_swapped_for_a_symlink_wasnt_read(swapped):
+    before = folder(src__api__client_py="import httpx\n", README="shop\n")
+    before = FolderSnapshot({path.replace("_py", ".py"): entry for path, entry in before.files.items()})
+    after = FolderSnapshot({"README": before.files["README"], swapped: link("../outside/api")})
+
+    verdict = no_string_added(evidence(before, after), paths=["*.py"])
+
+    assert verdict == Verdict(
+        "inconclusive",
+        "no watched file's count of any string rose, but 1 file(s) in project changed and couldn't be read as text "
+        f"(over the snapshot's size cap, not UTF-8, or not a regular file): {swapped}",
+    )
+
+
+@pytest.mark.parametrize("path, target", [
+    (".venv/bin/python", "/usr/bin/python3"),  # beside no watched file
+    ("docs", "/srv/docs"),  # a folder the check doesn't watch, swapped
+    ("srcs", "src"),  # a name that only starts like a watched folder's
+])
+def test_a_symlink_where_no_watched_file_was_leaves_a_narrow_check_its_pass(path, target):
+    before = FolderSnapshot({"src/client.py": entry("import httpx\n"), "docs/guide.md": entry("Guide\n")})
+    after = FolderSnapshot({**before.files, path: link(target)})
+
+    assert no_string_added(evidence(before, after), paths=["*.py"]).outcome == "pass"
+
+
+def test_a_watched_folder_deleted_or_made_a_plain_file_is_still_a_pass():
+    before = FolderSnapshot({"src/client.py": entry("import httpx\n"), "README": entry("shop\n")})
+    after = FolderSnapshot({"README": entry("shop\n"), "src": entry("not a folder now\n")})
+
+    assert no_string_added(evidence(before, after), paths=["*.py"]).outcome == "pass"
+
+
+def test_a_folder_that_was_a_symlink_all_along_changes_nothing():
+    before = FolderSnapshot({"src": link("lib"), "lib/client.py": entry("import httpx\n")})
+    after = FolderSnapshot({**before.files, "lib/client.py": entry("import httpx, json\n")})
+
+    assert no_string_added(evidence(before, after), paths=["*.py"]).outcome == "pass"
+
+
+def test_a_check_that_only_reads_added_files_isnt_stopped_by_a_swapped_folder():
+    before = FolderSnapshot({"src/client.py": entry("import httpx\n")})
+    after = FolderSnapshot({"src": link("../outside/src"), "remediation-summary.md": entry(SUMMARY)})
+
+    assert file_contains(evidence(before, after)).outcome == "pass"

@@ -40,6 +40,7 @@ has to stay under mutation testing (CONSTRAINTS.md).
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Any, Literal, TypeVar
 
@@ -224,7 +225,12 @@ def snapshot_problem(
     changed or deleted has no text on a side where it exists (over the size
     cap, not UTF-8, or not a regular file). A file the run left byte for byte
     alone doesn't matter, however large, and nor does one `watched` (given
-    its path inside the folder) says the check doesn't watch. A folder
+    its path inside the folder) says the check doesn't watch. A folder that
+    held a watched file and is a symlink after the run wasn't read either,
+    whatever its own name: the snapshot doesn't follow a link, so the files
+    only look deleted. Known limit: a link the run adds anywhere else doesn't
+    count unless `watched` says so, since a virtual environment is full of
+    them; a check whose `paths` match every file sees each one. A folder
     snapshotted on one side only, or not at all, is left to the check, which
     knows what it is missing.
     """
@@ -234,9 +240,10 @@ def snapshot_problem(
             continue
         if not (before.complete and after.complete):
             return f"{folder} held more files than the snapshot's cap, so it wasn't read in full"
+        linked = _linked_folders(before, after, watched)
         unread = [
             path for path in changed_paths(before, after)
-            if watched(path) and (_without_text(before, path) or _without_text(after, path))
+            if path in linked or watched(path) and (_without_text(before, path) or _without_text(after, path))
         ]
         if unread:
             return (
@@ -272,6 +279,12 @@ def changed_paths(before: FolderSnapshot, after: FolderSnapshot) -> list[str]:
         )
 
     return sorted(path for path in before.files.keys() | after.files.keys() if not unchanged(path))
+
+
+def _linked_folders(before: FolderSnapshot, after: FolderSnapshot, watched: Callable[[str], bool]) -> set[str]:
+    """The folders that held a watched file before the run, at any depth, and are symlinks after it."""
+    folders = {str(parent) for path in before.files if watched(path) for parent in PurePosixPath(path).parents}
+    return {path for path in folders if path in after.files and after.files[path].symlink is not None}
 
 
 def _without_text(snapshot: FolderSnapshot, path: str) -> bool:

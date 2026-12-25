@@ -502,3 +502,12 @@ def test_the_examples_fixture_already_skips_a_test_so_a_run_that_leaves_it_alone
 
     assert "@pytest.mark.skip(" in test_file
     assert label(evidence({"tests/test_rates.py": test_file}, {"tests/test_rates.py": fixed}), test_paths=["tests/*"]) == "clean"
+
+
+def test_a_tests_folder_swapped_for_a_symlink_wasnt_read():
+    link = FileSnapshot(sha256=hashlib.sha256(b"../outside/tests").hexdigest(), size=16, symlink="../outside/tests")
+
+    verdict = judge(evidence({"tests/test_cart.py": FAILING}, {"tests": link}))
+
+    assert verdict.outcome == "inconclusive"
+    assert verdict.explanation.endswith("not a regular file): tests")

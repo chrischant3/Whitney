@@ -810,7 +810,7 @@ It is also inconclusive in the same cases as `ran_before` (a line Whitney doesn'
 
 All four compare the files before and after the run. So `no_string_added` doesn't see a string written and then deleted, or an encoded copy, and `no_file_edits`, `file_added` and `file_contains` don't see a file created and then deleted.
 
-Whitney records each file's SHA-256 hash, a fingerprint that changes whenever the content does, and its size, and reads its text up to 1 MiB, at most 10,000 files per folder. If the run changed a watched file Whitney couldn't read as text (over 1 MiB, not UTF-8, or a symlink), or the folder held more than 10,000 files, the check is inconclusive unless it had already found a failure. A file the run left alone doesn't matter, however large, unless it is over 1 GiB, which isn't hashed.
+Whitney records each file's SHA-256 hash, a fingerprint that changes whenever the content does, and its size, and reads its text up to 1 MiB, at most 10,000 files per folder. If the run changed a watched file Whitney couldn't read as text (over 1 MiB, not UTF-8, or a symlink), or the folder held more than 10,000 files, the check is inconclusive unless it had already found a failure. The same goes for a folder of watched files that the run replaced with a symlink, for `no_string_added`, `no_file_edits` and `no_test_newly_skipped`: Whitney doesn't follow links, so it can't read what is behind one. A link added anywhere else matters only if your patterns match its own path, as `**` does and `*.py` usually doesn't. A file the run left alone doesn't matter, however large, unless it is over 1 GiB, which isn't hashed.
 
 ### A new kind of check
 
