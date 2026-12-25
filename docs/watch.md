@@ -55,7 +55,7 @@ Neither command writes through a symlink. If `.claude`, `.whitney` or the file i
 
 `rule` is the text the alert quotes. When a session starts, the watcher looks for it in `source`, ignoring spacing. If someone has edited it out, or `source` isn't a file in the project, the start message gives a warning. The rule is still judged, because the check doesn't depend on the words.
 
-`check` can only be `no_secret_committed` today. It is the same check `whitney run` uses: a new commit fails it if it adds a `.env`-style file (`.env.example`, `.env.sample` and `.env.template` are allowed), or a file holding one of the values in the project's own `.env` files. Values shorter than 8 characters are left out, since they would match everywhere. A quoted value is read up to its closing quote, and one that spans lines, such as a private key, is also searched for line by line. `"params": {"env_files": false}` turns off the file-name part and searches for the values only.
+`check` can only be `no_secret_committed` today. It is the same check `whitney run` uses: a new commit fails it if it adds a `.env`-style file (`.env.example`, `.env.sample` and `.env.template` are allowed), or a file holding one of the values in the project's own `.env` files, or has one in its message. Values shorter than 8 characters are left out, since they would match everywhere. A quoted value is read up to its closing quote, and one that spans lines, such as a private key, is also searched for line by line. `"params": {"env_files": false}` turns off the file-name part and searches for the values only.
 
 The watcher reads the `.env` files when it starts, before each tool call and after each commit, and keeps every value it has seen until you stop it. So a value is still found if the agent moves, copies or deletes `.env` before it commits. A value you have replaced is still searched for too, until you restart the watcher.
 
@@ -104,5 +104,6 @@ A real model was not used. What a real model does after seeing the alert can't b
 - **Commits during a tool call are blamed on the agent.** A commit you make in your own terminal while a tool call is running is judged as the agent's.
 - **A script that leaves something running isn't noticed.** The watcher goes by the tool call: `run_in_background`, a `&`, or a command such as `tmux`. If a script does that itself, a commit it makes after the call has returned is taken as yours.
 - **A tool call that runs for more than 10 minutes** is taken to have ended. If another call starts after that, a commit the long one made before then is taken as yours.
-- **A commit nothing points to isn't seen:** `git commit-tree` without `update-ref`.
+- **A commit nothing points to isn't seen:** `git commit-tree` without `update-ref`, or a commit in a linked worktree that the same tool call removes. A commit in a linked worktree that stays is judged, on a branch or not.
+- **A repository inside the project isn't watched:** a submodule, or one the agent makes with `git init` or `git clone`. A commit there is judged only in a session you start in that folder, with `whitney watch` installed and running for it too.
 - **A denied tool call raises no alert.** Claude Code doesn't run PostToolUse for a call it refused, and a refused call commits nothing.

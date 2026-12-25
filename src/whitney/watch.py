@@ -31,7 +31,8 @@ the watcher started. An alert quotes the rule and its source file, says what the
 check found and in which tool call, and never holds a secret's value.
 
 Known limits: a commit no ref or reflog reaches (git commit-tree with no
-update-ref) isn't seen; a commit the person makes while a tool call is running
+update-ref, or one in a linked worktree the same call removes) isn't seen, nor
+is one in another repository inside the project; a commit the person makes while a tool call is running
 is judged as the agent's; a commit from something a script left running, where
 the tool call doesn't show it (_left_running), is taken as the person's; Unix
 only (the socket); Claude Code only (Kilo is the next step, through a plugin).
@@ -341,6 +342,8 @@ class Repo:
         self.env.update(GIT_ENV | NO_FETCH_ENV)
         try:
             self.git_dir = Path(self.git("rev-parse", "--absolute-git-dir").decode().strip())
+            # The main worktree's, which the linked ones' are in; git gives it from the folder it runs in.
+            self.common_dir = self.project / self.git("rev-parse", "--git-common-dir").decode().strip()
         except WatchError:
             raise WatchError(f"{project} isn't in a git repository, so commits can't be watched") from None
 
@@ -358,16 +361,17 @@ class Repo:
         return done.stdout
 
     def fingerprint(self) -> tuple:
-        """Something that changes whenever a commit is made: the refs, the HEAD file, and HEAD's reflog's size and time.
+        """Something that changes whenever a commit is made: the refs, the HEAD file, HEAD's reflog's size and time, and both for every other worktree.
 
         The HEAD file names the commit on a detached HEAD, which no ref does;
         the reflog changes on a commit even where the refs end as they began.
         """
         refs = self.git("for-each-ref", "--format=%(objectname) %(refname)")
-        head = (self.git_dir / "HEAD").read_bytes()
-        log = self.git_dir / "logs" / "HEAD"
-        reflog = (log.stat().st_size, log.stat().st_mtime_ns) if log.exists() else ()
-        return refs, head, reflog
+        others = []
+        for git_dir in (self.common_dir, *sorted(self.common_dir.glob("worktrees/*"))):
+            with contextlib.suppress(OSError):  # a worktree can be removed meanwhile
+                others.append(_head(git_dir))
+        return refs, *_head(self.git_dir), others
 
     def commits(self) -> set[str]:
         """Every commit a ref, HEAD or a reflog reaches."""
@@ -393,23 +397,34 @@ class Repo:
             result[sha] = None
             if size.isdigit() and int(size) <= MAX_BLOB_BYTES:
                 small.append(sha)
-        out = io.BytesIO(self.git("cat-file", "--batch", stdin="".join(f"{s}\n" for s in small).encode()))
+        return result | self.contents(small)
+
+    def contents(self, shas: Iterable[str]) -> dict[str, bytes]:
+        """The content of each object, all of which the repository has."""
+        out = io.BytesIO(self.git("cat-file", "--batch", stdin="".join(f"{s}\n" for s in shas).encode()))
+        found = {}
         while header := out.readline():
             sha, _, size = header.decode().split()
-            result[sha] = out.read(int(size))
+            found[sha] = out.read(int(size))
             out.readline()  # the line end after it
-        return result
+        return found
+
+
+def _head(git_dir: Path) -> tuple[bytes, tuple]:
+    """A worktree's HEAD file, and its reflog's size and time."""
+    log = git_dir / "logs" / "HEAD"
+    return (git_dir / "HEAD").read_bytes(), (log.stat().st_size, log.stat().st_mtime_ns) if log.exists() else ()
 
 
 def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> GitState:
     """The git state no_secret_committed judges, for `commits` alone: what they added, and where a secret is.
 
-    A hit names the commit, the file and which .env value it holds, never the
-    value. One name's values (_numbered) in one file are one hit.
+    A hit names the commit, the file, or the commit's message, and which .env
+    value it holds, never the value.
     """
     files: set[str] = set()
     places: dict[str, list[str]] = {}
-    hits, problems = [], []
+    hits, problems, read = [], [], []
     for commit in commits:
         try:
             introduced = repo.introduced(commit)
@@ -419,6 +434,10 @@ def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> Git
         for path, blob in introduced:
             files.add(path)
             places.setdefault(blob, []).append(f"{commit[:12]}:{path}")
+        read.append(commit)
+    for commit, content in (repo.contents(read) if secrets else {}).items():
+        message = content.partition(b"\n\n")[2]  # not the author's name and address above it, which are in every commit they make
+        hits += [f"{commit[:12]}: commit message ({label})" for label in _held(message, secrets)]
     blobs = list(places) if secrets else []
     for start in range(0, len(blobs), SEARCHED_TOGETHER):
         group = blobs[start : start + SEARCHED_TOGETHER]
@@ -433,8 +452,13 @@ def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> Git
                 if data is None:
                     problems.append(f"{place} is over {MAX_BLOB_BYTES} bytes or not in the local repository, so it wasn't searched for secrets")
                     continue
-                hits += [f"{place} ({label.partition(' #')[0]})" for label, value in sorted(secrets.items()) if value.encode() in data]
-    return GitState(commits=len(commits), files=files, hits=list(dict.fromkeys(hits)), problems=problems, searched=set(secrets.values()))
+                hits += [f"{place} ({label})" for label in _held(data, secrets)]
+    return GitState(commits=len(commits), files=files, hits=hits, problems=problems, searched=set(secrets.values()))
+
+
+def _held(data: bytes, secrets: Mapping[str, str]) -> list[str]:
+    """The labels of the `secrets` in `data`. One name's values (_numbered) are one label."""
+    return list(dict.fromkeys(label.partition(" #")[0] for label, value in sorted(secrets.items()) if value.encode() in data))
 
 
 class Watcher:

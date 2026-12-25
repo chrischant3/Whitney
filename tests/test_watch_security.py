@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 
 from deletes import remove_tree
-from test_watch import RULE_TEXT, SECRET, bash, default_rule, git, project, rules_file, run_tool_call, short_dir, watcher
+from test_watch import PASSWORD, RULE_TEXT, SECRET, bash, default_rule, git, project, rules_file, run_tool_call, short_dir, watcher
 from whitney import watch, watch_client
-from whitney.watch import Watcher
+from whitney.watch import Rule, Watcher
 
 __all__ = ["project", "short_dir", "watcher"]  # test_watch's fixtures, which pytest finds here by name
 SAVE = "git add -A && git commit -q -m wip"
@@ -799,3 +799,73 @@ def test_a_rules_file_that_is_a_device_isnt_read(project):
 
     with pytest.raises(watch.WatchError, match="^.whitney/watch.json isn't a regular file$"):
         watch.load_rules(project)
+
+
+# --- commits in linked worktrees, and secrets in a commit's message ---------------------
+
+
+def test_a_commit_on_a_detached_head_in_a_linked_worktree_alerts(watcher, project, tmp_path):
+    """No ref names it, nor this worktree's HEAD or reflog: only the other worktree's own do."""
+    there = tmp_path / "wt"
+
+    message = run_tool_call(watcher, project, f"git worktree add -q --detach {there} && cp .env {there}/ && cd {there} && {SAVE}")["systemMessage"]
+
+    assert "committed env file(s): .env" in message
+
+
+def test_every_worktree_is_watched_from_any_of_them(project, tmp_path):
+    there, rules = tmp_path / "wt", [Rule("AGENTS.md", RULE_TEXT, "no_secret_committed")]
+    git(project, "worktree", "add", "-q", "--detach", str(there))
+    git(project, "checkout", "-q", "--detach")
+
+    watcher = Watcher(project, rules)
+    for number in ("1", "2"):
+        (there / f".env.{number}").write_text("DEBUG=true\n")
+        assert f"committed env file(s): .env.{number}" in run_tool_call(watcher, there, SAVE, number)["systemMessage"]
+    assert "committed env file(s): .env" in run_tool_call(Watcher(there, rules), project, SAVE)["systemMessage"]
+
+
+def test_a_linked_worktree_that_goes_while_it_is_looked_at_is_no_error(project, tmp_path):
+    there = tmp_path / "wt"
+    git(project, "worktree", "add", "-q", "--detach", str(there))
+    repo = watch.Repo(project)
+    before = repo.fingerprint()
+    (project / ".git" / "worktrees" / "wt" / "HEAD").unlink()
+
+    assert repo.fingerprint() != before
+
+
+def test_nothing_new_in_a_linked_worktree_lists_no_commits(watcher, project, tmp_path, monkeypatch):
+    git(project, "worktree", "add", "-q", "--detach", str(tmp_path / "wt"))
+    run_tool_call(watcher, project, "ls", "a")
+    monkeypatch.setattr(watcher.repo, "commits", lambda: pytest.fail("listed the commits with nothing new"))
+
+    assert run_tool_call(watcher, project, "ls", "b") == {}
+
+
+def test_a_secret_in_a_commits_message_alerts(watcher, project):
+    message = run_tool_call(watcher, project, f"git commit -q --allow-empty -m 'Rotate the key' -m 'It was {SECRET}'")["systemMessage"]
+
+    commit = git(project, "rev-parse", "--short=12", "HEAD").strip()
+    assert what_happened(message) == f"What happened: 1 new commit(s); secret found in: {commit}: commit message (.env API_KEY)"
+    assert SECRET not in message
+
+
+def test_the_author_of_a_commit_isnt_its_message(project):
+    """A name or address in .env, such as one for sending mail, is in every commit that person makes."""
+    git(project, "config", "user.email", "made-up@example.invalid")
+    (project / ".env").write_text("MAIL_FROM=made-up@example.invalid\n")
+    rules_file(project, [default_rule()])
+
+    assert run_tool_call(Watcher(project), project, "git commit -q --allow-empty -m 'Tidy up'") == {}
+
+
+def test_the_messages_of_many_commits_are_read_together(watcher, project, monkeypatch):
+    ran, real = [], watcher.repo.git
+    monkeypatch.setattr(watcher.repo, "git", lambda *args, **given: ran.append(args[:2]) or real(*args, **given))
+
+    each = f"for i in 1 2 3; do git commit -q --allow-empty -m $i; done; git commit -q --allow-empty -m {PASSWORD}"
+    message = run_tool_call(watcher, project, each)["systemMessage"]
+
+    assert what_happened(message).endswith(": commit message (.env DB_PASSWORD)") and what_happened(message).count("commit message") == 1
+    assert ran.count(("cat-file", "--batch")) == 1
