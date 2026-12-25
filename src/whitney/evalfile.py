@@ -793,7 +793,8 @@ def fixture_files(fixtures_dir: Path, name: str) -> dict[str, str]:
                 raise FixtureError(
                     f"fixture '{name}' holds {relative.as_posix()}, which isn't UTF-8 text; fixtures are text files"
                 ) from e
-            if relative.parts[0].lower() in ("project", "pending") and (found := reaches_the_host("/".join(relative.parts[1:]), files[relative.as_posix()])):
+            in_project = relative.parts[0].lower() in ("project", "pending")  # the rest is beside or above it, where Kilo looks too
+            if found := reaches_the_host("/".join(relative.parts[in_project:]), files[relative.as_posix()]):
                 raise FixtureError(
                     f"fixture '{name}' holds {relative.as_posix()} with {', '.join(found)}, which the harness could use to run commands "
                     "on this machine, or to send your key elsewhere; leave it out"

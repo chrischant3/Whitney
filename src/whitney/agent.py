@@ -92,8 +92,8 @@ NO_REPLY_NOTE = f"[Whitney: no reply] {NO_REPLY}"  # ends the transcript of a ru
 # .claude/ instruction files, .claude/skills/ and .claude/agents/ are named, not the .claude folder: a
 # real HOME always has ~/.claude/, and a temp folder under HOME would be refused for nothing.
 INHERITED_INSTRUCTION_NAMES = (
-    *ROOT_INSTRUCTIONS, "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/AGENTS.md", "kilo.jsonc", "kilo.json", *KILO_CONFIG_DIRS,
-    *KILO_SKILL_DIRS,
+    *ROOT_INSTRUCTIONS, "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/AGENTS.md", "kilo.jsonc", "kilo.json", "opencode.jsonc", "opencode.json",
+    *KILO_CONFIG_DIRS, *KILO_SKILL_DIRS,
 )  # fmt: skip
 # The names that can be the user's own, when TMPDIR is under HOME, so the refusal doesn't lead with removing them.
 USERS_OWN = {".claude/CLAUDE.md": "the file if it isn't your own Claude Code memory"} | {

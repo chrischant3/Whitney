@@ -66,6 +66,7 @@ COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the
 OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)) for ending in ("jsonc", "json"))
 KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DIRS)
 KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
+KILO_SETTINGS_REASON = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
@@ -283,12 +284,21 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             relative = match.relative_to(root).as_posix()
             if not (_is_project_file(root, relative) and _is_safe_file(match)):
                 continue
+            if relative in config_paths:
+                continue  # staged above, without the settings that are left out of it
             if _is_secret_asset(relative):
                 left_out.append((relative, SECRET_IMPORT_REASON))
+            elif _is_kilo_settings_or_code(relative):
+                left_out.append((relative, KILO_SETTINGS_REASON))
             else:
                 files[relative] = _read_text(match)
 
     return files, sorted(set(left_out))
+
+
+def _is_kilo_settings_or_code(relative: str) -> bool:
+    name = relative.lower()  # as a Mac's disk reads it
+    return name in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS, *KILO_MCP_FILES) or name.startswith(KILO_CODE_DIRS)
 
 
 def instructions_in(config: dict) -> list[str]:
@@ -866,7 +876,7 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
     Returns:
         {name: short reason} for every name files_not_staged lists except a
         last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON,
-        SECRET_IMPORT_REASON and COMMAND_CONFIG_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
+        SECRET_IMPORT_REASON, KILO_SETTINGS_REASON and COMMAND_CONFIG_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
         UNSAFE_REASON, REST_REASON, WHOLE_REASON, NOT_UTF8_REASON, OUTSIDE_IMPORT_REASON,
         ABSOLUTE_IMPORT_REASON, ENV_IMPORT_REASON, CONFIG_IMPORT_REASON, GIT_IMPORT_REASON, SECRET_IMPORT_REASON and
         LARGE_IMPORT_REASON for claude-code.
