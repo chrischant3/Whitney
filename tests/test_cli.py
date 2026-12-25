@@ -1200,6 +1200,18 @@ def test_validate_exits_1_on_a_problem_and_0_with_only_warnings(consumer, capsys
     assert f"error: {consumer.evals / 'broken.json'}: scenarios[0].known_gap: " in capsys.readouterr().out
 
 
+def test_a_problem_that_quotes_the_projects_text_stays_on_its_own_line(consumer, capsys):
+    """CI obeys a line that starts with `::`, and a terminal the codes that erase the line above."""
+    (consumer.evals / "agents-md.json").write_text(_eval_file(source="notes\n::error::forged\x1b[2K.md"))
+
+    assert cli.main(["validate", "--project-path", str(consumer.project), "--evals-path", str(consumer.evals), "--target", "kilo"]) == 1
+
+    problem, count = capsys.readouterr().out.splitlines()
+    assert problem.startswith(f"error: {consumer.evals / 'agents-md.json'}: source: ")
+    assert "notes ::error::forged?[2K.md" in problem
+    assert count.endswith("1 problem(s), 0 warning(s)")
+
+
 def test_validate_warns_about_skill_descriptions_and_still_exits_0(consumer, capsys):
     text = "---\nname: {name}\ndescription: Write release notes for this project when asked.\n---\n# Skill\n"
     _write(consumer.project, {f".kilo/skills/{name}/SKILL.md": text.format(name=name) for name in ("notes", "changelog")})

@@ -958,11 +958,14 @@ def _constraints(args: argparse.Namespace) -> Path | None:
 
 
 def _print_findings(result: ValidationResult, stream=None) -> None:
-    """Print each problem and warning, one a line, to `stream` (default: standard output)."""
+    """Print each problem and warning, one a line, to `stream` (default: standard output).
+
+    They quote the project's own text, which mustn't start a line of its own or move the terminal's cursor.
+    """
     for problem in result.problems:
-        print(f"error: {problem}", file=stream)
+        print(f"error: {one_line(str(problem))}", file=stream)
     for warning in result.warnings:
-        print(f"warning: {warning}", file=stream)
+        print(f"warning: {one_line(str(warning))}", file=stream)
 
 
 def why_not_run(eval_file: EvalFile, target: str, checks: Mapping[str, CheckSpec]) -> str | None:
