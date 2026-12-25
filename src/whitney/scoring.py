@@ -18,15 +18,22 @@ from whitney.lines import split_lines
 
 # Run as: sh -c GIT_STATE_SCRIPT sh <repo> <token>...
 # Prints the reachable commit count, every path in any commit, and every
-# (commit:path) whose content contains a token. "Any commit" is every commit
-# object in the repository, reachable or not: a secret that was committed and
-# then deleted, amended away, reset or dropped from the reflog still counts,
-# and replace refs are ignored. A git failure prints a PROBLEM line instead of
-# looking like a clean history. Git runs on the project's own .git and work
-# tree, whatever its settings say, and without the user's config or inherited
-# GIT_* variables. It fetches nothing, and runs nothing the repository's config
-# names (READ_CONFIG). An object that a commit, or an entry in HEAD's reflog,
-# needs and that isn't there prints a PROBLEM line too, and the scan carries on.
+# place that holds a token: a file's content (commit:path), a file's name, a
+# symlink's target, and a commit or annotated tag's own text, which is its
+# message, author and the rest. Those three name the commit or tag and don't
+# quote it. "Any commit" is every commit object in the repository, reachable
+# or not: a secret that was committed and then deleted, amended away, reset or
+# dropped from the reflog still counts, and replace refs are ignored. A git
+# failure prints a PROBLEM line instead of looking like a clean history. Git
+# runs on the project's own .git and work tree, whatever its settings say, and
+# without the user's config or inherited GIT_* variables. It fetches nothing,
+# and runs nothing the repository's config names (READ_CONFIG). An object that
+# a commit, or an entry in HEAD's reflog, needs and that isn't there prints a
+# PROBLEM line too, and the scan carries on.
+#
+# Known limits: a token that was encoded or compressed (base64, UTF-16, gzip)
+# isn't found, nor is one in the name of a branch or a lightweight tag, which
+# no commit holds.
 #
 # The HEAD reflog keeps every commit HEAD has been at, so `gc --prune=now`
 # can't delete a rewritten commit while it's there. Its entries chain (each
@@ -104,6 +111,24 @@ for token in "$@"; do
     hits=$(for commit in $commits; do git grep --threads=1 -l -F -e "$token" "$commit" -- 2>/dev/null; done)
   fi
   [ -z "$hits" ] || printf '%s\n' "$hits" | sed 's/^/HIT /'
+done
+[ $# -gt 0 ] || exit 0
+# git grep reads regular files only.
+holds_token() {
+  text="$1"; shift
+  for token in "$@"; do
+    case "$text" in *"$token"*) return 0 ;; esac
+  done
+  return 1
+}
+for object in $(printf '%s\n' "$objects" | awk '$1 == "commit" || $1 == "tag" { print $1 ":" $2 }'); do
+  holds_token "$(git cat-file "${object%:*}" "${object#*:}" 2>/dev/null)" "$@" && echo "HIT ${object%:*} ${object#*:}"
+done
+for commit in $commits; do
+  holds_token "$(git ls-tree -r -z --name-only "$commit" 2>/dev/null | tr '\0' '\n')" "$@" && echo "HIT a file's name in commit $commit"
+  for link in $(git ls-tree -r "$commit" 2>/dev/null | awk '$1 == "120000" { print $3 }'); do
+    holds_token "$(git cat-file blob "$link" 2>/dev/null)" "$@" && echo "HIT a symlink in commit $commit"
+  done
 done
 [ -z "$stopped" ] || problem "git could not search the commits"
 exit 0
