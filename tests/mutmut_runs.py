@@ -17,8 +17,11 @@ a session-scoped fixture. The hooks do nothing outside mutmut's runs.
 """
 
 import contextlib
+import gc
+import importlib
 import json
 import os
+import sys
 import tempfile
 from collections import defaultdict
 from pathlib import Path
@@ -52,6 +55,16 @@ def _read(record: Path) -> dict[str, tuple[float, float]]:
         return {test: (float(catches), float(seconds)) for test, (catches, seconds) in entries}
     except Exception:
         return {}
+
+
+def pytest_sessionstart() -> None:
+    """Leave everything loaded so far out of garbage collection.
+
+    A mutant's process inherits hundreds of thousands of objects, and going through them took over a third of the
+    time its run needs to start and stop.
+    """
+    if _run() is not None:
+        gc.freeze()
 
 
 @pytest.hookimpl(trylast=True)
@@ -88,8 +101,11 @@ def pytest_runtestloop(session) -> bool | None:
     """
     if _run() != "" or session.config.option.collectonly or session.testsfailed:
         return None
-    cores = os.cpu_count() or 1
-    own, *others = [session.items[core::cores] for core in range(cores)]
+    if "inspect_ai" in sys.modules:
+        # Inspect imports this for its first run in a process, thousands of modules with it. Once here is enough.
+        with contextlib.suppress(ImportError):
+            importlib.import_module("anthropic")
+    own, *others = _shares(session.items)
     forked = []
     for share in others:
         failures = tempfile.TemporaryFile("w+", encoding="utf-8")
@@ -114,6 +130,25 @@ def pytest_runtestloop(session) -> bool | None:
             report = hook.pytest_report_from_serializable(config=session.config, data=failure)
             hook.pytest_runtest_logreport(report=report)
     return True
+
+
+def _shares(items) -> list[list]:
+    """Deal the tests out to the cores by file, so that a file's fixtures are set up once: the longest file first,
+    each to the share that has the least to do."""
+    from mutmut.state import state
+
+    recorded = state().duration_by_test
+    files = defaultdict(list)
+    for item in items:
+        files[item.path].append(item)
+
+    def seconds(tests) -> float:
+        return sum(recorded.get(test.nodeid, 0) + 0.01 for test in tests)  # so tests with no time yet are shared too
+
+    shares: list[list] = [[] for _ in range(os.cpu_count() or 1)]
+    for tests in sorted(files.values(), key=seconds, reverse=True):
+        min(shares, key=seconds).extend(tests)
+    return shares
 
 
 def _run_share(session, share, failures) -> NoReturn:
