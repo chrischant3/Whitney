@@ -15,7 +15,8 @@ import pytest
 
 TESTS = Path(__file__).resolve().parent
 # The small suites use none of pytest's add-ons, and start in half the time without them.
-ENV = os.environ | {"PYTHONPATH": str(TESTS), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+ENV = os.environ | {"PYTHONPATH": str(TESTS), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHON_CPU_COUNT": "4"}
+CORES = 4 if sys.version_info >= (3, 13) else os.cpu_count()  # older versions of Python ignore PYTHON_CPU_COUNT
 CONFTEST = """
 import mutmut_runs
 
@@ -98,11 +99,31 @@ def test_a_run_with_no_mutant_keeps_the_order_it_was_given_and_records_nothing(s
     assert not (suite.folder / "killers").exists()
 
 
-@pytest.mark.parametrize(("run", "left_out"), [("whitney.cli.x_parser__mutmut_9", True), (None, False)])
-def test_what_was_loaded_before_a_mutants_run_is_left_out_of_its_garbage_collection(suite, run, left_out):
-    (suite.folder / "test_it.py").write_text(f"import gc\ndef test_it(): assert (gc.get_freeze_count() > 0) is {left_out}\n")
+DRAWS_A_TRACEBACK = """
+import os
+from rich.console import Console
+from rich.traceback import Traceback
 
-    assert suite(run)[0] == 0
+def test_it():
+    console = Console(width=200)
+    with console.capture() as drawn:
+        try:
+            1 / 0
+        except ZeroDivisionError:
+            console.print(Traceback(suppress=["/elsewhere"]))
+    assert "in test_it" in drawn.get() and "ZeroDivisionError" in drawn.get()
+    assert ("1 / 0" in drawn.get()) == (os.environ.get("MUTANT_UNDER_TEST") is None)
+"""
+
+
+@pytest.mark.parametrize("run", [None, "stats", "", "whitney.cli.x_parser__mutmut_9"], ids=["plain", "stats", "clean", "mutant"])
+def test_a_traceback_drawn_in_mutmuts_runs_leaves_out_the_code(suite, run):
+    """Or drawing it goes through mutmut's copy of the module, tens of thousands of lines, once for every frame."""
+    (suite.folder / "test_draws.py").write_text(DRAWS_A_TRACEBACK)
+
+    code, _ = suite(run, files=["test_draws.py"])
+
+    assert code == 0, suite.printed
 
 
 # The clean run, which mutmut starts with MUTANT_UNDER_TEST empty.
@@ -123,8 +144,7 @@ def test_many(n):
 
 
 def test_the_clean_run_shares_the_files_between_the_cores_and_runs_each_test_once(suite):
-    cores = os.cpu_count()
-    names = [f"test_file{n}" for n in range(cores * 2)]
+    names = [f"test_file{n}" for n in range(CORES * 2)]
     for name in names:
         (suite.folder / f"{name}.py").write_text(MANY)
 
@@ -133,7 +153,7 @@ def test_the_clean_run_shares_the_files_between_the_cores_and_runs_each_test_onc
     assert code == 0
     ran = {path.name: path.read_text().split() for path in suite.folder.glob("process-*")}
     assert sorted(sum(ran.values(), [])) == sorted(f"{name}-{n}" for name in names for n in range(3))
-    assert len(ran) == cores
+    assert len(ran) == CORES
     for tests in ran.values():  # a file's tests stay together and in order, so they share its fixtures
         assert tests == [f"{name}-{n}" for name in dict.fromkeys(t.rpartition("-")[0] for t in tests) for n in range(3)]
     # It runs a share too, so what the tests import is ready for every mutant.
@@ -152,12 +172,14 @@ def test_what_inspect_loads_for_its_first_run_is_loaded_before_the_clean_run_is_
 
 @pytest.fixture
 def clean_run(suite):
-    """Do a clean run of `test` with two others, in mutmut's own process or in a forked one; return its exit code."""
-    def run(test: str, forked: bool) -> int:
-        (suite.folder / "test_broken.py").write_text(f"import os\nMUTMUT = os.getpid()\n\ndef test_broken(): {test}\n")
-        # mutmut's process takes the file that takes the longest, so with no times yet the one with the most tests.
-        (suite.folder / "test_others.py").write_text("def test_a(): pass\ndef test_b(): pass\n" if forked else "")
-        code, _ = suite("", files=["test_others.py", "test_broken.py"])
+    """Do a clean run in which one test does `body`, in mutmut's own process or in the last one forked; return its exit code."""
+    def run(body: str, forked: bool) -> int:
+        # With no times yet, the files with the most tests go first, a file to each core.
+        others = [f"test_others{n}.py" for n in range(CORES - 1 if forked else 0)]
+        for name in others:
+            (suite.folder / name).write_text("def test_a(): pass\ndef test_b(): pass\n")
+        (suite.folder / "test_broken.py").write_text(f"import os\nMUTMUT = os.getpid()\n\ndef test_broken(request): {body}\n")
+        code, _ = suite("", files=[*others, "test_broken.py"])
         return code
 
     return run
@@ -178,7 +200,12 @@ def test_a_test_that_fails_only_in_a_forked_process_is_not_clean(suite, clean_ru
 @pytest.mark.parametrize("status", [0, 3])
 def test_a_test_that_ends_its_process_in_the_clean_run_does_not_pass_for_clean(suite, clean_run, status):
     assert clean_run(f"os._exit({status})", forked=True) == 1
-    assert "a process running 1 of the tests ended before it had finished them" in suite.printed[-1]
+    assert "a process ended before it had finished the tests in test_broken.py" in suite.printed[-1]
+
+
+@pytest.mark.parametrize("forked", [False, True], ids=["in mutmut's process", "in a forked one"])
+def test_a_clean_run_that_stops_early_does_not_pass_for_clean_though_no_test_failed(clean_run, forked):
+    assert clean_run("request.session.shouldfail = 'out of time'", forked) == 1
 
 
 def test_a_slow_test_that_catches_mutants_does_not_keep_out_a_quick_one_not_tried_yet(suite):
@@ -270,12 +297,13 @@ print("STATS" + json.dumps([state().duration_by_test, tests]))
 """
 
 
-def _run_in_a_project(folder: Path, suite: str, code: str) -> str:
-    """Run `code` in a project that mutmut can test, whose tests are `suite`; return what it printed."""
+def _run_in_a_project(folder: Path, suite: str, code: str, other_suite: str = "") -> str:
+    """Run `code` in a project that mutmut can test, whose tests are `suite` (and `other_suite`); return what it printed."""
     tests = folder / "mutants" / "tests"
     tests.mkdir(parents=True)
     (tests / "conftest.py").write_text(CONFTEST)
     (tests / "test_it.py").write_text(suite)
+    (tests / "test_other.py").write_text(other_suite)
     (folder / "src").mkdir()
     (folder / "pyproject.toml").write_text('[tool.mutmut]\nsource_paths = ["src/"]\npytest_add_cli_args_test_selection = ["tests/"]\n')
     result = subprocess.run([sys.executable, "-c", code], cwd=folder, env=ENV,
@@ -381,6 +409,46 @@ def test_the_test_that_failed_in_the_forced_fail_run_is_not_said_to_have_caught_
     _run_in_a_project(tmp_path, SUITE + fails_when_forced, RUN_A_SURVIVOR_AFTER_THE_FORCED_FAIL)
 
     assert not (tmp_path / "mutants" / "killers").exists()
+
+
+SHARES_A_SLOW_SETUP = """
+import time
+import pytest
+from test_it import ran
+
+@pytest.fixture(scope="session")
+def shared():
+    time.sleep(0.6)
+
+def test_first_user(shared): ran("first_user")
+def test_second_user(shared): ran("second_user")
+"""
+RUN_FIRST_MUTANT = """
+import os
+from mutmut.mutation.trampoline import set_mutant_under_test
+from mutmut.runners.harness import PytestRunner
+runner = PytestRunner()
+tests = [f"tests/test_other.py::test_{name}_user" for name in ("first", "second")] + [f"tests/test_it.py::test_{name}" for name in ("slow", "a", "b")]
+set_mutant_under_test("")
+assert runner.run_tests(mutant_name=None, tests=tests) == 0
+open("mutants/ran.txt", "w").close()
+set_mutant_under_test("whitney.cli.x_parser__mutmut_1")
+child = os.fork()
+if child == 0:
+    os._exit(runner.run_tests(mutant_name=None, tests=tests))
+assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+"""
+
+
+def test_a_functions_first_mutant_tries_last_the_tests_that_the_clean_run_found_slow(tmp_path):
+    """Every user of a slow shared fixture is slow: whichever is tried first has to set it up."""
+    slow = '\ndef test_slow(): ran("slow", seconds=0.3)\n'
+
+    _run_in_a_project(tmp_path, SUITE + slow, RUN_FIRST_MUTANT, SHARES_A_SLOW_SETUP)
+
+    ran = (tmp_path / "mutants" / "ran.txt").read_text().split()
+    assert ran[:3] == ["a", "b", "slow"]
+    assert set(ran[3:]) == {"first_user", "second_user"}
 
 
 def test_mutmut_counts_a_tests_setup_in_its_time(stats):

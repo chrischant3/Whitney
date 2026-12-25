@@ -2,7 +2,8 @@
 
 A mutant's tests: mutmut runs them until one fails, in the same order for every mutant of a function. Most of
 a function's mutants fall to the same few tests, so this remembers what caught the earlier ones and moves it
-to the front. Only the order changes: a mutant still survives only when every test that reaches it has passed.
+to the front. Until then the quickest go first, by what the clean run found each takes with its setup. Only the
+order changes: a mutant still survives only when every test that reaches it has passed.
 
 The stats run, which times each test and finds the functions it reaches: mutmut leaves a test's setup out of
 its time, and credits a shared fixture's work to the first test that uses it. Both are put right here.
@@ -12,32 +13,39 @@ The clean run, of the unchanged code: mutmut runs the tests one at a time. Here 
 The forced-fail run, which checks that a broken function fails a test: mutmut runs the suite from the top until
 one fails, and the first files hold tests that call no function of Whitney's. Here the tests that do go first.
 
+All of them: Inspect draws each error's traceback for its log, with the code around every frame. That takes seconds
+in mutmut's copies of Whitney's modules, tens of thousands of lines long, so here it leaves the code out.
+
 `tests/conftest.py` registers this module as a plugin, because pytest doesn't call a conftest's own hooks for
 a session-scoped fixture. The hooks do nothing outside mutmut's runs.
 """
 
 import contextlib
-import gc
 import importlib
 import json
 import os
 import sys
 import tempfile
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import NoReturn
 
 import pytest
 from _pytest.main import pytest_runtestloop as run_tests_in_turn
+from rich.traceback import Traceback
 
-# A test starts as if it had caught this many mutants in this many seconds. So one not tried yet goes ahead
-# of one that takes over a second for each mutant it catches, and falls back if it keeps catching nothing.
+# A test starts as if it had caught this many mutants in the time it took in the clean run, and this many seconds
+# more. So a quick one not tried yet goes ahead of one that takes over a second for each mutant it catches, a slow
+# one doesn't, and any falls back if it keeps catching nothing.
 FIRST_CATCHES = FIRST_SECONDS = 0.02
 
+_draw = Traceback.__init__
 _record: Path | None = None  # what caught this function's mutants: {test: [mutants caught, seconds spent]}
 _seconds: defaultdict[str, float] = defaultdict(float)  # by test, in this run
 _failed: list[pytest.TestReport] = []  # in this run
-_shared: dict = {}  # the functions each shared fixture's setup reached
+_shared: dict = {}  # each shared fixture's setup: the functions it reached, and how long it took
+_usual: defaultdict[str, float] = defaultdict(float)  # by test, what it took in the clean run, with all its setup
 
 
 def _run() -> str | None:
@@ -57,14 +65,19 @@ def _read(record: Path) -> dict[str, tuple[float, float]]:
         return {}
 
 
-def pytest_sessionstart() -> None:
-    """Leave everything loaded so far out of garbage collection.
+def pytest_sessionstart(session) -> None:
+    """In mutmut's runs, draw a traceback with each frame's file and line but not its code, for files in mutmut's folder.
 
-    A mutant's process inherits hundreds of thousands of objects, and going through them took over a third of the
-    time its run needs to start and stop.
+    To show a few lines of a file, rich copies the rest of it once for every line before them.
     """
-    if _run() is not None:
-        gc.freeze()
+    if _run() is None:
+        return
+    folder = str(session.config.rootpath)
+
+    def draw_without_code(self, *args, suppress=(), **options) -> None:
+        _draw(self, *args, suppress=[*suppress, folder], **options)
+
+    setattr(Traceback, "__init__", draw_without_code)
 
 
 @pytest.hookimpl(trylast=True)
@@ -87,7 +100,8 @@ def pytest_collection_modifyitems(config, items) -> None:
 
     def catches_per_second(item) -> float:
         catches, seconds = seen.get(item.nodeid, (0, 0))
-        return (catches + FIRST_CATCHES) / (seconds + FIRST_SECONDS)
+        usual = round(_usual.get(item.nodeid, 0), 1)  # a smaller difference is chance
+        return (catches + FIRST_CATCHES) / (seconds + usual + FIRST_SECONDS)
 
     items.sort(key=catches_per_second, reverse=True)
 
@@ -108,11 +122,11 @@ def pytest_runtestloop(session) -> bool | None:
     own, *others = _shares(session.items)
     forked = []
     for share in others:
-        failures = tempfile.TemporaryFile("w+", encoding="utf-8")
+        found = tempfile.TemporaryFile("w+", encoding="utf-8")
         child = os.fork()
         if child == 0:
-            _run_share(session, share, failures)
-        forked.append((child, share, failures))
+            _run_share(session, share, found)
+        forked.append((child, share, found))
     session.items = own
     try:
         run_tests_in_turn(session)
@@ -120,13 +134,16 @@ def pytest_runtestloop(session) -> bool | None:
         for child, _, _ in forked:
             os.waitpid(child, 0)
     hook = session.config.hook
-    for _, share, failures in forked:
-        failures.seek(0)
-        written = failures.read()
+    for _, share, found in forked:
+        found.seek(0)
+        written = found.read()
         if not written:
-            session.shouldfail = f"a process running {len(share)} of the tests ended before it had finished them"
+            files = ", ".join(sorted({test.path.name for test in share}))
+            session.shouldfail = f"a process ended before it had finished the tests in {files}"
             raise session.Failed(session.shouldfail)
-        for failure in json.loads(written):
+        failures, usual = json.loads(written)
+        _usual.update(usual)
+        for failure in failures:
             report = hook.pytest_report_from_serializable(config=session.config, data=failure)
             hook.pytest_runtest_logreport(report=report)
     return True
@@ -151,8 +168,8 @@ def _shares(items) -> list[list]:
     return shares
 
 
-def _run_share(session, share, failures) -> NoReturn:
-    """Run some of the tests in this forked process, write down those that failed, and end the process.
+def _run_share(session, share, found) -> NoReturn:
+    """Run some of the tests in this forked process, write down which failed and how long each took, and end the process.
 
     It writes only at the end, even if none failed, so an empty file means that it never got there.
     """
@@ -161,11 +178,14 @@ def _run_share(session, share, failures) -> NoReturn:
         capture.stop_global_capturing()  # the file it captures into is shared with the other processes
         capture.start_global_capturing()
         session.items = share
-        with contextlib.suppress(session.Failed):  # mutmut asks for a stop at the first failure
+        try:
             run_tests_in_turn(session)
+        except session.Failed:  # mutmut asks for a stop at the first failure; any other stop has tests left to run
+            if not _failed:
+                raise
         to_data = session.config.hook.pytest_report_to_serializable
-        json.dump([to_data(config=session.config, report=report) for report in _failed], failures)
-        failures.flush()
+        json.dump([[to_data(config=session.config, report=report) for report in _failed], _usual], found)
+        found.flush()
     finally:
         os._exit(0)
 
@@ -175,6 +195,8 @@ def pytest_runtest_logreport(report) -> None:
         _failed.append(report)
     if _record is not None:
         _seconds[report.nodeid] += report.duration
+    elif _run() == "":
+        _usual[report.nodeid] += report.duration
 
 
 def pytest_sessionfinish() -> None:
@@ -204,26 +226,32 @@ def pytest_runtest_makereport(item, call) -> None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_fixture_setup(fixturedef):
-    """In mutmut's stats run, note which functions a shared fixture's setup reaches."""
-    if fixturedef.scope == "function" or _run() != "stats":
+    """In mutmut's stats and clean runs, note which functions a shared fixture's setup reaches, and how long it takes."""
+    if fixturedef.scope == "function" or _run() not in ("stats", ""):
         return (yield)
     from mutmut.state import state
 
     reached = state()._stats
     before = set(reached)
     reached.clear()
+    start = time.perf_counter()
     try:
         return (yield)
     finally:
-        _shared[fixturedef] = set(reached)
+        _shared[fixturedef] = set(reached), time.perf_counter() - start
         reached.update(before)
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_teardown(item) -> None:
-    """In mutmut's stats run, credit a shared fixture's functions to every test that uses it, not just the first."""
-    if _run() == "stats":
-        from mutmut.state import state
+    """Put a shared fixture's setup down to every test that uses it, not just the first: in mutmut's stats run the
+    functions it reached, and in the clean run the time it took, as any of them can be the first in a mutant's run."""
+    if _run() not in ("stats", ""):
+        return
+    from mutmut.state import state
 
-        for fixture in item._request._fixture_defs.values():  # every one it used, asked for by name or not
-            state()._stats.update(_shared.get(fixture, ()))
+    for fixture in item._request._fixture_defs.values():  # every one it used, asked for by name or not
+        functions, seconds = _shared.get(fixture, ((), 0))
+        state()._stats.update(functions)
+        if _run() == "":
+            _usual[item.nodeid] += seconds  # twice for the first, which is near enough for a first guess
