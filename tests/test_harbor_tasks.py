@@ -368,3 +368,65 @@ def test_a_project_path_never_stages_the_evals_path(tmp_path, monkeypatch):
     task = load(dataset, project_path=str(project))
 
     assert set(task.metadata["evaluation_assets"]) == {"kilo.jsonc", "AGENTS.md"}
+
+
+# How Compose and inspect-harbor each read a dollar, and a name with no value
+
+
+def refused_for_the_hosts_environment(dataset: Path, variables: str) -> None:
+    with pytest.raises(ValueError) as raised:
+        load(dataset)
+    assert str(raised.value) == (
+        f"Harbor task 'bigcode/sample' reads {variables} from the host's environment, which would copy "
+        "host values such as API keys into its container; refusing to run it."
+    )
+
+
+@pytest.mark.parametrize("written", ["$$${WHITNEY_TEST_HOST_VAR}", "$${WHITNEY_TEST_HOST_VAR}", "$$$WHITNEY_TEST_HOST_VAR", "a$$$$$WHITNEY_TEST_HOST_VAR"])
+@pytest.mark.parametrize("on_the_host", [True, False])
+def test_an_escaped_dollar_before_a_variable_doesnt_hide_it(tmp_path, monkeypatch, written, on_the_host):
+    # Compose reads each `$$` as one dollar and then goes on, so an odd number of them ends in a variable.
+    # inspect-harbor, which goes first, fills ${NAME} whatever is before it, and the value would be in the log.
+    if on_the_host:
+        monkeypatch.setenv("WHITNEY_TEST_HOST_VAR", "made-up-key-0123456789")
+    compose_task(tmp_path, f"environment: {{KEY: '{written}'}}")
+    refused_for_the_hosts_environment(tmp_path, "WHITNEY_TEST_HOST_VAR")
+
+
+@pytest.mark.parametrize("service, toml", [("environment: {KEY: '${1.TOKEN:-none}'}", ""), ("", '\n[environment.env]\nKEY = "${1.TOKEN}"\n')])
+def test_a_variable_with_a_name_a_shell_couldnt_set_is_refused_too(tmp_path, monkeypatch, service, toml):
+    monkeypatch.setenv("1.TOKEN", "made-up-key-0123456789")  # inspect-harbor looks up whatever is between the braces
+    write_task(tmp_path, f"services:\n  main:\n    image: python:3.12-slim\n    {service or 'init: true'}\n", toml)
+    refused_for_the_hosts_environment(tmp_path, "1.TOKEN")
+
+
+@pytest.mark.parametrize("toml", ['KEY = "$$${WHITNEY_TEST_HOST_VAR}"', 'KEY = "$$$WHITNEY_TEST_HOST_VAR"'])
+def test_an_escaped_dollar_in_the_tasks_own_environment_doesnt_hide_a_variable(tmp_path, toml):
+    write_task(tmp_path, toml=f"\n[environment.env]\n{toml}\n")
+    refused_for_the_hosts_environment(tmp_path, "WHITNEY_TEST_HOST_VAR")
+
+
+def test_an_even_number_of_dollars_is_text_and_harbors_own_names_can_follow_any(tmp_path):
+    compose_task(tmp_path, "environment: {PRICE: '$$HOME and $$$$HOME', TESTS: '$$${TEST_DIR}'}")
+    [sample] = list(load(tmp_path).dataset)
+    environment = sample.sandbox.config.services["main"].environment
+    assert (environment["PRICE"], environment["TESTS"]) == ("$$HOME and $$$$HOME", "$$/tests")
+
+
+@pytest.mark.parametrize("environment", ["[PLAIN=1, WHITNEY_TEST_HOST_VAR]", "{PLAIN: '1', WHITNEY_TEST_HOST_VAR: }"])
+def test_a_variable_a_task_names_without_a_value_is_refused(tmp_path, environment):
+    # Docker Compose gives it the value it has on the host.
+    compose_task(tmp_path, f"environment: {environment}")
+    refused_for_the_hosts_environment(tmp_path, "WHITNEY_TEST_HOST_VAR")
+
+
+def test_a_variable_that_any_of_a_tasks_services_names_without_a_value_is_refused(tmp_path):
+    second = "  helper:\n    image: python:3.12-slim\n    environment: [WHITNEY_TEST_HOST_VAR]\n"
+    compose_task(tmp_path, "environment: [OTHER_HOST_VAR]", second)
+    refused_for_the_hosts_environment(tmp_path, "OTHER_HOST_VAR, WHITNEY_TEST_HOST_VAR")
+
+
+@pytest.mark.parametrize("environment", ["[PLAIN=1, 'EMPTY=']", "{PLAIN: '1', EMPTY: ''}"])
+def test_a_variable_a_task_sets_to_nothing_is_its_own(tmp_path, environment):
+    compose_task(tmp_path, f"environment: {environment}")
+    assert len(load(tmp_path).dataset) == 1

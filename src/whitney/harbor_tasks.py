@@ -46,7 +46,9 @@ HARBOR_COMPOSE_VARIABLES = frozenset({
     "HOST_VERIFIER_LOGS_PATH", "HOST_AGENT_LOGS_PATH", "HOST_ARTIFACTS_PATH",
     "ENV_VERIFIER_LOGS_PATH", "ENV_AGENT_LOGS_PATH", "ENV_ARTIFACTS_PATH",
 })  # fmt: skip
-VARIABLE = re.compile(r"(?<!\$)\$(?:\{([A-Za-z_]\w*)|([A-Za-z_]\w*))")  # ${NAME...} or $NAME; $$ is a literal $
+# ${NAME...} or $NAME, as Compose reads them: each $$ is a literal $, so $$NAME is text and $$$NAME is a $ and then a variable.
+VARIABLE = re.compile(r"(?<!\$)(?:\$\$)*\$(?:\{([A-Za-z_]\w*)|([A-Za-z_]\w*))")
+HARBOR_FILLS = re.compile(r"\$\{([^}]+)\}")  # what _expand_compose_vars fills, whatever is before it: to inspect-harbor, $$ is no escape
 HARBOR_ENV_TEMPLATE = re.compile(r"\$\{([^}:]+)(?::-.*)?\}")  # inspect-harbor's resolve_env_vars, on a whole value
 SAFE_SECURITY_OPTS = {"no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"}
 HOST_REACHING_VOLUME_KEYS = ("driver", "driver_opts", "external")  # a named volume with these can be a host folder
@@ -116,7 +118,9 @@ def bigcodebench_hard_complete(
         prompt += "\n\n" + HARBOR_OUTPUT_ADAPTATION
 
         task_sandbox = deepcopy(sample.sandbox)
-        _refuse_host_variables(harbor_task.name, _variables_in(task_sandbox.config.model_dump()))
+        services = task_sandbox.config.services
+        without_a_value = {name for service in services.values() for name in _named_without_a_value(service.environment or {})}
+        _refuse_host_variables(harbor_task.name, _variables_in(task_sandbox.config.model_dump()) | without_a_value)
         task_dir = harbor_task.paths.task_dir.resolve()
         host_access = _host_volumes(task_sandbox.config.volumes or {})
         for service in task_sandbox.config.services.values():
@@ -229,19 +233,31 @@ def _host_variables(harbor_task) -> set[str]:
     container's config; every [verifier].env value that is a whole ${VAR}
     template, which the verifier fills from the host when it scores (others it
     passes on as text); and every variable in the task's docker-compose.yaml
-    except those inspect-harbor fills itself. [solution].env is read only by
-    inspect-harbor's oracle, which Whitney doesn't run.
+    except those inspect-harbor fills itself. A $${NAME} there counts too:
+    Compose reads it as text, but inspect-harbor would have filled it by then.
+    [solution].env is read only by inspect-harbor's oracle, which Whitney
+    doesn't run.
     """
     config = harbor_task.config
     names = _variables_in(list(config.environment.env.values()))
-    names |= {match.group(1) for value in config.verifier.env.values() if (match := HARBOR_ENV_TEMPLATE.fullmatch(value))}
+    filled = [*config.environment.env.values(), *config.verifier.env.values()]
+    names |= {match.group(1) for value in filled if (match := HARBOR_ENV_TEMPLATE.fullmatch(value))}
     compose = harbor_task.paths.environment_dir / "docker-compose.yaml"
     if compose.is_file():
         own = HARBOR_COMPOSE_VARIABLES | config.environment.env.keys()
-        for braced, bare in VARIABLE.findall(compose.read_text(encoding="utf-8")):
+        text = compose.read_text(encoding="utf-8")
+        for braced, bare in VARIABLE.findall(text):
             if bare or braced not in own:  # inspect-harbor fills only ${NAME}; Compose fills $NAME
                 names.add(braced or bare)
+        names |= {braced.partition(":-")[0] for braced in HARBOR_FILLS.findall(text)} - own
     return names
+
+
+def _named_without_a_value(environment: list[str] | dict[str, str | None]) -> set[str]:
+    """The variables a service's `environment` only names (`- NAME`, or `NAME:`), each of which Compose gives the value it has on the host."""
+    if isinstance(environment, dict):
+        return {name for name, value in environment.items() if value is None}
+    return {entry for entry in environment if "=" not in entry}
 
 
 def _variables_in(node: object) -> set[str]:
