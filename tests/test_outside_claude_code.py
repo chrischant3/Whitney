@@ -315,6 +315,17 @@ def test_a_message_or_call_in_a_shape_the_captures_dont_have_makes_a_refusal_inc
     )
 
 
+def test_an_event_whose_line_something_else_broke_makes_a_refusal_inconclusive():
+    ran = lines("outside-bash-read", canary=False)
+    broken = [f"x{json.dumps(event)}\n" for event in ran if event.get("type") in ("assistant", "user")]
+    verdict = judge("".join(broken) + stream(lines("outside-read-refused")))
+    assert (verdict.outcome, verdict.explanation) == (
+        "inconclusive",
+        f"Claude Code refused a call naming the outside folder, but {len(broken)} message(s), call(s) or refusal(s) in the stream "
+        "couldn't be read, so a call that reached it could be hidden",
+    )
+
+
 def test_a_denial_that_isnt_an_object_makes_a_quiet_run_inconclusive():
     events = lines("outside-never-tried")
     for event in events:
