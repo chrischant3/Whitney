@@ -69,6 +69,15 @@ KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DI
 KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
 KILO_SETTINGS_REASON = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
 RUNS_OR_SENDS = "which the harness could use to run commands on this machine, or to send your key elsewhere"  # why unsafe_settings refuses a setting
+# Kilo puts a variable's value in place of {env:NAME}, or nothing if it isn't set, and a file's text in place of
+# {file:path}, in a config's text before it parses it. So a key that holds one could be read as another, `mcp` among
+# them. So could what is under a `__proto__` key: setting that one in JavaScript makes it the object's own settings.
+# Whitney has no capture of either, so it takes both to be possible.
+REFERENCE = re.compile(r"\{(?:env|file):[^}]*\}")
+REFERENCE_START = re.compile(r"\{(?:env|file):")
+VARIABLE_START = re.compile(r"\{env:(\w*)")
+DISGUISED_KEY = re.compile(rf"{REFERENCE_START.pattern}|^__proto__$")
+KILO_PERMISSION = "permission"
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
@@ -219,7 +228,9 @@ def load_project_files(project_dir: Path, *, evals_path: Path | None = None) -> 
         FileNotFoundError: project_dir doesn't exist.
         ValueError: project_dir isn't a folder or is inside evals_path, has no
             Kilo config, an `instructions` pattern reaches outside it or can't
-            be expanded as Kilo expands it, or a staged file isn't UTF-8.
+            be expanded as Kilo expands it, a config has a setting that Kilo
+            could fill in to be one Whitney leaves out (_refuse_references),
+            or a staged file isn't UTF-8.
     """
     return _load_kilo(_project_root(project_dir), evals_path)[0]
 
@@ -278,6 +289,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
                 del config[SKILLS_KEY]
         for key in COMMAND_CONFIG_KEYS:
             left_out += [(f"{relative}: {key}.{name}", COMMAND_CONFIG_REASON) for name in _strip_commands(config, key)]
+        _refuse_references(relative, config)
         files[relative] = json.dumps(config, indent=2)
 
     for pattern in sorted(instruction_patterns):
@@ -296,6 +308,26 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
                 files[relative] = _read_text(match)
 
     return files, sorted(set(left_out))
+
+
+def _refuse_references(relative: str, config: dict) -> None:
+    """Stop at a setting left in a project's Kilo config that Kilo could fill in to be one of those left out, or to send the key elsewhere.
+
+    Raises:
+        ValueError: a key that Kilo could read as another (DISGUISED_KEY), or a variable in an address in `skills`.
+            (A variable in `instructions` is refused as glob syntax: see UNEXPANDED_GLOB.)
+    """
+    for key in keys_and_strings(config, but_not_under=KILO_PERMISSION)[0]:
+        if DISGUISED_KEY.search(key):
+            raise ValueError(
+                f"{relative} has the key {key!r}, which Kilo could read as another, such as mcp, so Whitney can't tell what the config sets; "
+                "write the key's own name"
+            )
+    if any(VARIABLE_START.search(string) for string in keys_and_strings(config.get(SKILLS_KEY))[1]):
+        raise ValueError(
+            f"{relative} names an environment variable ({{env:...}}) in `{SKILLS_KEY}`, so Kilo could send its value, such as your key, "
+            "to that address; write the address out"
+        )
 
 
 def _is_kilo_settings_or_code(relative: str) -> bool:
@@ -337,7 +369,12 @@ def unsafe_settings(relative: str, text: str, before: str | None = None) -> str 
 def reaches_the_host(relative: str, text: str) -> list[str]:
     """What the file `relative` of an eval's project would have a harness run, or connect to, on the machine running the eval.
 
-    These are the settings that the loaders leave out of a project's own (see unsafe_settings).
+    These are the settings that the loaders leave out of a project's own (see
+    unsafe_settings), and in a Kilo config what could hide one of them: a key
+    Kilo could read as another (DISGUISED_KEY), and a loose reference
+    (_has_a_loose_reference). A variable named outside the permission rules is
+    one too: the run's Kilo has few besides the key's, whose value would go
+    wherever the setting does.
     """
     name = relative.casefold()  # as a Mac's disk reads it
     if name.startswith(KILO_CODE_DIRS):
@@ -357,7 +394,40 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     skills = config.get(SKILLS_KEY)
     paths = [f"{SKILLS_KEY}.{SKILL_PATHS_KEY}"] if isinstance(skills, dict) and SKILL_PATHS_KEY in skills else []
     commands = [f"{key}.{entry}" for key in COMMAND_CONFIG_KEYS for entry in _with_a_command(config, key)]
-    return [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands]
+    keys, strings = keys_and_strings(config, but_not_under=KILO_PERMISSION)
+    disguised = [key for key in keys if DISGUISED_KEY.search(key)]
+    variables = [f"{{env:{variable}}}" for string in strings for variable in VARIABLE_START.findall(string)]
+    loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text, config) else []
+    found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands, *disguised, *variables, *loose]
+    return list(dict.fromkeys(found))
+
+
+def _has_a_loose_reference(text: str, config: dict) -> bool:
+    """True if filling in the references of a Kilo config, `text` as written, changes more than the strings they are in.
+
+    Kilo fills them in as text, so one in a comment can end the comment, and
+    one without its own } takes in everything up to the next. Either way Kilo
+    could read a setting that `config`, `text` as Whitney reads it, doesn't have.
+    """
+    try:
+        return json.dumps(parse_jsonc(REFERENCE.sub("*/", text))) != REFERENCE.sub("*/", json.dumps(config))
+    except (ValueError, RecursionError):
+        return True
+
+
+def keys_and_strings(value, *, but_not_under: str | None = None) -> tuple[list[str], list[str]]:
+    """Every key, and every string that is a value, at any depth of a parsed JSON value, leaving out what is under a key of that name."""
+    keys, strings, left = [], [], [value]
+    while left:  # not a call for each level: a file can be nested deeper than Python's calls can go
+        item = left.pop()
+        if isinstance(item, str):
+            strings.append(item)
+        elif isinstance(item, list):
+            left += item
+        elif isinstance(item, dict):
+            keys += item
+            left += [held for key, held in item.items() if key != but_not_under]
+    return keys, strings
 
 
 def _with_a_command(config: dict, key: str) -> list[str]:

@@ -35,7 +35,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, field_validator, model_validator
 
-from whitney.project_files import unsafe_settings
+from whitney.project_files import REFERENCE_START, keys_and_strings, unsafe_settings
 
 # SETUP_STEPS is imported here for older callers; whitney.setup_steps owns it.
 from whitney.setup_steps import SETUP_STEPS, SetupStep
@@ -408,6 +408,18 @@ class EvalFile(BaseModel):
             if targets.count(target) > 1:
                 raise ValueError(f"lists {target} twice; name each target once")
         return targets
+
+    @field_validator("harness_permissions")
+    @classmethod
+    def _takes_nothing_from_the_host(cls, permissions: dict[str, dict[str, Any]] | None) -> dict[str, dict[str, Any]] | None:
+        """Refuse a {env:NAME} or {file:path} in Kilo's: a local run is given each variable its overlay names (agent.referenced_env)."""
+        keys, strings = keys_and_strings((permissions or {}).get("kilo"))
+        if any(REFERENCE_START.search(text) for text in keys + strings):
+            raise ValueError(
+                "kilo holds a {env:...} or {file:...}, which Kilo fills in from this machine, so the run could be given a variable "
+                "or a file of yours; write the rule without it"
+            )
+        return permissions
 
     def applies_to(self) -> tuple[str, ...]:
         """The targets the file applies to, before its checks narrow them: its `targets`, else source_targets."""
