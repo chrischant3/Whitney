@@ -126,6 +126,7 @@ def test_the_empty_message_inspect_sends_with_a_tool_call_isnt_recorded_as_the_a
     '["(no content)"]',
     "<think>x</think>",
     "",
+    '{"type":"text","part":' * 100_000,  # not read as JSON
 ])  # fmt: skip
 def test_every_other_line_is_kept_as_it_was_printed(line):
     for events in (line, f"{line}\n", f"{line}\r\n{line}\n"):

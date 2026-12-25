@@ -85,7 +85,7 @@ def _said(line: str) -> tuple[dict, str] | None:
     """The `text` event in `line` and its text, or None if it holds something else."""
     try:
         event = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     part = event.get("part") if isinstance(event, dict) and event.get("type") == "text" else None
     text = part.get("text") if isinstance(part, dict) else None
