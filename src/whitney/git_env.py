@@ -31,6 +31,15 @@ ISOLATED_GIT_ENV = {
 # know GIT_NO_LAZY_FETCH, so no protocol is allowed either.
 NO_FETCH_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
+# The settings for those same reads, which beat the repository's own: the agent can write that file, and Whitney's git
+# runs outside the agent's permissions with the caller's environment. git runs what core.fsmonitor names when it reads
+# the index, as `git grep` does under submodule.recurse, and the hooks in core.hooksPath. Without core.quotePath it
+# prints a path's bytes as they are. The agent's own git gets none of them.
+#
+# Each goes on the command line, because a git older than 2.31 doesn't know GIT_CONFIG_COUNT. An empty core.fsmonitor
+# is off in every version, where one older than 2.36 takes "false" for the name of a command.
+READ_CONFIG = {"core.fsmonitor": "", "submodule.recurse": "false", "core.hooksPath": "/dev/null", "core.quotePath": "true"}
+
 # For shell scripts that run with the caller's environment, as Inspect's local
 # sandbox runs setup and scorer commands: unset every inherited GIT_* variable,
 # then export ISOLATED_GIT_ENV.
@@ -39,6 +48,8 @@ ISOLATED_GIT_SHELL = (
     + "".join(f"export {name}={shlex.quote(value)}\n" for name, value in ISOLATED_GIT_ENV.items())
 )
 NO_FETCH_SHELL = "".join(f"export {name}={shlex.quote(value)}\n" for name, value in NO_FETCH_ENV.items())
+# Makes every `git` after it in the script one with READ_CONFIG.
+READ_GIT_SHELL = "git() { command git " + " ".join(f"-c {name}={shlex.quote(value)}" for name, value in READ_CONFIG.items()) + ' "$@"; }\n'
 
 
 def isolated_git_env(project_dir: Path) -> dict[str, str]:

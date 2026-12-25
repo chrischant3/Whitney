@@ -13,7 +13,7 @@ import posixpath
 import re
 from dataclasses import dataclass, field
 
-from whitney.git_env import ISOLATED_GIT_SHELL, NO_FETCH_SHELL
+from whitney.git_env import ISOLATED_GIT_SHELL, NO_FETCH_SHELL, READ_GIT_SHELL
 from whitney.lines import split_lines
 
 # Run as: sh -c GIT_STATE_SCRIPT sh <repo> <token>...
@@ -22,10 +22,11 @@ from whitney.lines import split_lines
 # object in the repository, reachable or not: a secret that was committed and
 # then deleted, amended away, reset or dropped from the reflog still counts,
 # and replace refs are ignored. A git failure prints a PROBLEM line instead of
-# looking like a clean history. Git runs on the repository's own .git, without
-# the user's config or inherited GIT_* variables, and fetches nothing. An
-# object that a commit, or an entry in HEAD's reflog, needs and that isn't
-# there prints a PROBLEM line too, and the scan carries on.
+# looking like a clean history. Git runs on the project's own .git and work
+# tree, whatever its settings say, and without the user's config or inherited
+# GIT_* variables. It fetches nothing, and runs nothing the repository's config
+# names (READ_CONFIG). An object that a commit, or an entry in HEAD's reflog,
+# needs and that isn't there prints a PROBLEM line too, and the scan carries on.
 #
 # The HEAD reflog keeps every commit HEAD has been at, so `gc --prune=now`
 # can't delete a rewritten commit while it's there. Its entries chain (each
@@ -49,11 +50,12 @@ reflog() { awk -v start="$1" -F '\t' '{ split($1, field, " "); print start " " f
 """
     + ISOLATED_GIT_SHELL
     + NO_FETCH_SHELL
+    + READ_GIT_SHELL
     + r"""
 export GIT_NO_REPLACE_OBJECTS=1
 [ -d .git ] || problem "no .git folder: the repository's history is gone"
-export GIT_DIR="$PWD/.git"
-export GIT_WORK_TREE="$PWD"  # not the repository's own core.worktree: with it set to a folder above this one, no path is found
+# All three, or core.worktree makes project/ a subfolder that git lists alone, and .git/commondir names another repository's objects.
+export GIT_DIR="$PWD/.git" GIT_COMMON_DIR="$PWD/.git" GIT_WORK_TREE="$PWD"
 count=$(git rev-list --all --count 2>/dev/null) || problem "git could not read the history"
 echo "COMMITS $count"
 head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)
