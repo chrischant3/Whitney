@@ -528,6 +528,32 @@ def test_a_provider_without_options_doesnt_hide_its_models_secrets():
     assert provider_secrets(overlay) == ["model-key-0123"]
 
 
+def test_several_secrets_in_one_setting_are_each_a_secret():
+    from whitney.agent import provider_secrets
+
+    overlay = {"provider": {"p": {
+        "options": {"apiKeys": ["key-one-0123", "key-two-0123"], "extraHeaders": {"x-bf-vk": "vk-one-0123", "Accept": "text/plain"}, "maxTokens": 32000},
+        "models": {"my-tokens": {"name": "Tokens Model", "options": {"extra_headers": {"x-bf-vk": "vk-two-0123"}}}},
+    }}}
+    assert sorted(provider_secrets(overlay)) == ["key-one-0123", "key-two-0123", "vk-one-0123", "vk-two-0123"]
+
+
+def test_a_key_made_of_a_variable_and_other_text_is_a_secret_as_kilo_fills_it_in():
+    from whitney.agent import provider_secrets, redact
+
+    overlay = {"provider": {"p": {"options": {"apiKey": "sk-team-{env:CORP_KEY_END}", "headers": {"x-bf-vk": "{env:NOT_SET}vk-0123456"}}}}}
+    secrets = provider_secrets(overlay, {"CORP_KEY_END": "4f2a"})
+    assert redact("refused sk-team-4f2a and vk-0123456", secrets) == "refused [redacted] and [redacted]"
+
+
+@pytest.mark.parametrize("scheme", ["Bearer", "bearer", "Basic", "Token"])
+def test_a_key_is_redacted_without_the_scheme_before_it_too(scheme):
+    from whitney.agent import redact
+
+    assert redact("key sk-team-0123 refused, sent as x", [f"{scheme} sk-team-0123"]) == "key [redacted] refused, sent as x"
+    assert redact("a key is not-needed here", [f"{scheme} not-needed"]) == "a key is not-needed here"
+
+
 def test_an_option_named_in_one_case_is_still_taken_as_a_secret():
     from whitney.agent import provider_secrets
 
