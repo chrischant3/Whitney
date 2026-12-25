@@ -26,6 +26,20 @@ def test_the_shares_deal_every_unit_out_once():
     assert shares == [["u0", "u3", "u6"], ["u1", "u4"], ["u2", "u5"]]
 
 
+def test_the_shares_take_about_as_long_as_each_other():
+    """Three slow functions whose names fall together: on #248 one shard took 52 minutes and another 15 (#161)."""
+    seconds = {"a_slow": 40, "b": 2, "c_slow": 30, "d": 1, "e_slow": 30, "f": 7}
+
+    shares = [_check["shard_share"](list(seconds), shard, 2, seconds) for shard in (1, 2)]
+
+    assert sorted(shares[0] + shares[1]) == sorted(seconds)
+    assert [sum(seconds[unit] for unit in share) for share in shares] == [50, 60]
+
+
+def test_units_that_took_no_time_are_still_spread_out():
+    assert [_check["shard_share"](["u0", "u1"], shard, 2, {"u0": 0, "u1": 0}) for shard in (1, 2)] == [["u0"], ["u1"]]
+
+
 @pytest.mark.parametrize("name, owned", [
     ("whitney.mod.x_touched__mutmut_12", True),  # a mutant of a touched function in the share
     (SURVIVOR, True),
@@ -266,3 +280,52 @@ def test_a_shard_records_the_commit_its_cache_was_built_from(tmp_path):
     _checks(run, mutants=mutants).mutation_shard(set(), 1, 1)
 
     assert json.loads((mutants / "shard.json").read_text())["cache"] == "abc123"
+
+
+A, B, C, NEW = (f"whitney.{function}__mutmut_" for function in ("timed.x_a", "timed.x_b", "other.x_c", "timed.x_new"))
+
+
+def _timed_cache(seconds: dict[str, float | None], commit: str = "abc123") -> Path:
+    """What a full run leaves in mutants/: the commit it ran on, and each mutant's seconds in its module's .meta."""
+    mutants = _mutants_dir()
+    (mutants / "mutmut-stats.json").write_text(json.dumps({"git_commit": commit}))
+    for module in ("timed", "other"):
+        mine = {mutant: took for mutant, took in seconds.items() if mutant.startswith(f"whitney.{module}.")}
+        meta = mutants / "src" / "whitney" / f"{module}.py.meta"
+        meta.write_text(json.dumps({"exit_code_by_key": {}, "durations_by_key": mine}))
+    return mutants
+
+
+def _dealt(mutants: Path, shard: int, results_returncode: int = 0) -> list[str]:
+    """Run shard `shard` of 2 on that cache, with every function above touched, and return the units it was dealt."""
+    run, _ = _fake_mutmut({SURVIVOR: "survived"}, results_returncode=results_returncode)
+    _checks(run, mutants=mutants).mutation_shard({A, B, C, NEW}, shard, 2)
+    return json.loads((mutants / "shard.json").read_text())["units"]
+
+
+TIMES = {f"{A}1": 30, f"{A}2": 1, f"{B}1": 20, f"{B}2": None, f"{C}1": 15, SURVIVOR: 3}
+
+
+def test_shards_are_dealt_by_how_long_each_function_took_last_time():
+    """A function's time is all its mutants': 31 seconds for A. NEW has none yet, so it counts as an average function,
+    which took 17 seconds: more than C's 15, though an average mutant took under 14."""
+    assert [_dealt(_timed_cache(TIMES), shard) for shard in (1, 2)] == [[A, C], [B, NEW, SURVIVOR]]
+
+
+@pytest.mark.parametrize("times, results_returncode, merges", [
+    (TIMES, 0, True),
+    ({**TIMES, f"{A}1": 2}, 0, False),  # another full run of the same commit, on a quicker runner
+    (TIMES, 1, False),  # mutmut's results couldn't be read in this job, so it knows of no survivors
+], ids=["alike", "other times", "no survivors"])
+def test_shards_that_split_the_work_differently_are_not_merged(tmp_path, times, results_returncode, merges):
+    """A function can be in neither's share then, and the verdict it had before would stand."""
+    first, second = _timed_cache(TIMES), _timed_cache(times)
+    dealt = _dealt(first, 1) + _dealt(second, 2, results_returncode)
+    folders = [first.rename(tmp_path / "mutation-shard-1"), second.rename(tmp_path / "mutation-shard-2")]
+    checks = _checks(None, mutants=tmp_path / "mutants")
+
+    assert checks.merge_mutation_shards(folders) is merges
+    if merges:
+        assert sorted(dealt) == sorted([A, B, C, NEW, SURVIVOR])
+    else:
+        assert _result(checks, "mutation shards")[2].startswith("the shards started from different caches: abc123 dealt as ")

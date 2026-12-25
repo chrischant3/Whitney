@@ -41,11 +41,11 @@ Regenerating the lock also added the hashed entries for `pyyaml-ft` and `zipfile
 
 **Lower the per-test timeout to 10 or 15 seconds.** The looping mutants still cost 30 seconds each: 31 mutants over 25 seconds make up 16 of the remaining 55 summed minutes. At 10 seconds that saves about 3 minutes of wall time on 4 cores. I didn't do it because the margin over the slowest tests shrinks to about three times, and on the Mac `full` runs at background priority on the efficiency cores. Worth doing once someone has timed the slowest tests under those conditions.
 
-**Reuse results across full runs (plan Phase 5, decision 2, step 1).** Still the biggest remaining lever for the everyday case, since most full runs follow small diffs. mutmut 3.8.1 still has the stale test map that made `full` delete `mutmut-stats.json`: an incremental run re-collects stats only for new tests, and editing a test doesn't invalidate cached results (mutmut issue #626, open since 2026-11-04). There is no mutmut release after 3.8.1, so this has to be built in `check.py` as planned.
+**Reuse results across full runs (plan Phase 5, decision 2, step 1).** Checked on 2026-12-25 (#161), and not worth building. A verdict is safe to reuse only if nothing that could change it has changed: the function, the tests that reach it, and the functions those tests reach. Between the full runs of 24 and 25 December that was true of 4.0% of the mutants, and 0.6% of the time. What was written here before: still the biggest remaining lever for the everyday case, since most full runs follow small diffs. mutmut 3.8.1 still has the stale test map that made `full` delete `mutmut-stats.json`: an incremental run re-collects stats only for new tests, and editing a test doesn't invalidate cached results (mutmut issue #626, open since 2026-11-04). There is no mutmut release after 3.8.1, so this has to be built in `check.py` as planned.
 
 **Faster tests (step 2).** After the fix, the worst case is dominated by a few end-to-end tests that reach many functions. `test_evidence.py::test_a_fake_agent_that_prints_its_key_and_writes_it_to_a_file_leaves_no_trace_in_the_log` alone is 27% of the worst case, `test_safe_staging.py::test_the_project_is_unchanged_after_a_run` 8%, and the `test_tasks.py::test_the_wrappers_give_todays_score_answers_on_the_same_runs` cases about 26% between them. The plan's profiling (3.6 of 5.5 seconds spent waiting on child processes) still applies.
 
-**Run `full` in CI, sharded.** When this was written, CI ran only the floor guard, so nothing but a developer's machine ran the whole mutation suite; CI now runs `full` weekly ([Next steps](#next-steps)), unsharded. A GitHub Actions matrix that runs `mutmut run "whitney.<module>*"` per group of modules, then merges the `.meta` files, would take it off the laptop entirely. It costs Actions minutes, and any shard needs the full stats run first, so four shards won't be four times faster.
+**Run `full` in CI, sharded.** When this was written, CI ran only the floor guard, so nothing but a developer's machine ran the whole mutation suite; CI now runs `full` weekly ([Next steps](#next-steps)), in eight shards since #161 ([below](#the-full-run-split-into-eight-161)). A GitHub Actions matrix that runs `mutmut run "whitney.<module>*"` per group of modules, then merges the `.meta` files, would take it off the laptop entirely. It costs Actions minutes, and any shard needs the full stats run first, so four shards won't be four times faster.
 
 **`--max-children`.** Peak memory is now 7.3 GB with four workers here. If the Mac still struggles, `check.py` could pass a lower `--max-children` (a command-line flag only, not a config key). Wall time grows in proportion.
 
@@ -73,7 +73,7 @@ Decided 2026-12-19 (Christopher, #161): the pull request's mutation run is shard
 
 1. Merge the workflows, run "Mutation (full)" once by hand on main, and re-baseline the ratchet from that run in its own commit.
 2. Make `Checks / check.py task` a required status check in the branch ruleset.
-3. Then step 1 (result reuse) as already planned, and decide on a shorter per-test timeout.
+3. Then step 1 (result reuse) as already planned, and decide on a shorter per-test timeout. (Result reuse was dropped on 2026-12-25: see [Other options](#other-options-and-what-i-recommend).)
 
 ## A pull request's run, 2026-12-25 (#161)
 
@@ -103,19 +103,50 @@ The same 1,731 mutants were caught each time. The other 14 are all in `scripts/e
 - tries first the tests that caught the function's other mutants;
 - counts a test's setup, and a shared fixture's, in its time;
 - shares the clean run between the cores, and starts the forced-fail run with tests that reach a function;
-- leaves the code out of the tracebacks.
+- leaves the code out of the tracebacks;
+- ends a mutant's test that is still not over 10 seconds after it fails or passes its time limit (below).
 
-The errored-run tests share one Inspect run too. A mutant still survives only once every test that reaches it has passed, and no setting of mutmut's changed, so the cached verdicts stay good.
+The errored-run tests share one Inspect run too. A mutant still survives only once every test that reaches it has passed. The only setting of mutmut's that changed is the list of folders it copies, which its cached verdicts don't depend on, so they stay good. One rare verdict can change ([below](#mutants-that-hang-after-their-time-limit)).
 
 ### What limits a shard now
 
 #161 asks for a run of under about 6 minutes. This isn't there yet. What is left:
 
 - **Known equivalents, half of the mutant time.** 65 listed survivors are rerun, because their files have changed since the last `Mutation (full)` run. A full run on main clears that, until the files change again.
-- **Uneven shards.** Each gets every fourth function, however long it takes, so one finishes in 5 minutes and another in 12.
 - **Tests added since the last full run.** mutmut times all 211 of them before it starts, about a minute in each shard. A full run clears this too.
 
-Calculated from the first two runs, not measured: after a full run the slowest shard would take 7 to 9 minutes, and 6 to 7 if the functions were also dealt out by the time they take.
+Calculated from the first two runs, not measured: after a full run the slowest shard would take 6 to 7 minutes, with the functions dealt out by the time they take.
+
+### Dealing the functions out by time
+
+Each shard used to get every fourth function by name, however long it took. On #248 (run 51724133794) one shard drew the three largest slow functions and took 52 minutes, while another took 15. Now the longest function goes first, each to the shard with the least to do, by the times mutmut's cache holds from the last full run. A function with no time yet counts as an average one.
+
+This was worked out from the times of 37 earlier runs, not measured on GitHub. The figures are the busiest shard's mutant time on four workers, without the minutes each shard spends setting up:
+
+| | Every fourth function | By the cached times | If those were exact |
+|---|---|---|---|
+| All 37 runs, summed | 583 min | 458 min | 383 min |
+| #248 (101 functions) | 41 min | 26 min | 20 min |
+| #253 (74 functions) | 17 min | 12 min | 12 min |
+
+It was quicker by over a minute in 23 runs and slower by over a minute in 4, by 4 minutes at worst. Those 4 touched 11 functions or fewer, and the cached times of some were far out: `run_process` took 2,840 s where the cache said 722, and `evidence.snapshot` 24 s, with the quicker runs above, where it said 3,064. A full run on main puts the times right. Counting mutants, in place of timing them, came to 515 minutes.
+
+The shards must all work out the same split, or a function could be in none of them. So each records the commit its cache came from and a fingerprint of the split, and the merge stops with an error if they differ.
+
+### Mutants that hang after their time limit
+
+pytest-timeout sets one alarm for each test, and cancels it as soon as the test fails, for any reason. If the clean-up after that waits too, only mutmut's own limit is left: 15 times what all the function's tests take. Two mutants did that in the full run on `main` of 25 December (51784001665), which took 298 of its 300 minutes:
+
+- **`agent._output` 16 took 2,077 s.** It was the last to finish, so the other three workers waited about 33 minutes for it. It abandons a read of a pipe that is then closed, and asyncio never reads the next pipe to get the same number. That depends on when Python collects its garbage, so it may not happen every time.
+- **`agent._groups_below` 32 took 712 s.** It loops for ever in a thread that should kill a harness it has already stopped, and `Popen` waits for that harness.
+
+Now a mutant's test has 10 seconds to finish once it fails or passes its time limit. Then its process ends, and the mutant counts as caught, as one that runs out of time already did. The limit covers setup and teardown too, so a test that hangs ends about 40 seconds after it starts. A test with a limit of its own has 10 seconds after that one. A hang outside a test, such as after the last one, isn't covered.
+
+One rare verdict changes. A test can catch the limit's failure and go on, as one that runs Inspect can. If it then passed more than 10 seconds later, its mutant used to survive, and now counts as caught. The slowest test takes 8.5 s on the unchanged code.
+
+Each of the two mutants, made by hand and run on a Mac with only the test that hangs, ended after 41 s. `_output` 16 hung because Python's garbage collector was held off. Without the hard stop they were still running when stopped at 52 and 50 s. `_groups_below` 32 leaves the harness it stopped behind either way; that uses no processor time.
+
+This hasn't been measured on GitHub. The next full run on `main` will show it: compare its survivors with that run's 155, and the two mutants' times with those above. Expect more than 41 s, since a mutant runs other tests before the one that hangs. In the [split run](#the-full-run-split-into-eight-161), made without the hard stop, `_output` 16 didn't hang and `_groups_below` 32 took 580 s.
 
 ### Considered and left alone
 
@@ -123,3 +154,30 @@ Calculated from the first two runs, not measured: after a full run the slowest s
 - **More shards.** Each one repeats two to three minutes of installing and of mutmut's own runs.
 - **A shorter limit than 30 seconds a test.** Few mutants reach it, and a shared fixture's setup counts towards it.
 - **More pytest workers for the ordinary suite.** Eight in place of four took 278 s down to 221 s, in one run on one machine. The tests aren't what a pull request waits for, and several depend on timing.
+
+## The full run, split into eight (#161)
+
+`Mutation (full)` tested every mutant in one job. On 25 December it took 298 of its 300 minutes (run 51784001665, 22,786 mutants), and a run that is cut off gives no score. Now eight jobs share the mutants, and another merges and judges their results.
+
+| Minutes | One job (51784001665) | Each of eight (51851079898) |
+|---|---|---|
+| Installing | 1 | 1 to 2 |
+| The tests and the other checks | 5 | none: they have a job of their own |
+| mutmut's work before the first mutant, such as timing every test one at a time | about 20 | 10 to 13 |
+| Testing mutants, on four workers | 246 | 12 to 21 |
+| Workers with nothing to do, while one mutant hung | 25 | none: that mutant didn't hang this time |
+| Handing out the times, and merging | none | 1 |
+| Whole run | 298 | 36 |
+
+The 20 and the 25 weren't measured separately. Together they are what's left of mutmut's 291 minutes after the 246, and the split between them is worked out from each mutant's time. The 10 to 13 is likewise what's left of each job's time.
+
+Both runs tested the same 22,786 mutants and left the same 155 alive, for a score of 99.3%. The quicker test order above halved the testing: the 22,631 mutants caught in both took 403 minutes of one worker's time, where they took 806. All the jobs together took 243 minutes.
+
+The split run was made on the branch, before it had the hard stop above. So three things haven't been seen on GitHub yet: a full run with the hard stop, a job run again after it failed, and the results being saved, which only a run on `main` does.
+
+- **The shares are uneven when the times are out of date.** Dealt by the 24 December run's times, the 25 December run's mutants would have given the quickest job 15 minutes of testing and the slowest 40, where an even share is 31. The split run used the 25 December run's own times, which gave each job 31 minutes, and the jobs still took from 12 to 21. The new test order helps some functions more than others, since a mutant left alive runs every test in any order. Once a split run on `main` has saved its times, the next one should be more even.
+- **The merge loses nothing.** The 25 December run's saved results, dealt out to eight shards and merged by `check.py mutation-merge`, came back identical: every verdict and time, 155 survivors, 99.3%.
+- **No verdict is reused.** A shard stops if it finds results in `mutants/`. The last run's times are kept in another folder, and one job hands the same ones to every shard, so that they all share the functions out the same way.
+- **It fails, and gives no score,** if a shard is missing, if a shard's functions match no mutants, if the shards don't all list the same mutants for every file in `src/`, or if any mutant has no verdict.
+
+More than eight would save little: every job repeats 11 to 14 minutes of installing and of mutmut's own work, and GitHub's free plan runs 20 jobs at once, which pull requests' checks share. What would save more is timing the tests on every core, or once for all the jobs.

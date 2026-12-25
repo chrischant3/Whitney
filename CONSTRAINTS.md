@@ -291,14 +291,17 @@ forced-fail run starts with tests that reach a function. mutmut is also told how
 setup takes, and every test that uses a shared fixture, not only the first. What it saves, and what
 limits a shard now, is in docs/mutation-testing-options.md. A fixture shared by a file or a session
 counts towards the 30-second limit of whichever test asks for it first, so keep it well under that.
+That limit fails a test once. If a mutant's test is still not over 10 seconds after that, or after it
+fails for another reason, the plugin ends its process, and the mutant counts as caught, as one that
+runs out of time does.
 
 CI runs on GitHub's hosted runners, which cost nothing for a public
 repository. Every pull request into main gets `check.py task`
-(`.github/workflows/checks.yml`), starting warm from the last weekly full
-run's mutmut results, so it mutates only the functions the diff touches, and reruns the mutants
+(`.github/workflows/checks.yml`), starting warm from the mutmut results of the
+last full run on main that finished, so it mutates only the functions the diff touches, and reruns the mutants
 that run left alive. Its mutants are dealt out to four jobs that run side by side, beside
-the tests (`check.py mutation-shard`); the `check.py task` job, the required check, merges
-their results and judges them as one run would (`check.py mutation-merge`, #161). Mutation testing runs only in CI (Christopher, 2026-12-18, #151):
+the tests (`check.py mutation-shard`), by how long each function took in that full run;
+the `check.py task` job, the required check, merges their results and judges them as one run would (`check.py mutation-merge`, #161). Mutation testing runs only in CI (Christopher, 2026-12-18, #151):
 on a laptop it competes with every other agent for the cores. Read a pull
 request's mutation result with `gh run view <id> --log | grep -E '\[(warn|pass|fail)\]'`,
 and fix a shortfall before the pull request leaves draft.
@@ -315,6 +318,13 @@ a test starts, or a file moved or written over.
 tab (`.github/workflows/mutation-full.yml`); a fall in the project score fails
 that run, and GitHub emails the owner. Neither workflow edits this file: a
 person records a new ratchet value, in its own commit.
+That run is split across jobs too (#161): one runs everything but mutation, eight each test all the
+mutants of a share of the functions (`check.py full-shard`), and `mutation-merge` judges them together, with an
+error if the shards list different mutants or any mutant has no result. Each shard starts with no
+results. The last full run's say only how long each function took, so that the shares come out even,
+and none of its verdicts is reused.
+Pull requests start from the newest full run on main that gave every mutant a
+result: one that is cut off, or stops part way, doesn't save its results.
 
 Run `full` on GitHub only (Christopher, 2026-11-10): `gh workflow run
 mutation-full.yml --ref <branch>`, or "Run workflow" on the Actions tab. On a
