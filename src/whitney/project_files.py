@@ -297,7 +297,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
 
 
 def _is_kilo_settings_or_code(relative: str) -> bool:
-    name = relative.lower()  # as a Mac's disk reads it
+    name = relative.casefold()  # as a Mac's disk reads it
     return name in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS, *KILO_MCP_FILES) or name.startswith(KILO_CODE_DIRS)
 
 
@@ -314,7 +314,7 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     These are the settings that the loaders leave out of a project's own. An
     eval's fixture is copied whole, so whitney.evalfile refuses one that has any.
     """
-    name = relative.lower()  # as a Mac's disk reads it
+    name = relative.casefold()  # as a Mac's disk reads it
     if name.startswith(KILO_CODE_DIRS):
         return ["code"]
     if name in KILO_MCP_FILES:

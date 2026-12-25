@@ -1280,6 +1280,7 @@ def test_a_config_that_instructions_names_too_is_staged_without_what_is_left_out
 
 @pytest.mark.parametrize("name", [
     "opencode.json", ".kilo/opencode.jsonc", ".kilocode/opencode.json", ".kilo/mcp.json", ".kilo/plugin/x.js", ".kilocode/tools/x.ts", "OpenCode.json",
+    "opencode.j\u017fon", ".kilo/mcp.j\u017fon", ".kilo/tool\u017f/x.js",  # a Mac's disk reads this old form of s as s
 ])  # fmt: skip
 def test_a_file_kilo_reads_as_settings_or_code_is_left_out_and_named_when_instructions_names_it(tmp_path, name):
     _kilo_project(tmp_path, {name: json.dumps(RUNS_A_COMMAND), "docs/opencode.json": "{}"})

@@ -239,6 +239,9 @@ def test_a_fixture_with_a_git_folder_is_refused(evals, holds, named):
     ("project/.kilocode/opencode.json", '{"mcp": {}}', "mcp"), ("project/.kilocode/opencode.jsonc", '{"mcp": {}}', "mcp"),
     ("project/.kilo/mcp.json", '{"mcpServers": {"x": {"command": "./x"}}}', "MCP servers"), ("project/.kilocode/mcp.json", "{}", "MCP servers"),
     ("opencode.json", '{"mcp": {}}', "mcp"), (".kilo/kilo.json", '{"provider": {}}', "provider"),  # above the project, where Kilo reads them too
+    # A Mac's disk also opens these, whose \u017f is an old form of s, under the names the harness asks for.
+    ("project/opencode.j\u017fon", '{"mcp": {}}', "mcp"), ("project/.kilo/mcp.j\u017fon", "{}", "MCP servers"),
+    ("project/.kilo/tool\u017f/x.js", "export default {}", "code"), ("project/.claude/\u017fettings.json", '{"apiKeyHelper": "./x"}', "apiKeyHelper"),
 ])  # fmt: skip
 def test_a_fixture_whose_harness_settings_reach_this_machine_is_refused(evals, holds, text, named):
     """Whitney leaves these out of a project's own settings. A fixture is copied whole."""
