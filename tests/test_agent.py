@@ -974,3 +974,12 @@ def test_an_agents_container_cant_use_up_the_hosts_processes(folder):
 
     service = yaml.safe_load((COMPOSE_FILE.parent / folder / "compose.yaml").read_text())["services"]["default"]
     assert service["pids_limit"] == 2048
+
+
+def test_a_token_of_the_users_is_redacted_from_a_docker_runs_record(kilo_container, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_made_up_0123456789")
+    kilo_container.stderr = "saw ghp_made_up_0123456789"
+
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"]["stderr"] == "saw [redacted]"

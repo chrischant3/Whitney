@@ -19,7 +19,7 @@ what its checks need (CheckSpec.needs):
 Snapshots are held in memory for the checks and never written to the log.
 Inspect logs every sandbox command with its output, so the commands that
 read files the agent wrote run with the sandbox's event recording off.
-Whatever a check stores goes through agent.redact with run_secrets.
+Whatever a check stores goes through agent.redact with run_secrets and agent.other_secrets.
 """
 
 import base64

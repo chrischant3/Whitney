@@ -39,6 +39,7 @@ from whitney.agent import (
     append_final_message,
     check_no_inherited_instructions,
     copy_outputs,
+    other_secrets,
     redact,
     redact_run,
     run_process,
@@ -186,7 +187,7 @@ def claude_code(
             # The container was never given the host's key, so this should find nothing. The record goes
             # into the eval log, so it is redacted as a local run's is.
             names = ("ANTHROPIC_API_KEY", ANTHROPIC_TOKEN, key_variable(api_key_env))
-            secrets = [*(os.environ[name] for name in names if os.environ.get(name)), *address_secrets()]
+            secrets = [*(os.environ[name] for name in names if os.environ.get(name)), *address_secrets(), *other_secrets()]
             start = len(transcript().events) if watch else 0
             store().set(RUN_STORE_KEY, STARTED)
             run = await run_harness(sbox, [*command, "--", state.messages[-1].text], PROJECT_DIR, env, timeout)
@@ -215,7 +216,7 @@ def claude_code(
                 run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
                 if local_output_targets:
                     run["copied_outputs"], run["missing_outputs"] = await copy_outputs(
-                        sbox, project_dir, local_output_targets
+                        sbox, project_dir, local_output_targets, [key, *other_secrets()]
                     )
         store().set(RUN_STORE_KEY, run)
         append_final_message(state, run, model)
@@ -276,7 +277,8 @@ async def _run(
     watch: capture.Watch | None = None, given_as: str = "ANTHROPIC_API_KEY",
 ) -> dict:
     check_no_inherited_instructions(project_dir, claude_code=True)
-    proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, [key]))
+    secrets = [key, *other_secrets()]
+    proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, secrets))
     # Claude Code writes this path near the start of the prompt, so its name repeats (whitney.steady_folders).
     with SteadyFolder("claude-eval-home-", inside=project_dir.parent) as home, proxy as (origin, captured):
         copy_global_versions(Path(home))
@@ -287,7 +289,7 @@ async def _run(
         # stdin closed: with it open, claude -p waits for piped input before starting.
         run = await run_process(command, project_dir, {**env, **isolated_git_env(project_dir)}, timeout, "claude -p", asyncio.subprocess.DEVNULL)
     run |= capture.run_entries(watch, captured.record() if captured else None, run["events"], docker=False)
-    run = redact_run(run, [key])  # its Bash tool can print the key, and the transcript goes into the eval log
+    run = redact_run(run, secrets)  # its Bash tool can print the key, and the transcript goes into the eval log
     return {**run, **_outcome(run["events"], asked_for)}
 
 

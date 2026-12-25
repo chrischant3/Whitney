@@ -1174,7 +1174,7 @@ The `agents_md` baseline removes every instruction file the loader copied, so it
 
 `kilo_jsonc`'s allow-control changes the copied external-directory permission to `allow`.
 
-Reports contain exact copies of staged instruction/config text for reproducibility. Do not store secrets in those files; global provider credentials are deliberately excluded.
+Reports contain copies of staged instruction/config text for reproducibility, exact but for the secrets Whitney finds in them ([Where your credentials go](../README.md#where-your-credentials-go)). Do not store secrets in those files; global provider credentials are deliberately excluded.
 
 ```bash
 whitney run --target <kilo|claude-code> --model <provider>/<model> --project-path /path/to/project --evals-path evals --epochs 3

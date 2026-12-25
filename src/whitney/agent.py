@@ -45,7 +45,7 @@ from whitney.docker_bridge import as_a_local_run_records, asking_to_think, repli
 from whitney.docker_model import ENTITIES, FILE_REFERENCE, ORDINARY, however_written
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.kilo_models import bridge_kilo_model
-from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
+from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, CONFIG_PATHS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
 from whitney.steady_folders import SteadyFolder, own_temp, settle
 from whitney.version_managers import absolute_path, copy_global_versions, program, version_manager_env
@@ -149,6 +149,17 @@ WRITTEN_BY_NAME = re.compile(f"&(?:{'|'.join(ENTITIES.values())});", re.IGNORECA
 # Settings whose keys are ids (a model's, a variant's), which the secret-word rule doesn't judge: a provider or
 # model called my-key keeps its settings. The provider ids at the top are treated the same way.
 ID_KEYED_SETTINGS = ("models", "variants")
+# And those of a whole Kilo config, with the settings whose names are tools, patterns or actions, so what they allow stays readable.
+ID_KEYED_IN_A_CONFIG = (*ID_KEYED_SETTINGS, "agent", "mode", "command")
+NEVER_SECRETS = ("permission", "permissions", "tools", "keybinds")
+FRONTMATTER = re.compile(r"---\r?\n(.*?)\r?\n---", re.DOTALL)
+FRONTMATTER_SETTING = re.compile(r"""^[ \t-]*["']?([\w-]+)["']?:[ \t]+(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"'#][^\r\n]*?))[ \t]*(?:[ \t]#.*)?\r?$""", re.MULTILINE)
+# The ends of a variable's name that mark its value as a secret, besides the words above.
+SECRET_VARIABLE_ENDINGS = (*SEVERAL_SECRETS, "_pass", "_passwd", "_pwd", "_pat", "_creds")
+LOOKS_LIKE_A_TOKEN = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])\S{20,}")
+# Secrets that Whitney came across, which no variable or setting of the user's holds. In memory only: Inspect logs an
+# agent's arguments, a task's metadata and the store.
+_FOUND: set[str] = set()
 # A URL's user, password and host, after a scheme that a proxy variable may leave out, up to its path.
 URL_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?([^/?#]*)")
 URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
@@ -285,7 +296,7 @@ def kilo(
                     run = await _run_kilo(sbox, state, kilo_cli_model, auto, env, timeout, **named)
                 run["events"] = as_a_local_run_records(run["events"], added)
                 run |= {"harness_version": version} if version else {}
-                secrets = docker_secrets(os.environ, api_key_env)
+                secrets = docker_secrets(os.environ, api_key_env) + other_secrets()
                 if watch:
                     sent = capture.from_inspect_log(
                         list(transcript().events)[start:], transcript().attachments, watch.texts, lambda text: redact(text, secrets)
@@ -305,12 +316,13 @@ def kilo(
             run = await _run_with_overlay(sbox, state, model, auto, overlay, timeout, local_project_files, local_output_targets, **named)
         else:
             # The run's secrets, as _run_local_process and _run_with_overlay redact them, for the record this adds.
-            secrets = [*referenced_env(overlay or {}).values(), *provider_secrets(overlay), *proxy_secrets(), *login_secrets()]
+            secrets = [*referenced_env(overlay or {}).values(), *provider_secrets(overlay), *proxy_secrets(), *login_secrets(), *other_secrets()]
             with capture_proxy.proxied(watch, upstream, lambda text: redact(text, secrets)) as (origin, captured):
                 if origin:  # the proxy's origin alone, so each path Kilo sends is the one it would send without it
                     overlay = local_config_overlay(model, harness_permissions, api_key_env, origin, global_provider=global_provider)
                 run = await _run_with_overlay(sbox, state, model, auto, overlay, timeout, local_project_files, local_output_targets, **named)
-            run = redact_run(run | capture.run_entries(watch, captured.record() if captured else None, run["events"], docker=False), secrets)
+            run |= capture.run_entries(watch, captured.record() if captured else None, run["events"], docker=False)
+            run = redact_run(run, secrets + other_secrets())  # again, for a login that Kilo refreshed meanwhile
         store().set(RUN_STORE_KEY, run)
         append_final_message(state, run, model)
         return state
@@ -522,7 +534,7 @@ def _string_values(text: str) -> list[str]:
     """Every string in a JSON document (the tokens in a login file), or [] if it isn't JSON."""
     try:
         document = json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # not JSON, or no JSON that Kilo would write
         return []
     found: list[str] = []
     pending = [document]
@@ -561,26 +573,106 @@ def provider_secrets(overlay: dict | None, environ: Mapping[str, str] = os.envir
     Returns:
         The secret strings, in no particular order; [] for no provider settings.
     """
+    texts = _filled_in(_secret_settings((overlay or {}).get("provider") or {}, True, ID_KEYED_SETTINGS), environ)
+    return texts + [secret for setting in _strings(overlay or {}) for secret in _from_files(setting, environ)]
+
+
+def config_secrets(config: object, environ: Mapping[str, str] = os.environ) -> list[str]:
+    """The secrets in a project's own Kilo config, found by their settings' names as provider_secrets finds the user's.
+
+    The run gets the file as it is, and its agent reads it. A setting that
+    says what an agent may do (NEVER_SECRETS) is evidence, so a secret in a
+    permission's pattern isn't found, and nor are a few plain words. A
+    `{file:...}` is read for a setting that holds a secret, not for a prompt.
+    """
+    found = _secret_settings(config, False, ID_KEYED_IN_A_CONFIG, NEVER_SECRETS)
+    texts = _filled_in(found, environ) + [secret for setting in found for secret in _from_files(setting, environ)]
+    return [text for text in texts if not plain_words(text)]
+
+
+def project_secrets(files: Mapping[str, str], environ: Mapping[str, str] = os.environ) -> list[str]:
+    """The secrets in a project's `files` (path -> text): those in its Kilo configs (config_secrets), and in the settings at the top of a Markdown file.
+
+    The second are an agent's or a command's, one a line. A secret anywhere
+    else, such as in the text of a rule, isn't found.
+    """
     found: list[str] = []
-    # Each entry: a value, and whether its keys are ids (a provider's, model's or variant's) rather than setting names.
-    pending: list[tuple[object, bool]] = [((overlay or {}).get("provider") or {}, True)]
+    for path, text in files.items():
+        if path in CONFIG_PATHS:
+            found += config_secrets(parse_jsonc(text), environ)
+        elif path.endswith(".md") and (settings := FRONTMATTER.match(text)):
+            for name, *values in FRONTMATTER_SETTING.findall(settings[1]):
+                found += config_secrets({name: "".join(values)}, environ)
+    return found
+
+
+def _secret_settings(settings: object, keyed_by_id: bool, id_keyed: tuple[str, ...], never: tuple[str, ...] = ()) -> list[str]:
+    """The strings in `settings` that are secrets, by the rules in provider_secrets, as they are written there.
+
+    Args:
+        keyed_by_id: whether the names in `settings` are ids (a provider's, model's or variant's) rather than setting names.
+        id_keyed: the settings in it whose names are.
+        never: the settings in it that hold no secret, whatever they are called.
+    """
+    found: list[str] = []
+    pending: list[tuple[object, bool]] = [(settings, keyed_by_id)]
     while pending:
         value, keyed_by_id = pending.pop()
         if isinstance(value, dict):
             for name, item in value.items():
+                if not keyed_by_id and name in never:
+                    continue
                 if not keyed_by_id and (_secret_name(str(name)) or str(name).lower().endswith(SEVERAL_SECRETS)):
                     found += _strings(item)
                 else:
                     if not keyed_by_id and str(name).lower().endswith("headers") and isinstance(item, dict):
                         found += _header_secrets(item)
-                    pending.append((item, not keyed_by_id and name in ID_KEYED_SETTINGS))
+                    pending.append((item, not keyed_by_id and name in id_keyed))
         elif isinstance(value, list):
             pending.extend((item, False) for item in value)
         elif isinstance(value, str) and URL_SCHEME.match(value):
             found += url_credentials(value)
+    return found
+
+
+def _filled_in(found: list[str], environ: Mapping[str, str]) -> list[str]:
+    """`found` less each that is a whole reference, and those with an {env:NAME} in them as Kilo fills it in too."""
     texts = [text for text in found if not (ENV_REFERENCE.fullmatch(text) or FILE_REFERENCE.fullmatch(text))]
-    texts += [ENV_REFERENCE.sub(lambda name: environ.get(name[1], ""), text) for text in texts if ENV_REFERENCE.search(text)]
-    return texts + [secret for setting in _strings(overlay or {}) for secret in _from_files(setting, environ)]
+    return texts + [ENV_REFERENCE.sub(lambda name: environ.get(name[1], ""), text) for text in texts if ENV_REFERENCE.search(text)]
+
+
+def hide_from_records(secrets: Iterable[str]) -> None:
+    """Have other_secrets return `secrets` too, for as long as this process runs."""
+    _FOUND.update(secrets)
+
+
+def other_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
+    """What a record is redacted of besides the secrets the run was given: those hide_from_records was told of, and the user's own.
+
+    An agent's shell can read the variables Whitney was started with from
+    Whitney's process (`/proc/<pid>/environ`), whatever the harness is given.
+    A variable is a secret by its name, as a setting is, unless its value is
+    a few plain words or a path that is there; and so is the login in any
+    address. One whose name doesn't say so, such as a webhook's address,
+    isn't found.
+    """
+    found = sorted(_FOUND)
+    for name, value in environ.items():
+        if URL_SCHEME.match(value):
+            found += url_credentials(value)
+        elif _secret_name(name) or name.lower().endswith(SECRET_VARIABLE_ENDINGS):
+            found += [] if plain_words(value.replace("_", " ")) or os.path.lexists(value) else [value]
+    return found
+
+
+def _refreshed_login(environ: Mapping[str, str]) -> list[str]:
+    """The tokens in a run's own copy of the login, where Kilo writes new ones when it refreshes it; [] if there is none that can be read.
+
+    Only what looks like a token, so an agent can't keep a command of its
+    own out of the record by writing it there. Tokens that were replaced
+    again, or whose file the agent then deleted, aren't found.
+    """
+    return [text for text in _string_values(_key_file(str(kilo_auth_path(environ)), environ)) if LOOKS_LIKE_A_TOKEN.fullmatch(text)]
 
 
 def _from_files(setting: str, environ: Mapping[str, str]) -> list[str]:
@@ -948,7 +1040,8 @@ async def _run_local(
     with staged_project(local_project_files) as project_dir:
         run = await _run_local_process(project_dir, state, model, auto, env, timeout, **passed)
         if local_output_targets:
-            run["copied_outputs"], run["missing_outputs"] = await copy_outputs(sbox, project_dir, local_output_targets)
+            hidden = _every_secret(env, secrets)
+            run["copied_outputs"], run["missing_outputs"] = await copy_outputs(sbox, project_dir, local_output_targets, hidden)
         return run
 
 
@@ -977,8 +1070,13 @@ async def _run_local_process(
         }
         command = _kilo_command(state, model, auto, **(named or {}))
         run = await run_process(command, project_dir, process_env, timeout, "kilo run")
-    every = [value for name, value in run_env.items() if name != "KILO_CONFIG"] + home.secrets + proxy_secrets() + (secrets or [])
-    return redact_run(run, every)
+        hide_from_records([*home.secrets, *_refreshed_login(home.env)])
+    return redact_run(run, _every_secret(env, secrets))
+
+
+def _every_secret(env: dict | None, secrets: list[str] | None) -> list[str]:
+    """What a local run's record and the files copied from it are redacted of: the variables in `env`, the proxy's login, `secrets` and other_secrets."""
+    return [value for name, value in (env or {}).items() if name != "KILO_CONFIG"] + proxy_secrets() + (secrets or []) + other_secrets()
 
 
 def check_no_inherited_instructions(project_dir: Path, *, claude_code: bool = False) -> None:
@@ -1059,8 +1157,8 @@ def staged_project(files: dict[str, str]) -> Iterator[Path]:
         yield project_dir
 
 
-async def copy_outputs(sbox, project_dir: Path, targets: dict[str, str]) -> tuple[list[str], list[str]]:
-    """Copy each project-relative file in `targets` to its absolute sandbox path.
+async def copy_outputs(sbox, project_dir: Path, targets: dict[str, str], secrets: Iterable[str] = ()) -> tuple[list[str], list[str]]:
+    """Copy each project-relative file in `targets` to its absolute sandbox path, less `secrets`, since Inspect logs what is written there.
 
     Returns:
         (sandbox paths written, source files that weren't there). Every
@@ -1080,7 +1178,7 @@ async def copy_outputs(sbox, project_dir: Path, targets: dict[str, str]) -> tupl
         if source_path.is_symlink() or not source_path.is_file():
             missing.append(source_relative)
             continue
-        await sbox.write_file(sandbox_path, source_path.read_text(encoding="utf-8"))
+        await sbox.write_file(sandbox_path, redact(source_path.read_text(encoding="utf-8"), secrets))
         copied.append(sandbox_path)
     return copied, missing
 

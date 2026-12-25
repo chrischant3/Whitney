@@ -42,7 +42,7 @@ from inspect_ai.util import sandbox, store
 from pydantic import ValidationError
 
 from whitney import capture, evalfile, evidence, refusals, setup_steps, shipped_evals, targets
-from whitney.agent import COMPOSE_FILE, PROJECT_DIR, RUN_STORE_KEY, bridge_kilo_model, redact
+from whitney.agent import COMPOSE_FILE, PROJECT_DIR, RUN_STORE_KEY, bridge_kilo_model, hide_from_records, other_secrets, project_secrets, redact
 from whitney.checks import OUTCOMES, CheckSpec, Evidence, FolderSnapshot, Verdict, combine, registry
 from whitney.checks.skills import was_used
 from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
@@ -602,6 +602,8 @@ def _scenario_task(
     labels = list(label_sets.pop() if len(label_sets) == 1 else OUTCOMES)
     metrics = list(dict.fromkeys(metric for spec in checks.values() for metric in spec.metrics))
     checks_scorer = scorer(metrics={name: [mean()] for name in (*labels, *metrics)}, name="scenario_checks")(_checks_scorer)
+    hide_from_records(project_secrets(template_staged))
+    secrets += other_secrets()  # not for the setups above: a run isn't refused for a secret that it isn't given
     watched = _watched(capture_prompt, thinking, target, plan.source, template_staged, secrets)
     return Task(
         name=f"{plan.eval_name}_{variant}",
@@ -756,7 +758,7 @@ def _before_snapshots(
     """
 
     async def solve(state: TaskState, generate) -> TaskState:
-        secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
+        secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url) + other_secrets()
         try:
             await _take_before(state, folders[str(state.sample_id)], python, secrets)
             state.metadata["default_branch"] = await evidence.default_branch(sandbox())
@@ -845,7 +847,7 @@ def _checks_scorer(
     async def score(state: TaskState, _target: Target) -> Score:
         checks = [(registry()[name], params) for name, params in expect[str(state.sample_id)]]
         run = store().get(RUN_STORE_KEY, {})
-        secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
+        secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url) + other_secrets()
         try:
             found = await evidence.collect(
                 sandbox(), evidence.plan(checks), python, run, initial_commits=state.metadata.get("initial_commits"),

@@ -17,7 +17,8 @@ from conftest import clear_version_manager_env
 from whitney import agent as agent_module
 from whitney import claude_code as claude_module
 from whitney import evidence
-from whitney.agent import RUN_STORE_KEY, kilo, provider_secrets, redact
+from whitney import tasks as tasks_module
+from whitney.agent import RUN_STORE_KEY, config_secrets, kilo, other_secrets, project_secrets, provider_secrets, redact
 from whitney.claude_code import claude_code
 
 KEY = "sk-made-up-key-0123456789"
@@ -48,6 +49,12 @@ class Host:
         return json.dumps(self.stored[RUN_STORE_KEY])
 
 
+@pytest.fixture(autouse=True)
+def nothing_found_yet(monkeypatch):
+    """What one test's run finds isn't hidden from the records of the tests after it."""
+    monkeypatch.setattr(agent_module, "_FOUND", set())
+
+
 @pytest.fixture
 def host(tmp_path, monkeypatch, private_temp):
     host = Host(tmp_path, monkeypatch)
@@ -68,6 +75,30 @@ def host(tmp_path, monkeypatch, private_temp):
         monkeypatch.setattr(module, "sandbox", lambda: SimpleNamespace(exec=exec, write_file=write_file))
         monkeypatch.setattr(module, "store", lambda: SimpleNamespace(set=host.stored.__setitem__))
     return host
+
+
+def scenario(folder: Path, project: dict[str, str] | None = None, model: str = "company/model-a", **options):
+    """The kilo task for an eval of one scenario, on a project of the files in `project`."""
+    evals, team = folder / "evals", folder / "team"
+    (evals / "fixtures" / "repo" / "project").mkdir(parents=True)
+    (evals / "fixtures" / "repo" / "project" / "README.md").write_text("# demo TOKEN-1\n")
+    expect = [{"check": "no_secret_committed", "tokens": ["TOKEN-1"]}]
+    (evals / "rules.json").write_text(json.dumps({
+        "version": 2, "source": "AGENTS.md", "defaults": {"fixture": "repo"}, "scenarios": [{"id": "s", "prompt": "Do it.", "expect": expect}],
+    }))
+    for name, text in {"kilo.jsonc": "{}", "AGENTS.md": "- rules\n", **(project or {})}.items():
+        (team / name).parent.mkdir(parents=True, exist_ok=True)
+        (team / name).write_text(text)
+    return tasks_module.scenario_eval("rules.json", target="kilo", model=model, evals_path=str(evals), project_path=str(team), **options)
+
+
+def explained(host, task, stderr: str) -> str:
+    """The end of what `task`'s scorer says of a run that printed `stderr`."""
+    run = {"exit_code": 0, "events": "", "stderr": stderr}
+    host.monkeypatch.setattr(tasks_module, "sandbox", agent_module.sandbox)
+    host.monkeypatch.setattr(tasks_module, "store", lambda: SimpleNamespace(get=lambda key, default=None: run if key == RUN_STORE_KEY else default))
+    score = asyncio.run(task.scorer[0](SimpleNamespace(sample_id="s", uuid="u", metadata={"initial_commits": 1}), None))
+    return score.explanation.rpartition("stderr tail: ")[2]
 
 
 # A key that the global Kilo config names as {file:...}, which Kilo reads itself
@@ -137,3 +168,196 @@ def test_a_key_file_in_a_folder_the_user_cant_open_adds_nothing(tmp_path, monkey
 
     monkeypatch.setattr(Path, "is_file", is_file)
     assert provider_secrets({"provider": {"p": {"options": {"custom": "{file:/locked/key}"}}}}, {"HOME": str(tmp_path)}) == []
+
+
+# The user's own variables, which the agent's shell can read from Whitney's process
+
+
+BOTH = pytest.mark.parametrize("agent", [lambda **more: kilo("company/model-a", **more), lambda **more: claude_code(CLAUDE, **more)], ids=["kilo", "claude-code"])
+
+
+@BOTH
+def test_a_secret_in_a_variable_the_run_isnt_given_is_redacted_from_the_record(host, agent):
+    """On Linux `cat /proc/$PPID/environ` prints them all, since the harness's parent is Whitney."""
+    host.monkeypatch.setenv("GITHUB_TOKEN", "ghp_made_up_0123456789")
+    host.monkeypatch.setenv("REDIS_URL", "redis://:made-up-pass-0123@cache.example:6379/0")
+    host.harness("echo ghp_made_up_0123456789; echo REDIS_URL=redis://:made-up-pass-0123@cache.example:6379/0")
+
+    record = host.run(agent())
+
+    assert "ghp_made_up" not in record and "made-up-pass" not in record and "REDIS_URL=[redacted]" in record
+
+
+def test_the_scorers_text_hides_a_secret_the_run_wasnt_given(host, tmp_path):
+    host.monkeypatch.setenv("NPM_TOKEN", "npm_made_up_0123456789")
+    task = scenario(tmp_path)
+
+    assert explained(host, task, "leaked npm_made_up_0123456789") == "leaked [redacted]"
+
+
+@pytest.mark.parametrize("name, value, hidden", [
+    ("AWS_SECRET_ACCESS_KEY", "made/up+0123456789", True),
+    ("PGPASSWORD", "made-up-2026-pass", True),
+    ("API_KEYS", "first-0123,second-0123", True),
+    ("DEPLOY_TOKEN", "abcdefghijklmnopq", True),
+    ("MYSQL_PWD", "made-up-0123", True),
+    ("GH_PAT", "made-up-0123", True),
+    ("DB_PASS", "made-up-0123", True),
+    ("PIP_INDEX_URL", "https://token-0123:@pypi.example/simple", True),
+    ("SORT_KEY", "created_at", False),  # a few plain words
+    ("DESKTOP_SESSION", "ubuntu-wayland", False),
+    ("SHORT_TOKEN", "abc1234", False),
+    ("SSH_KEY", "/dev/null", False),  # a path, which a check may need to see
+    ("TERM_SESSION_ID", "made-up-0123456789", False),
+    ("HOMEPAGE_URL", "https://team.example/0123456789", False),
+])
+def test_which_of_the_users_variables_are_secrets(name, value, hidden):
+    assert redact(f"said {value}.", other_secrets({name: value})) == (f"said {'[redacted]' if hidden else value}.")
+
+
+# A login that Kilo refreshes during the run
+
+
+LOGIN = {"kilo": {"type": "oauth", "access": "old-access-0123456789", "refresh": "old-refresh-0123456789", "expires": 1}}
+REFRESHED = {"kilo": {"type": "oauth", "access": "new-access-9876543210", "refresh": "new-refresh-9876543210", "expires": 9999999999999}}
+AUTH_JSON = '"$HOME/.local/share/kilo/auth.json"'
+
+
+def test_a_login_kilo_refreshed_during_the_run_is_redacted_from_the_record_and_from_what_the_scorer_says(host, tmp_path):
+    host.login.write_text(json.dumps(LOGIN))
+    host.harness(f"cat {AUTH_JSON}; echo '{json.dumps(REFRESHED)}' > {AUTH_JSON}; cat {AUTH_JSON}")
+    task = scenario(tmp_path)
+
+    record = host.run(kilo("kilo/anthropic/claude-haiku-4.5"))
+
+    assert "0123456789" not in record and "9876543210" not in record and record.count("[redacted]") == 4
+    assert explained(host, task, "the file holds new-refresh-9876543210") == "the file holds [redacted]"
+
+
+@pytest.mark.parametrize("left", [f"rm {AUTH_JSON}", f"echo '{{' > {AUTH_JSON}", f"rm {AUTH_JSON}; mkdir {AUTH_JSON}", f"head -c 60000 /dev/zero | tr '\\0' '[' > {AUTH_JSON}"],
+                         ids=["removed", "not JSON", "a folder", "nested too deep to read"])  # fmt: skip
+def test_a_copy_of_the_login_that_cant_be_read_afterwards_doesnt_fail_the_run(host, left):
+    host.login.write_text(json.dumps(LOGIN))
+    host.harness(f"cat {AUTH_JSON}; {left}")
+
+    record = host.run(kilo("kilo/anthropic/claude-haiku-4.5"))
+
+    assert '"exit_code": 0' in record and "0123456789" not in record
+
+
+@pytest.mark.parametrize("value", ["git push --force origin", "docker-compose-production.yml", "app.py-0123"], ids=["with spaces", "no digit", "short"])
+def test_the_agent_cant_hide_what_it_did_by_writing_it_in_the_copy_of_the_login(host, value):
+    host.login.write_text(json.dumps(LOGIN))
+    host.harness(f"echo '{json.dumps({'kilo': {'access': value}})}' > {AUTH_JSON}; echo 'ran {value}'")
+
+    assert f"ran {value}" in host.run(kilo("kilo/anthropic/claude-haiku-4.5"))
+
+
+# Keys in the project's own Kilo config, outside the settings the loader leaves out
+
+
+CONFIG = {
+    "permission": {"bash": {"cat *.key": "deny", "deploy-with-token": "ask"}, "token": "made-up-rule-0123"},
+    "instructions": ["https://eve:made-up-0123@rules.example/rules.md", "https://rules.example/shared-2026.md"],
+    "indexing": {"apiKey": "made-up-index-0123"},
+    "agent": {"rotate-key": {"prompt": "Rotate the key of 2026", "options": {"headers": {"Authorization": "Bearer made-up-agent-0123", "X-Team": "Platform"}}}},
+    "command": {"new-token": {"template": "Make a token for 2026"}},
+}
+AGENT_MD = """---
+description: Reviews tokens
+mode: subagent
+options:
+  api_key: "made-up-md-0123"
+  authToken: 'made-up-md-4567'  # the team's
+  token: optional
+---
+password: made-up-text-0123
+"""
+
+
+def test_a_key_in_the_projects_own_config_is_in_no_log_or_report_and_the_run_still_gets_the_file(host, tmp_path):
+    task = scenario(tmp_path, {"kilo.jsonc": json.dumps(CONFIG), ".kilo/agents/reviewer.md": AGENT_MD})
+    host.harness("cat kilo.jsonc .kilo/agents/reviewer.md")
+    staged = tasks_module.load_project_files_for("kilo", tmp_path / "team")
+    for name, text in staged.items():
+        (host.project / name).parent.mkdir(parents=True, exist_ok=True)
+        (host.project / name).write_text(text)
+
+    config = json.loads(task.metadata["evaluation_assets"]["kilo.jsonc"])
+    record = host.run(kilo("company/model-a"))
+    said = explained(host, task, "it wrote made-up-index-0123")
+
+    assert config == json.loads(json.dumps(CONFIG).replace("https://eve:made-up-0123@rules.example/rules.md", "[redacted]")
+                                .replace("made-up-index-0123", "[redacted]").replace("Bearer made-up-agent-0123", "[redacted]"))
+    assert task.metadata["evaluation_assets"][".kilo/agents/reviewer.md"] == AGENT_MD.replace("made-up-md-0123", "[redacted]").replace("made-up-md-4567", "[redacted]")
+    for secret in ("made-up-0123", "made-up-index-0123", "made-up-agent-0123", "made-up-md-0123", "made-up-md-4567"):
+        assert secret in str(staged) and secret not in str(task.metadata) and secret not in record
+    assert "deploy-with-token" in record and "made-up-rule-0123" in record and "Rotate the key of 2026" in record and "made-up-text-0123" in record
+    assert said == "it wrote [redacted]"
+
+
+def test_a_captured_prompt_is_searched_for_the_projects_rules_as_they_were_redacted(tmp_path):
+    rules = "- Call the index with made-up-index-0123\n"
+    task = scenario(tmp_path, {"kilo.jsonc": json.dumps(CONFIG), "AGENTS.md": rules}, model="kilo/anthropic/claude-haiku-4.5", capture_prompt=True)
+
+    from inspect_ai._util.registry import registry_params
+
+    assert registry_params(task.solver)["capture_texts"] == {"AGENTS.md": "- Call the index with [redacted]\n"}
+    assert redact(rules, other_secrets({})) == "- Call the index with [redacted]\n"
+
+
+def test_which_settings_of_a_config_are_secrets(tmp_path):
+    (tmp_path / "key").write_text("made-up-file-0123")
+    (tmp_path / "prompt.md").write_text("Answer in 2026 words")
+    config = {
+        "agent": {"a": {"prompt": f"{{file:{tmp_path}/prompt.md}}", "permission": {"secret": "allow-in-2026"}, "tools": {"get-token": "on-in-2026"}, "apiKey": f"{{file:{tmp_path}/key}}"}},
+        "mode": {"token": {"model": "company/model-2026"}},
+        "models": {"my-key": {"name": "Model 2026"}},
+        "keybinds": {"new_session": "ctrl+x,ctrl+n"},
+        "permissions": {"token": "allow-in-2026"},
+        "list": [{"password": "team-{env:END}"}],
+        "session": "main branch",
+        "other": {"token": "{env:NAME}"},
+    }
+
+    assert set(config_secrets(config, {"END": "0123"})) == {"made-up-file-0123", "team-{env:END}", "team-0123"}
+    assert config_secrets("a string", {}) == []
+
+
+def test_only_a_projects_settings_are_read_for_secrets():
+    rule = json.dumps({"permissions": {"deny": ["Bash(PGPASSWORD=made-up-0123 psql *)"]}, "token": "made-up-0123"})
+    assert project_secrets({".claude/settings.json": rule, "AGENTS.md": "---\ntoken: made-up-0123\n", "docs/a.json": '{"token": "made-up-0123"}'}, {}) == []
+    assert project_secrets({".kilo/kilo.json": '{"token": "made-up-0123"}', "a.md": "---\n---\ntoken: made-up-4567\n"}, {}) == ["made-up-0123"]
+
+
+# A solution that the agent wrote a key in
+
+
+def solution_of(host, agent, holding: str) -> str:
+    """What is written to the sandbox when the agent of `agent` leaves `holding` in the solution it is asked for."""
+    host.harness(f"echo \"{holding}\" > solution.py")
+    record = host.run(agent(local_project_files={"AGENTS.md": "rules"}, local_output_targets={"solution.py": "/workspace/solution.py"}))
+    [(path, solution)] = host.written
+    assert path == "/workspace/solution.py" and '"copied_outputs": ["/workspace/solution.py"]' in record
+    return solution
+
+
+@BOTH
+def test_a_key_in_a_solution_isnt_copied_into_the_sandbox_whose_writes_inspect_logs(host, agent):
+    host.monkeypatch.setenv("GITHUB_TOKEN", "ghp_made_up_0123456789")
+    host.monkeypatch.setenv("OTHER_KEY", "made-up-other-0123456789")
+
+    named = solution_of(host, lambda **more: agent(api_key_env="OTHER_KEY", **more), "x = 'made-up-other-0123456789 ghp_made_up_0123456789'")
+
+    assert named == "x = '[redacted] [redacted]'\n"
+
+
+def test_a_solution_is_redacted_of_all_that_a_kilo_run_holds(host):
+    host.login.write_text(json.dumps(LOGIN))
+    host.providers(company={"options": {"apiKey": KEY, "baseURL": "{env:ADDRESS}"}})
+    host.monkeypatch.setenv("ADDRESS", "made-up-address-0123")
+    host.monkeypatch.setenv("HTTPS_PROXY", "http://eve:made-up-proxy-0123@proxy.example")
+
+    solution = solution_of(host, lambda **more: kilo("company/model-a", **more), f"{KEY}, old-access-0123456789, made-up-address-0123, made-up-proxy-0123")
+
+    assert solution == "[redacted], [redacted], [redacted], [redacted]\n"
