@@ -125,7 +125,7 @@ class EvalFileError(ValueError):
 
 
 class FixtureError(ValueError):
-    """A fixture folder can't be staged: missing, outside fixtures/, holding a symlink or a file that isn't text."""
+    """A fixture folder can't be staged: missing, outside fixtures/, or holding what fixture_files refuses, such as a symlink."""
 
 
 def _not_blank(value: str) -> str:
@@ -789,14 +789,21 @@ def fixture_files(fixtures_dir: Path, name: str) -> dict[str, str]:
     """The text of every file in the fixture folder `name`, keyed by its path inside the fixture (project/app.py).
 
     Raises:
-        FixtureError: the folder doesn't exist, resolves outside
+        FixtureError: fixtures_dir is a link out of its parent, the evals
+            folder, or the fixture's folder doesn't exist, resolves outside
             fixtures_dir, holds a symlink (it would stage whatever host file
             it points to), holds a file that isn't UTF-8 text, or holds a
-            `.git` (git runs the commands that its hooks and config name, and
-            a local run's setup calls git on the machine running the eval),
-            or has the harness run or reach something else on that machine.
+            `.git` or a repository without one (git runs the commands that
+            its hooks and config name, and a local run's setup calls git on
+            the machine running the eval), or has the harness run or reach
+            something else on that machine.
     """
     fixtures_dir = Path(fixtures_dir)
+    if not fixtures_dir.resolve().is_relative_to(fixtures_dir.parent.resolve()):
+        raise FixtureError(
+            f"{fixtures_dir} is a link out of the evals folder, so a run would copy files from elsewhere on this machine; "
+            "make it a folder that holds the fixtures"
+        )
     folder = fixtures_dir / name
     if not folder.is_dir():
         raise FixtureError(f"fixture '{name}' not found in {fixtures_dir}")
@@ -819,4 +826,29 @@ def fixture_files(fixtures_dir: Path, name: str) -> dict[str, str]:
             in_project = relative.parts[0].lower() in ("project", "pending")  # the rest is beside or above it, where Kilo looks too
             if unsafe := unsafe_settings("/".join(relative.parts[in_project:]), files[relative.as_posix()]):
                 raise FixtureError(f"fixture '{name}' holds {relative.as_posix()} with {unsafe}")
+    if head := _repository_head(files):
+        raise FixtureError(
+            f"fixture '{name}' holds {head}, in a folder git would take for a repository, whose hooks and settings it would run; "
+            "leave that folder out, and use git_init in `setup`"
+        )
     return files
+
+
+def _repository_head(files: Iterable[str]) -> str | None:
+    """The HEAD of a folder in a fixture that git takes for a repository though it isn't named .git, or None if there is none.
+
+    Git goes by what is in a folder: a HEAD, with either an objects/ and a
+    refs/ or a commondir file that names the folder holding them (tried on
+    2.39.5). project/ and pending/ are read as one folder, since apply_pending
+    makes them one, and names in any case, as a Mac's disk reads them.
+    """
+    held: dict[tuple[str, ...], set[str]] = {}  # what is directly in each folder
+    heads = {}
+    for file in files:
+        first, *rest = file.casefold().split("/")
+        parts = ("project" if first == "pending" else first, *rest)
+        for depth, part in enumerate(parts):
+            held.setdefault(parts[:depth], set()).add(part)
+        if parts[-1] == "head":
+            heads[file] = parts[:-1]
+    return next((file for file, folder in heads.items() if "commondir" in held[folder] or {"objects", "refs"} <= held[folder]), None)
