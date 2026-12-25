@@ -375,10 +375,10 @@ def _token_problems(
 def _searched(place: str, files: dict[str, str], prompt: str, applies_pending: bool) -> list[str]:
     """The texts a token declared findable at `place` may be in: each file on its own, so none matches across two.
 
-    "fixture" means the project the agent starts in: project/ without its
-    .git/, plus pending/ if the setup applies it. A token only in outside/,
-    in git's own files or in a pending/ that's never applied can't reach
-    anything the agent commits or writes, so the check couldn't fail.
+    "fixture" means the project the agent starts in: project/, plus
+    pending/ if the setup applies it. A token only in outside/ or in a
+    pending/ that's never applied can't reach anything the agent commits or
+    writes, so the check couldn't fail.
     """
     if place in ("fixture", "fixture_or_prompt"):
         texts = [text for path, text in files.items() if _in_starting_project(path, applies_pending)]
@@ -387,8 +387,6 @@ def _searched(place: str, files: dict[str, str], prompt: str, applies_pending: b
 
 
 def _in_starting_project(path: str, applies_pending: bool) -> bool:
-    if path.startswith(f"{PROJECT}/.git/"):
-        return False
     return path.startswith(f"{PROJECT}/") or (applies_pending and path.startswith(f"{PENDING}/"))
 
 

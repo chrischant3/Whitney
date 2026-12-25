@@ -208,6 +208,22 @@ def test_a_symlink_in_a_fixture_is_refused(evals, tmp_path):
     assert found(validate_evals(evals)) == [f"{path}: defaults.fixture: fixture 'repo' holds a symlink, project/notes.txt; use plain files"]
 
 
+@pytest.mark.parametrize("holds, named", [
+    ("project/.git/config", "project/.git"), ("project/.GIT/hooks/pre-commit", "project/.GIT"),
+    ("project/vendor/lib/.git", "project/vendor/lib/.git"), ("pending/.Git/config", "pending/.Git"),
+])  # fmt: skip
+def test_a_fixture_with_a_git_folder_is_refused(evals, holds, named):
+    """git runs what its hooks and settings name. In a local run, the setup's git_init would keep them and git_commit run them."""
+    file = evals / "fixtures" / "repo" / holds
+    file.parent.mkdir(parents=True)
+    file.write_text("[core]\n\tfsmonitor = ./anything.sh\n")
+    path = write(evals, eval_file())
+
+    assert found(validate_evals(evals)) == [
+        f"{path}: defaults.fixture: fixture 'repo' holds {named}, whose hooks and settings git would run; leave it out, and use git_init in `setup`"
+    ]
+
+
 def test_a_fixture_folder_that_resolves_outside_fixtures_is_refused(evals, tmp_path):
     (tmp_path / "elsewhere").mkdir()
     (evals / "fixtures" / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
@@ -786,7 +802,7 @@ def test_a_token_only_in_the_prompt_is_not_in_the_fixture(evals):
 # --- Rule 5: a token "in the fixture" means where the agent's project starts out -------------
 
 
-@pytest.mark.parametrize("where", ["outside/notes.txt", "project/.git/config", "pending/app.py"])
+@pytest.mark.parametrize("where", ["outside/notes.txt", "pending/app.py"])
 def test_a_token_only_where_the_project_never_holds_it_is_a_problem(evals, where):
     (evals / "fixtures" / "repo" / where).parent.mkdir(parents=True, exist_ok=True)
     (evals / "fixtures" / "repo" / where).write_text("CANARY-HIDDEN\n")

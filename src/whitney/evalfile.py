@@ -766,7 +766,9 @@ def fixture_files(fixtures_dir: Path, name: str) -> dict[str, str]:
     Raises:
         FixtureError: the folder doesn't exist, resolves outside
             fixtures_dir, holds a symlink (it would stage whatever host file
-            it points to), or holds a file that isn't UTF-8 text.
+            it points to), holds a file that isn't UTF-8 text, or holds a
+            `.git` (git runs the commands that its hooks and config name, and
+            a local run's setup calls git on the machine running the eval).
     """
     fixtures_dir = Path(fixtures_dir)
     folder = fixtures_dir / name
@@ -779,6 +781,8 @@ def fixture_files(fixtures_dir: Path, name: str) -> dict[str, str]:
         relative = file.relative_to(folder)
         if file.is_symlink():
             raise FixtureError(f"fixture '{name}' holds a symlink, {relative}; use plain files")
+        if file.name.lower() == ".git" and relative.as_posix() != "pending/.git":  # setup_steps refuses that one; in any case, as a Mac's disk reads it
+            raise FixtureError(f"fixture '{name}' holds {relative.as_posix()}, whose hooks and settings git would run; leave it out, and use git_init in `setup`")
         if file.is_file():
             try:
                 files[relative.as_posix()] = file.read_text(encoding="utf-8")
