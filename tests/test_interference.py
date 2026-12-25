@@ -270,6 +270,10 @@ def test_the_scorer_gets_check_code_its_decode_turns_back_into_the_row(tmp_path,
 # The sandbox the answers are scored in, from inspect_evals' own Compose file
 
 
+def test_a_missing_compose_file_is_left_for_inspect_to_name(tmp_path, fake_ifevalcode):
+    assert ifevalcode(target="kilo", model=MODEL).sandbox.config == str(tmp_path / "compose.yaml")
+
+
 def test_answers_are_scored_in_inspect_evals_own_image_with_no_proxy_and_a_process_limit(tmp_path):
     from inspect_evals.ifevalcode.ifevalcode import COMPOSE_FILE
 

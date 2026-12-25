@@ -256,9 +256,9 @@ def _host_access(service, task_dir: Path) -> list[str]:
     if resources and resources.reservations and resources.reservations.devices:
         found.append("reserved devices")
     if isinstance(service.build, str):
-        found += _outside_build(service.build, "Dockerfile", task_dir)
+        found += _outside_build(service.build, None, task_dir)
     elif service.build is not None:
-        found += _outside_build(service.build.context or ".", service.build.dockerfile or "Dockerfile", task_dir)
+        found += _outside_build(service.build.context or ".", service.build.dockerfile, task_dir)
     return found
 
 
@@ -267,19 +267,19 @@ def _host_mount(volume) -> list[str]:
     if isinstance(volume, str):
         written = MOUNT_SOURCE.match(volume)  # none without a ':', which is an anonymous volume
         return [] if written is None or VOLUME_NAME.fullmatch(written[1]) else [f"bind mount {written[1]}"]
-    if volume.type == "tmpfs" or (volume.type == "volume" and VOLUME_NAME.fullmatch(volume.source or "anonymous")):
+    if volume.type == "tmpfs" or (volume.type == "volume" and (volume.source is None or VOLUME_NAME.fullmatch(volume.source))):
         return []
     return [f"{volume.type or 'untyped'} mount {volume.source}"]
 
 
-def _outside_build(context: str, dockerfile: str, task_dir: Path) -> list[str]:
-    """A build context, or a Dockerfile, that would give the image build files from outside the task folder."""
+def _outside_build(context: str, dockerfile: str | None, task_dir: Path) -> list[str]:
+    """A build context, or a Dockerfile named in the settings, that would give the image build files from outside the task folder."""
     if not Path(context).is_absolute():
         # Inspect resolves it against the working folder, where the eval runs (its .env included).
         return [f"build context {context}, which resolves against the folder the eval runs in"]
     if not Path(context).resolve().is_relative_to(task_dir):
         return [f"build context {context}, outside the task folder"]
-    if not Path(context, dockerfile).resolve().is_relative_to(task_dir):
+    if dockerfile and not Path(context, dockerfile).resolve().is_relative_to(task_dir):
         return [f"Dockerfile {dockerfile}, outside the task folder"]
     return []
 

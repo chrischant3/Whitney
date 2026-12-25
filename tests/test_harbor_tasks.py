@@ -443,6 +443,7 @@ def test_a_variable_a_task_sets_to_nothing_is_its_own(tmp_path, environment):
         ("volumes: [{type: npipe, source: docker_engine, target: /x}]", "npipe mount docker_engine"),
         ("volumes: [{type: image, source: 'team/private:1', target: /x}]", "image mount team/private:1"),
         ("volumes: [{type: volume, source: /etc, target: /x}]", "volume mount /etc"),
+        ("volumes: [{type: volume, source: '', target: /x}]", "volume mount "),
         ("volumes: [{source: /etc, target: /x}]", "untyped mount /etc"),
         # Compose reads one letter and a colon as a Windows drive on any system.
         (r"volumes: ['C:\Users\someone:/x']", r"bind mount C:\Users\someone"),

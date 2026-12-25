@@ -17,7 +17,7 @@ from inspect_ai.dataset import Sample
 from inspect_ai.scorer import includes
 from inspect_ai.util import ComposeConfig, ComposeService, SandboxEnvironmentSpec
 
-from whitney import targets
+from whitney import project_files, shipped_evals, targets
 from whitney.harbor_tasks import bigcodebench_hard_complete
 from whitney.interference import ifevalcode
 
@@ -149,7 +149,7 @@ def test_every_kilo_config_of_the_project_is_held(load, tmp_path):
     allows = '{"permission": {"bash": "allow"}}'
     names = ("kilo.jsonc", "kilo.json", ".kilo/kilo.jsonc", ".kilo/kilo.json", ".kilocode/kilo.jsonc", ".kilocode/kilo.json")
     task = load(**KILO, project_path=project(tmp_path, dict.fromkeys(names, allows)))
-    assert {name: json.loads(text) for name, text in staged(task).items()} == dict.fromkeys(names, {"permission": {}})
+    assert staged(task) == dict.fromkeys(names, '{\n  "permission": {}\n}')  # laid out as the loader writes one
     assert set(task.metadata["not_staged"]) == {f"{name}: permission.bash" for name in names}
 
 
@@ -218,6 +218,25 @@ def test_what_the_loader_left_out_is_named_after_it(load, tmp_path):
     task = load(**KILO, project_path=project(tmp_path, {"kilo.jsonc": config}))
     assert task.metadata["not_staged"] == ["kilo.jsonc: permission.bash", "kilo.jsonc: formatter.x"]
     assert list(task.metadata["not_staged_reasons"]) == task.metadata["not_staged"]
+
+
+def test_nothing_under_the_evals_path_is_staged_or_named(load, tmp_path, monkeypatch):
+    folder = Path(project(tmp_path, {"kilo.jsonc": "{}", ".kilo/skills/evals/SKILL.md": "the evals and their tokens\n"}))
+    (folder / ".kilo/skills/evals/logo.bin").write_bytes(b"\xff")
+    task = load(**KILO, project_path=str(folder))
+    assert task.metadata["not_staged_reasons"] == {".kilo/skills/evals/logo.bin": "not UTF-8 text"}
+
+    monkeypatch.setattr(shipped_evals, "EVALS_DIR", folder / ".kilo/skills/evals")
+    task = load(**KILO, project_path=str(folder))
+
+    assert (list(staged(task)), task.metadata["not_staged"], task.metadata["not_staged_reasons"]) == (["kilo.jsonc"], [], {})
+
+
+def test_a_file_staged_under_another_name_is_named_for_the_report(load, tmp_path, monkeypatch):
+    # As on a Mac, whose disk finds claude.md by the name CLAUDE.md.
+    monkeypatch.setattr(project_files, "_spelled", lambda root, relative: relative.lower())
+    task = load(**CLAUDE_CODE, project_path=project(tmp_path, {"CLAUDE.md": "- Team rule\n"}))
+    assert task.metadata["renamed"] == {"claude.md": "CLAUDE.md"}
 
 
 def test_the_shipped_template_is_staged_as_written(load):
