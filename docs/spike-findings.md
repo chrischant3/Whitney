@@ -1570,6 +1570,17 @@ For the docs, whatever is decided:
 - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which the docs say takes keys out of a hook's environment. It might make a local run safer. It wouldn't keep a hook from the user's files.
 - Kilo's plugins, the other half of Task 44. They have no issue yet.
 
+## What Kilo 7.10.0 prints for unusual text (2026-12-25)
+
+The real CLI on Linux, in local runs, with a scripted stand-in for the model and no paid run.
+
+- **Line breaks inside an event.** Each event is one line of JSON, as `JSON.stringify` writes it. A newline, carriage return, form feed or vertical tab in a tool's output is escaped. U+2028, U+2029 and U+0085 aren't, so they stand inside the line, and Python's `str.splitlines` would cut the event there. `whitney.lines.split_lines` doesn't.
+- **A permission request on stderr** prints a command's line breaks as they are when they stand outside quotes, so a request can run over several lines. `tests/test_checks_permissions.py` holds one.
+- **A command Kilo let run could write to Kilo's own output,** which broke the next event's line, or added a whole line. [Adding tests](adding-tests.md#checks) says what that means for a pass.
+- **A long stream read slowly can lose its end.** Kilo exited before all of it was read, so the last event was cut short with no line break after it, in runs that had finished (exit 0) and in ones that stopped at a rejected request (exit 1). With a reader that kept up, no run lost any.
+
+Not tried: macOS, Docker mode, Claude Code, and other versions of Kilo.
+
 ## Not yet done
 
 - **Hooks and plugins (Task 40).** A `Stop` hook making a skill load; a hook's effect with a model other than Haiku or a skill other than `release-notes`; why silent hooks went with more `Skill` calls; a Kilo plugin's effect apart from chance; plugins in the VS Code extension.
