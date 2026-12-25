@@ -430,3 +430,152 @@ def test_a_variable_that_any_of_a_tasks_services_names_without_a_value_is_refuse
 def test_a_variable_a_task_sets_to_nothing_is_its_own(tmp_path, environment):
     compose_task(tmp_path, f"environment: {environment}")
     assert len(load(tmp_path).dataset) == 1
+
+
+# What a task's service and its volumes may have: settings that stay inside the container, and no other
+
+
+@pytest.mark.parametrize(
+    "service, named",
+    [
+        ("runtime: nvidia", "runtime"),
+        ("deploy: {resources: {reservations: {devices: [{driver: cdi, device_ids: ['vendor.example/disk=all']}]}}}", "reserved devices"),
+        ("volumes: [{type: npipe, source: docker_engine, target: /x}]", "npipe mount docker_engine"),
+        ("volumes: [{type: image, source: 'team/private:1', target: /x}]", "image mount team/private:1"),
+        ("volumes: [{type: volume, source: /etc, target: /x}]", "volume mount /etc"),
+        ("volumes: [{source: /etc, target: /x}]", "untyped mount /etc"),
+        # Compose reads one letter and a colon as a Windows drive on any system.
+        (r"volumes: ['C:\Users\someone:/x']", r"bind mount C:\Users\someone"),
+        ("volumes: ['c:/Users/someone:/x:ro']", "bind mount c:/Users/someone"),
+        (r"volumes: ['\\.\pipe\docker_engine:/x']", r"bind mount \\.\pipe\docker_engine"),
+        ("build: {context: '${CONTEXT_DIR}', dockerfile: /etc/passwd}", "Dockerfile /etc/passwd, outside the task folder"),
+        ("build: {context: '${CONTEXT_DIR}', dockerfile: ../../Dockerfile}", "Dockerfile ../../Dockerfile, outside the task folder"),
+        ("build: {dockerfile: Dockerfile}", "build context ., which resolves against the folder the eval runs in"),
+    ],
+)
+def test_another_way_for_a_tasks_sandbox_to_reach_the_host_is_refused(tmp_path, service, named):
+    compose_task(tmp_path, service)
+    with pytest.raises(ValueError, match=f"asks for {re.escape(named)}, which would let its container reach the host"):
+        load(tmp_path)
+
+
+def test_a_volume_with_a_name_of_its_own_is_refused(tmp_path):
+    # Compose puts the project's name before a volume's, but not before one given as `name`, which can be another project's data.
+    compose_task(tmp_path, "volumes: ['data:/data']", "volumes:\n  data: {name: shop_postgres_data}\n")
+    with pytest.raises(ValueError, match="asks for volume data with name, which would let"):
+        load(tmp_path)
+
+
+def test_settings_that_stay_in_the_container_are_allowed(tmp_path):
+    settings = """
+        volumes: ['a:/a', 'pip-cache_1.0:/pip', {type: volume, source: a, target: /b}, {type: volume, target: /c}, {type: tmpfs, target: /d}]
+        entrypoint: /entry.sh
+        working_dir: /workspace
+        user: '1000'
+        healthcheck: {test: 'true'}
+        expose: [80]
+        hostname: box
+        init: true
+        read_only: true
+        shm_size: 1g
+        ulimits: {nofile: 1024}
+        cgroup: private
+        stop_grace_period: 1s
+        pull_policy: missing
+        platform: linux/amd64
+        extra_hosts: ['db:127.0.0.1']
+        cap_drop: [ALL]
+        tmpfs: /tmp
+        restart: 'no'
+        stdin_open: true
+        tty: true
+        deploy: {resources: {limits: {cpus: 1}, reservations: {memory: 1g}}}
+        mem_limit: 2g
+        mem_reservation: 1g
+        memswap_limit: 2g
+        cpus: 1
+        x-default: true
+        depends_on: [helper]
+        privileged: false
+    """
+    helper = "  helper:\n    image: python:3.12-slim\nvolumes:\n  a: {external: false, labels: {kept: 'yes'}}\n  pip-cache_1.0:\n"
+    compose_task(tmp_path, re.sub(r"(?m)^ +", "", settings), helper)
+
+    [sample] = list(load(tmp_path).dataset)
+
+    assert sample.sandbox.config.services["main"].working_dir == "/workspace"
+
+
+def test_a_dockerfile_of_another_name_in_the_task_folder_is_allowed(tmp_path):
+    task_dir = compose_task(tmp_path, "build: {context: '${CONTEXT_DIR}', dockerfile: ../tests/Dockerfile.main}")
+    [sample] = list(load(tmp_path).dataset)
+    assert sample.sandbox.config.services["main"].build.dockerfile == "../tests/Dockerfile.main"
+    assert sample.sandbox.config.services["main"].build.context == str(task_dir / "environment")
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "pid: host", "ipc: host", "uts: host", "userns_mode: host", "volumes_from: [shop-db-1]", "extends: {file: /srv/compose.yaml, service: db}",
+        "secrets: [key]", "configs: [settings]", "device_cgroup_rules: ['c 1:3 mr']", "gpus: all", "cgroup_parent: system.slice", "group_add: [docker]",
+        "sysctls: {kernel.msgmax: 1}", "container_name: shop-db-1", "volume_driver: nfs", "use_api_socket: true", "credential_spec: {file: x}",
+        "external_links: [shop-db-1]", "provider: {type: x}", "post_start: [{command: x, privileged: true}]", "develop: {watch: []}",
+        "build: {context: '${CONTEXT_DIR}', args: [WHITNEY_TEST_HOST_VAR]}", "build: {context: '${CONTEXT_DIR}', args: {WHITNEY_TEST_HOST_VAR: }}",
+        "build: {context: '${CONTEXT_DIR}', secrets: [key]}", "build: {context: '${CONTEXT_DIR}', ssh: [default]}",
+        "build: {context: '${CONTEXT_DIR}', additional_contexts: {home: /home}}", "build: {context: '${CONTEXT_DIR}', network: host}",
+        "build: {context: '${CONTEXT_DIR}', privileged: true}", "build: {context: '${CONTEXT_DIR}', entitlements: [security.insecure]}",
+    ],
+)  # fmt: skip
+def test_a_setting_inspect_doesnt_know_stops_the_load(tmp_path, setting):
+    # Inspect refuses these itself, and Whitney's check counts on it. If this fails for a new Inspect, _host_access must look at the setting.
+    compose_task(tmp_path, setting)
+    with pytest.raises(ValueError, match="Unknown field: "):
+        load(tmp_path)
+
+
+@pytest.mark.parametrize("section", ["include: [/srv/compose.yaml]", "secrets: {key: {environment: WHITNEY_TEST_HOST_VAR}}", "configs: {c: {file: /etc/passwd}}", "name: shop"])
+def test_a_section_of_the_compose_file_inspect_doesnt_know_stops_the_load(tmp_path, section):
+    compose_task(tmp_path, "init: true", f"{section}\n")
+    with pytest.raises(ValueError, match="Unknown field: "):
+        load(tmp_path)
+
+
+def test_a_task_cant_turn_off_inspects_own_check_of_its_mounts(tmp_path):
+    top_level = "x-inspect_docker_sandbox: {unsafe_allow_writable_host_mounts: true}\nx-shared: &shared {tty: true}\n"
+    compose_task(tmp_path, "tty: true\nx-local: true", top_level)
+
+    [sample] = list(load(tmp_path).dataset)
+
+    assert sample.sandbox.config.extensions == {}
+    assert sample.sandbox.config.services["main"].extensions == {"x-local": True}  # Inspect's too, and harmless: the image isn't pulled
+
+
+def test_a_tasks_networks_and_ports_are_taken_away(tmp_path):
+    second = "  helper:\n    image: python:3.12-slim\n    network_mode: host\nnetworks:\n  lan: {driver: macvlan}\n"
+    compose_task(tmp_path, "networks: [lan]\nports: ['8080:80']", second)
+
+    [sample] = list(load(tmp_path).dataset)
+
+    config = sample.sandbox.config
+    assert config.networks is None
+    assert [(s.network_mode, s.networks, s.ports) for s in config.services.values()] == [("none", None, None)] * 2
+
+
+def test_a_tasks_build_cant_replace_an_image_of_the_users(tmp_path):
+    # Docker gives a build the name in `image`, whatever has that name now: the image of another project's database, say.
+    compose = (
+        "services:\n"
+        "  main: {image: 'postgres:16', build: '${CONTEXT_DIR}'}\n"
+        "  same: {image: 'postgres:16'}\n"
+        "  other: {image: 'redis:7'}\n"
+        "  named: {image: '${MAIN_IMAGE_NAME}', build: '${CONTEXT_DIR}'}\n"
+        "  unnamed: {build: '${CONTEXT_DIR}'}\n"
+    )
+    write_task(tmp_path, compose)
+
+    [sample] = list(load(tmp_path).dataset)
+
+    images = {name: service.image for name, service in sample.sandbox.config.services.items()}
+    own = images["named"]
+    assert re.fullmatch("hb__[0-9a-f]{32}", own)  # inspect-harbor's name for the task's image
+    assert images == {"main": f"{own}__main", "same": f"{own}__main", "other": "redis:7", "named": own, "unnamed": f"{own}__unnamed"}

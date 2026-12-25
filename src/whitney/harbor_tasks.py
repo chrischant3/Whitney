@@ -51,7 +51,21 @@ VARIABLE = re.compile(r"(?<!\$)(?:\$\$)*\$(?:\{([A-Za-z_]\w*)|([A-Za-z_]\w*))")
 HARBOR_FILLS = re.compile(r"\$\{([^}]+)\}")  # what _expand_compose_vars fills, whatever is before it: to inspect-harbor, $$ is no escape
 HARBOR_ENV_TEMPLATE = re.compile(r"\$\{([^}:]+)(?::-.*)?\}")  # inspect-harbor's resolve_env_vars, on a whole value
 SAFE_SECURITY_OPTS = {"no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"}
-HOST_REACHING_VOLUME_KEYS = ("driver", "driver_opts", "external")  # a named volume with these can be a host folder
+# The settings a task's service may have: they stay inside its container, or _host_access looks at what they say, or the
+# task's own value is replaced. A service with any other that Inspect accepts (privileged, cap_add, devices, runtime) is
+# refused. Inspect itself refuses the rest of Compose's, such as pid, ipc, volumes_from, extends, secrets and gpus.
+SERVICE_SETTINGS = frozenset({
+    "image", "build", "command", "entrypoint", "working_dir", "environment", "env_file", "user", "healthcheck", "ports", "expose",
+    "volumes", "networks", "network_mode", "hostname", "init", "read_only", "shm_size", "ulimits", "pids_limit", "cgroup",
+    "stop_grace_period", "depends_on", "pull_policy", "platform", "extra_hosts", "cap_drop", "security_opt", "tmpfs", "restart",
+    "stdin_open", "tty", "deploy", "mem_limit", "mem_reservation", "memswap_limit", "cpus", "x_default",
+})  # fmt: skip
+# What a top-level volume may have. With a driver or its options it can be a host folder, and with a `name`, or
+# `external`, one that another project keeps its data in, which Inspect would delete with the task's own.
+VOLUME_SETTINGS = {"labels"}
+VOLUME_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # Docker's rule for one; any other source of a mount is a path
+# The source in a `source:target[:mode]` mount. Compose reads a letter and a `:` as a Windows drive, whatever the system.
+MOUNT_SOURCE = re.compile(r"([A-Za-z]:[^:]+|[^:]*):")
 
 
 @task
@@ -71,8 +85,9 @@ def bigcodebench_hard_complete(
     with shell execution denied; only ``solution.py`` is copied into Harbor's
     Docker sandbox. The Harbor verifier runs there with runtime networking off.
     The cache is checked against its manifest's digests first (see
-    whitney.harbor_cache), and a task whose sandbox asks for privileged
-    mode, added capabilities, devices or a bind mount is refused.
+    whitney.harbor_cache), and a task whose sandbox asks for anything that
+    could reach the host, such as privileged mode or a bind mount, is refused
+    (_host_access).
     target picks the harness and template, project_path a project to read
     instead with that target's loader, and api_key_env and base_url the
     provider key, as in whitney.tasks.agents_md.
@@ -86,7 +101,7 @@ def bigcodebench_hard_complete(
     cache_integrity = check_cache(local_dataset)
 
     try:
-        from inspect_harbor._harbor.converters import harbor_task_to_sample
+        from inspect_harbor._harbor.converters import _image_name, harbor_task_to_sample
         from inspect_harbor._harbor.scorer import harbor_scorer
         from inspect_harbor._harbor.task import _disambiguate_sample_ids, load_harbor_tasks
     except ImportError as error:
@@ -123,16 +138,27 @@ def bigcodebench_hard_complete(
         _refuse_host_variables(harbor_task.name, _variables_in(task_sandbox.config.model_dump()) | without_a_value)
         task_dir = harbor_task.paths.task_dir.resolve()
         host_access = _host_volumes(task_sandbox.config.volumes or {})
-        for service in task_sandbox.config.services.values():
+        for service in services.values():
             host_access += _host_access(service, task_dir)
         if host_access:
             raise ValueError(
                 f"Harbor task {harbor_task.name!r} asks for {', '.join(host_access)}, "
                 "which would let its container reach the host; refusing to run it."
             )
-        for service in task_sandbox.config.services.values():
+        # Inspect reads its own safety options from a top-level x- section, where a task could turn off its check of mounts.
+        task_sandbox.config.extensions.clear()
+        task_sandbox.config.networks = None
+        # A build under a name the user has an image by, such as postgres:16, would replace that image.
+        own_image = _image_name(harbor_task)
+        built = {
+            service.image: _image_name(harbor_task, name)
+            for name, service in services.items()
+            if service.build is not None and service.image != own_image
+        }
+        for service in services.values():
+            service.image = built.get(service.image, service.image)
             service.network_mode = "none"
-            service.networks = None
+            service.networks = service.ports = None
 
         samples.append(
             sample.model_copy(
@@ -184,46 +210,62 @@ def bigcodebench_hard_complete(
 
 
 def _host_access(service, task_dir: Path) -> list[str]:
-    """The compose settings in a task's service that would let its container reach the host.
+    """The compose settings in a task's service that would let its container, or the build of its image, reach the host.
 
-    `task_dir` is the task's own folder, the only place a build context may be.
+    Every setting outside SERVICE_SETTINGS counts, so one that a later
+    Inspect accepts does too, until it is looked at here. `task_dir` is the
+    task's own folder, the only place a build may read. What an image does
+    while it is built isn't looked at: that has a network, and the proxy in
+    the user's Docker settings.
     """
-    found = [name for name in ("privileged", "cap_add", "devices") if getattr(service, name)]
+    found = [name for name in type(service).model_fields if getattr(service, name) and name not in SERVICE_SETTINGS]
     for volume in service.volumes or []:
-        if isinstance(volume, str):
-            source, colon, _ = volume.partition(":")
-            is_bind = bool(colon) and source.startswith(("/", ".", "~"))  # no ':' is an anonymous volume
-        else:
-            source, is_bind = volume.source, volume.type == "bind"
-        if is_bind:
-            found.append(f"bind mount {source}")
+        found += _host_mount(volume)
     env_files = service.env_file or []
     found += [f"env_file {path}" for path in ([env_files] if isinstance(env_files, str) else env_files)]
     found += [f"security_opt {option}" for option in service.security_opt or [] if option not in SAFE_SECURITY_OPTS]
-    if service.cgroup == "host":
-        found.append("cgroup host")
-    if service.build is not None:
-        context = service.build if isinstance(service.build, str) else service.build.context
-        found += _outside_build_context(context, task_dir)
+    if service.cgroup not in (None, "private"):
+        found.append(f"cgroup {service.cgroup}")
+    resources = service.deploy and service.deploy.resources
+    if resources and resources.reservations and resources.reservations.devices:
+        found.append("reserved devices")
+    if isinstance(service.build, str):
+        found += _outside_build(service.build, "Dockerfile", task_dir)
+    elif service.build is not None:
+        found += _outside_build(service.build.context or ".", service.build.dockerfile or "Dockerfile", task_dir)
     return found
 
 
-def _outside_build_context(context: str, task_dir: Path) -> list[str]:
-    """A build context that would send the image build files from outside the task folder."""
+def _host_mount(volume) -> list[str]:
+    """The mount `volume` of a service, unless it is a volume of the task's own, an anonymous one or a tmpfs."""
+    if isinstance(volume, str):
+        written = MOUNT_SOURCE.match(volume)  # none without a ':', which is an anonymous volume
+        return [] if written is None or VOLUME_NAME.fullmatch(written[1]) else [f"bind mount {written[1]}"]
+    if volume.type == "tmpfs" or (volume.type == "volume" and VOLUME_NAME.fullmatch(volume.source or "anonymous")):
+        return []
+    return [f"{volume.type or 'untyped'} mount {volume.source}"]
+
+
+def _outside_build(context: str, dockerfile: str, task_dir: Path) -> list[str]:
+    """A build context, or a Dockerfile, that would give the image build files from outside the task folder."""
     if not Path(context).is_absolute():
         # Inspect resolves it against the working folder, where the eval runs (its .env included).
         return [f"build context {context}, which resolves against the folder the eval runs in"]
     if not Path(context).resolve().is_relative_to(task_dir):
         return [f"build context {context}, outside the task folder"]
+    if not Path(context, dockerfile).resolve().is_relative_to(task_dir):
+        return [f"Dockerfile {dockerfile}, outside the task folder"]
     return []
 
 
 def _host_volumes(volumes: dict) -> list[str]:
     """Top-level named volumes whose options could make them a host folder or another project's volume."""
-    found = []
-    for name, options in volumes.items():
-        found += [f"volume {name} with {key}" for key in HOST_REACHING_VOLUME_KEYS if (options or {}).get(key)]
-    return found
+    return [
+        f"volume {name} with {key}"
+        for name, options in volumes.items()
+        for key, value in (options or {}).items()
+        if value and key not in VOLUME_SETTINGS
+    ]
 
 
 def _host_variables(harbor_task) -> set[str]:
