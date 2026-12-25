@@ -1750,7 +1750,10 @@ def test_docker_is_asked_for_only_by_a_docker_run_and_no_reason_is_given_when_it
 
 @pytest.mark.parametrize("execution", ["docker", "local"])
 def test_a_rule_at_a_web_address_is_named_when_the_container_cant_load_it(consumer, monkeypatch, capsys, recorded, execution):
-    addresses = ["https://eve:pw@rules.example.com/team.md?token=abc", "docs/*.md", "http://rules.example.com/old.md"]
+    addresses = [
+        "https://eve:pw@rules.example.com/team.md?token=abc", "docs/*.md", "http://rules.example.com/old.md", "https://eve:p@/w?@rules.example.com/new.md",
+        "https://cdn.example.com:8443/@team/rules.md", "https://rules.example.com/\x1b[2K\n::error::forged",
+    ]
     (consumer.project / "kilo.jsonc").write_text(json.dumps({"instructions": addresses}))
     args = _in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)
     args[args.index("docker")] = execution
@@ -1764,4 +1767,7 @@ def test_a_rule_at_a_web_address_is_named_when_the_container_cant_load_it(consum
         f"warning: kilo.jsonc: https://rules.example.com/team.md in `instructions` {reason}",
         f"warning: kilo.jsonc: http://rules.example.com/old.md in `instructions` {reason}",
     ] if execution == "docker" else [])
-    assert "eve:pw" not in err and "token=abc" not in err
+    assert "eve" not in err and "token=abc" not in err
+        f"warning: kilo.jsonc: https://rules.example.com/new.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: https://cdn.example.com:8443/@team/rules.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: https://rules.example.com/?[2K ::error::forged in `instructions` {reason}",

@@ -878,9 +878,13 @@ def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
 
 
 def code_span(text: str) -> str:
-    """`text` as a Markdown code span: on one line, with no backtick to close it early and nothing UTF-8 can't write."""
-    line = " ".join(text.split()).replace("`", "'").encode(errors="replace").decode()
-    return f"`{line or '(empty)'}`"
+    """`text` as a Markdown code span: on one line, with no backtick to close it early."""
+    return f"`{one_line(text).replace('`', "'") or '(empty)'}`"
+
+
+def one_line(text: str) -> str:
+    """`text` on one line, with a ? for each character that can't be printed, such as one that moves a terminal's cursor."""
+    return "".join(character if character.isprintable() else "?" for character in " ".join(text.split()))
 
 
 def not_staged_reason(

@@ -71,7 +71,7 @@ from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
 from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
-from whitney.project_files import CONFIG_PATHS, instructions_in, load_project_files_for
+from whitney.project_files import CONFIG_PATHS, instructions_in, load_project_files_for, one_line
 from whitney.report import (
     ROLE_ORDER,
     check_thresholds,
@@ -108,7 +108,7 @@ EXECUTIONS = ("local", "docker")
 # The CLI each target runs, checked with `<name> --version` before a run.
 HARNESS_COMMANDS = {"kilo": "kilo", "claude-code": "claude"}
 MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something else, kept out of every report
-WEB_ADDRESS = re.compile(r"(https?://)(?:[^/]*@)?([^?#]*)")  # its groups leave out a password and a query, which can hold a token
+WEB_ADDRESS = re.compile(r"(https?://)(.*)", re.DOTALL)
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
@@ -856,7 +856,7 @@ def _web_instructions_warnings(args: argparse.Namespace) -> list[str]:
             continue
         for address in filter(None, map(WEB_ADDRESS.match, instructions_in(json.loads(text)))):
             warnings.append(
-                f"{name}: {address[1]}{address[2]} in `instructions` can't be loaded in Docker, "
+                f"{name}: {address[1]}{one_line(re.split('[?#]', public)[0])} in `instructions` can't be loaded in Docker, "
                 "where the agent has no network; the rules there aren't part of this run"
             )
     return warnings
