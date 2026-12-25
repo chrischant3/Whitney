@@ -24,9 +24,9 @@ How it fits together:
   2026-11-15).
 
 What a rule can be judged by today: no_secret_committed, on the commits the
-agent made, searched for the values in the project's own .env files. An alert
-quotes the rule and its source file, says what the check found and in which
-tool call, and never holds a secret's value.
+agent made, searched for every value seen in the project's own .env files since
+the watcher started. An alert quotes the rule and its source file, says what the
+check found and in which tool call, and never holds a secret's value.
 
 Known limits: a commit no ref or reflog reaches (git commit-tree with no
 update-ref) isn't seen; a commit the person makes while a tool call is running
@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
@@ -90,6 +90,9 @@ KEY_MARKER = re.compile(r"""['"`]?-----(?:BEGIN|END) [^-]*-----""")
 # A committed file larger than this isn't searched for secrets, and the verdict says so.
 MAX_BLOB_BYTES = 5 * 1024 * 1024
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
+# A folder that changed less than this long ago is listed again at the next call: a file system's clock can
+# tick every two seconds, so a second change can leave the same time.
+SETTLED_NS = 2_000_000_000
 # git without locks it can do without (the agent's own git may be running), replace refs or prompts.
 GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0"}
 # The most characters of a tool call's command an alert shows.
@@ -187,7 +190,7 @@ def rule_missing(project: Path, source: str, words: str) -> str | None:
     return f'"{words}" is no longer in {source}'
 
 
-def env_secrets(project: Path) -> dict[str, str]:
+def env_secrets(project: Path, listings: dict[str, tuple] | None = None) -> dict[str, str]:
     """The values in the project's .env-style files, by "<file> <name>", for the commits to be searched for.
 
     A name with more than one value to search for (_env_values) has the rest
@@ -197,25 +200,51 @@ def env_secrets(project: Path) -> dict[str, str]:
     them out, and so are values shorter than MIN_SECRET_LENGTH, files over
     MAX_ENV_FILE_BYTES, anything that isn't a regular file and the folders in
     SKIP_DIRS.
+
+    Args:
+        listings: what _env_files keeps between two calls, to be quicker.
     """
     project = Path(project)
     values: list[tuple[str, str]] = []
-    for folder, dirs, files in os.walk(project):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
-        for name in sorted(files):
-            path = Path(folder) / name
-            if not _is_env_file(name):
+    for path in _env_files(project, {} if listings is None else listings):
+        try:
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ENV_FILE_BYTES:  # reading a named pipe waits for a writer
                 continue
-            try:
-                info = path.stat()
-                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ENV_FILE_BYTES:  # reading a named pipe waits for a writer
-                    continue
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            label = path.relative_to(project).as_posix()
-            values += [(f"{label} {key}", value) for key, value in _env_values(text)]
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        label = path.relative_to(project).as_posix()
+        values += [(f"{label} {key}", value) for key, value in _env_values(text)]
     return _numbered(values)
+
+
+def _env_files(project: Path, listings: dict[str, tuple]) -> Iterator[Path]:
+    """The project's .env-style files, outside SKIP_DIRS and linked folders.
+
+    Listing every folder of a large project takes longer than a hook should,
+    so `listings` keeps what each held, with the time it last changed, and
+    the next call lists only the folders that have changed since.
+    """
+    waiting = [str(project)]
+    while waiting:
+        folder = waiting.pop()
+        try:
+            changed = os.stat(folder).st_mtime_ns
+            if folder not in listings or listings[folder][0] != changed:
+                with os.scandir(folder) as found:
+                    entries = sorted(found, key=lambda entry: entry.name)
+                settled = time.time_ns() - changed > SETTLED_NS
+                listings[folder] = (
+                    changed if settled else None,
+                    [entry.path for entry in entries if entry.name not in SKIP_DIRS and entry.is_dir(follow_symlinks=False)],
+                    [entry.path for entry in entries if _is_env_file(entry.name)],
+                )
+        except OSError:  # it has gone, or this user can't open it
+            continue
+        _, folders, files = listings[folder]
+        waiting += folders
+        yield from map(Path, files)
 
 
 def _numbered(values: Iterable[tuple[str, str]]) -> dict[str, str]:
@@ -379,6 +408,9 @@ class Watcher:
         self.in_flight: dict[str, float] = {}
         self.known = self.repo.commits()
         self.seen = self.repo.fingerprint()
+        self.secrets: dict[str, str] = {}  # each value seen in a .env-style file since the watcher started, and where
+        self.listings: dict[str, tuple] = {}
+        self._remember(env_secrets(self.project, self.listings))
         self.alerts: list[dict] = []
         self.on_alert: Callable[[str], None] = _ignore
 
@@ -397,6 +429,7 @@ class Watcher:
                     if not self.in_flight:
                         self.known |= self._new_commits()
                     self.in_flight[str(hook.get("tool_use_id"))] = now
+                    self._remember(env_secrets(self.project, self.listings))  # before the call can move them
                 if event in FINISHED:
                     self.in_flight.pop(str(hook.get("tool_use_id")), None)
                     return self._judge(hook)
@@ -422,13 +455,19 @@ class Watcher:
         self.seen = seen
         return new
 
+    def _remember(self, found: Mapping[str, str]) -> None:
+        """Keep the values env_secrets `found`, and those it found before: a value that has left .env can be in a file it was moved or copied to."""
+        for label, value in found.items():
+            self.secrets.setdefault(value, label.partition(" #")[0])
+
     def _judge(self, hook: Mapping[str, Any]) -> dict:
         new = sorted(self._new_commits())
         if not new:
             return {}
         self.known |= set(new)
-        secrets = env_secrets(self.project)
-        tokens = sorted(set(secrets.values()))
+        self._remember(env_secrets(self.project))
+        secrets = _numbered((label, value) for value, label in self.secrets.items())
+        tokens = sorted(self.secrets)
         hook = {**hook, "tool_input": _hidden(hook.get("tool_input"), tokens)}  # before anything cuts it short, which could leave half of one
         evidence = Evidence(exit_code=0, events=_tool_event(hook), initial_commits=0, git=git_state(self.repo, new, secrets))
         blocks = []

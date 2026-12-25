@@ -55,6 +55,8 @@ To remove the hooks: `whitney watch uninstall`. It leaves `.whitney/watch.json` 
 
 `check` can only be `no_secret_committed` today. It is the same check `whitney run` uses: a new commit fails it if it adds a `.env`-style file (`.env.example`, `.env.sample` and `.env.template` are allowed), or a file holding one of the values in the project's own `.env` files. Values shorter than 8 characters are left out, since they would match everywhere. A quoted value is read up to its closing quote, and one that spans lines, such as a private key, is also searched for line by line. `"params": {"env_files": false}` turns off the file-name part and searches for the values only.
 
+The watcher reads the `.env` files when it starts, before each tool call and after each commit, and keeps every value it has seen until you stop it. So a value is still found if the agent moves, copies or deletes `.env` before it commits. A value you have replaced is still searched for too, until you restart the watcher.
+
 Commit `.whitney/watch.json` so your team shares the rules. The hooks file, `.claude/settings.local.json`, holds paths on your machine, so keep it out of git. Claude Code's own docs call it the file for "you, in this one project only".
 
 ## What an alert means
@@ -70,7 +72,7 @@ Commits you make yourself, between the agent's tool calls, are never judged. Com
 
 `whitney watch install` adds command hooks to `.claude/settings.local.json`, for SessionStart, PreToolUse, PostToolUse, PostToolUseFailure (which Claude Code runs instead of PostToolUse when a call fails, such as a Bash command that exits non-zero) and Stop (the end of a turn, after which no call the agent started is still running). Each runs `whitney/watch_client.py` with `python -I -S`. The client imports only the standard library, sends the event to the watcher over a Unix socket in a folder only you can open, and prints the watcher's reply. The reply is only ever a `systemMessage`. Claude Code shows a synchronous hook's `systemMessage` to you and doesn't send it to the model ([hooks reference](https://code.claude.com/docs/en/hooks), read 2026-11-15). The hooks aren't `async`: an async hook's `systemMessage` would go to the model instead.
 
-The watcher keeps the checks loaded, so a hook costs a tool call about 30 to 40 ms. Python on its own takes about 10 ms, and most of the rest is the client starting, not the check. On a tool call where nothing was committed, the watcher only compares the repository's refs and reflog with what it saw last time, which took about 4 ms on Whitney's own 666-commit history.
+The watcher keeps the checks loaded, so a hook costs a tool call about 30 to 40 ms. Python on its own takes about 10 ms, and most of the rest is the client starting, not the check. On a tool call where nothing was committed, the watcher only compares the repository's refs and reflog with what it saw last time, which took about 4 ms on Whitney's own 666-commit history, and reads the `.env` files again. To find them it lists only the folders that have changed since the last call: about 1 ms in a project of 200 folders, and 25 ms in one of 10,000.
 
 If the watcher isn't running or doesn't answer within 5 seconds, the hook prints nothing and the tool call goes ahead. The session's start message is the one place that says so.
 
