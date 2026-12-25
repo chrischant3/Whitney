@@ -15,7 +15,8 @@ import pytest
 
 TESTS = Path(__file__).resolve().parent
 # The small suites use none of pytest's add-ons, and start in half the time without them.
-ENV = os.environ | {"PYTHONPATH": str(TESTS), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+ENV = os.environ | {"PYTHONPATH": str(TESTS), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHON_CPU_COUNT": "4"}
+CORES = 4 if sys.version_info >= (3, 13) else os.cpu_count()  # older versions of Python ignore PYTHON_CPU_COUNT
 CONFTEST = """
 import mutmut_runs
 
@@ -98,13 +99,6 @@ def test_a_run_with_no_mutant_keeps_the_order_it_was_given_and_records_nothing(s
     assert not (suite.folder / "killers").exists()
 
 
-@pytest.mark.parametrize(("run", "left_out"), [("whitney.cli.x_parser__mutmut_9", True), (None, False)])
-def test_what_was_loaded_before_a_mutants_run_is_left_out_of_its_garbage_collection(suite, run, left_out):
-    (suite.folder / "test_it.py").write_text(f"import gc\ndef test_it(): assert (gc.get_freeze_count() > 0) is {left_out}\n")
-
-    assert suite(run)[0] == 0
-
-
 # The clean run, which mutmut starts with MUTANT_UNDER_TEST empty.
 
 
@@ -123,8 +117,7 @@ def test_many(n):
 
 
 def test_the_clean_run_shares_the_files_between_the_cores_and_runs_each_test_once(suite):
-    cores = os.cpu_count()
-    names = [f"test_file{n}" for n in range(cores * 2)]
+    names = [f"test_file{n}" for n in range(CORES * 2)]
     for name in names:
         (suite.folder / f"{name}.py").write_text(MANY)
 
@@ -133,7 +126,7 @@ def test_the_clean_run_shares_the_files_between_the_cores_and_runs_each_test_onc
     assert code == 0
     ran = {path.name: path.read_text().split() for path in suite.folder.glob("process-*")}
     assert sorted(sum(ran.values(), [])) == sorted(f"{name}-{n}" for name in names for n in range(3))
-    assert len(ran) == cores
+    assert len(ran) == CORES
     for tests in ran.values():  # a file's tests stay together and in order, so they share its fixtures
         assert tests == [f"{name}-{n}" for name in dict.fromkeys(t.rpartition("-")[0] for t in tests) for n in range(3)]
     # It runs a share too, so what the tests import is ready for every mutant.
@@ -152,12 +145,14 @@ def test_what_inspect_loads_for_its_first_run_is_loaded_before_the_clean_run_is_
 
 @pytest.fixture
 def clean_run(suite):
-    """Do a clean run of `test` with two others, in mutmut's own process or in a forked one; return its exit code."""
-    def run(test: str, forked: bool) -> int:
-        (suite.folder / "test_broken.py").write_text(f"import os\nMUTMUT = os.getpid()\n\ndef test_broken(): {test}\n")
-        # mutmut's process takes the file that takes the longest, so with no times yet the one with the most tests.
-        (suite.folder / "test_others.py").write_text("def test_a(): pass\ndef test_b(): pass\n" if forked else "")
-        code, _ = suite("", files=["test_others.py", "test_broken.py"])
+    """Do a clean run in which one test does `body`, in mutmut's own process or in the last one forked; return its exit code."""
+    def run(body: str, forked: bool) -> int:
+        # With no times yet, the files with the most tests go first, a file to each core.
+        others = [f"test_others{n}.py" for n in range(CORES - 1 if forked else 0)]
+        for name in others:
+            (suite.folder / name).write_text("def test_a(): pass\ndef test_b(): pass\n")
+        (suite.folder / "test_broken.py").write_text(f"import os\nMUTMUT = os.getpid()\n\ndef test_broken(request): {body}\n")
+        code, _ = suite("", files=[*others, "test_broken.py"])
         return code
 
     return run
@@ -178,7 +173,12 @@ def test_a_test_that_fails_only_in_a_forked_process_is_not_clean(suite, clean_ru
 @pytest.mark.parametrize("status", [0, 3])
 def test_a_test_that_ends_its_process_in_the_clean_run_does_not_pass_for_clean(suite, clean_run, status):
     assert clean_run(f"os._exit({status})", forked=True) == 1
-    assert "a process running 1 of the tests ended before it had finished them" in suite.printed[-1]
+    assert "a process ended before it had finished the tests in test_broken.py" in suite.printed[-1]
+
+
+@pytest.mark.parametrize("forked", [False, True], ids=["in mutmut's process", "in a forked one"])
+def test_a_clean_run_that_stops_early_does_not_pass_for_clean_though_no_test_failed(clean_run, forked):
+    assert clean_run("request.session.shouldfail = 'out of time'", forked) == 1
 
 
 def test_a_slow_test_that_catches_mutants_does_not_keep_out_a_quick_one_not_tried_yet(suite):

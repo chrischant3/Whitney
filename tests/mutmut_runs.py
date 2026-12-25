@@ -17,7 +17,6 @@ a session-scoped fixture. The hooks do nothing outside mutmut's runs.
 """
 
 import contextlib
-import gc
 import importlib
 import json
 import os
@@ -55,16 +54,6 @@ def _read(record: Path) -> dict[str, tuple[float, float]]:
         return {test: (float(catches), float(seconds)) for test, (catches, seconds) in entries}
     except Exception:
         return {}
-
-
-def pytest_sessionstart() -> None:
-    """Leave everything loaded so far out of garbage collection.
-
-    A mutant's process inherits hundreds of thousands of objects, and going through them took over a third of the
-    time its run needs to start and stop.
-    """
-    if _run() is not None:
-        gc.freeze()
 
 
 @pytest.hookimpl(trylast=True)
@@ -124,7 +113,8 @@ def pytest_runtestloop(session) -> bool | None:
         failures.seek(0)
         written = failures.read()
         if not written:
-            session.shouldfail = f"a process running {len(share)} of the tests ended before it had finished them"
+            files = ", ".join(sorted({test.path.name for test in share}))
+            session.shouldfail = f"a process ended before it had finished the tests in {files}"
             raise session.Failed(session.shouldfail)
         for failure in json.loads(written):
             report = hook.pytest_report_from_serializable(config=session.config, data=failure)
@@ -161,8 +151,11 @@ def _run_share(session, share, failures) -> NoReturn:
         capture.stop_global_capturing()  # the file it captures into is shared with the other processes
         capture.start_global_capturing()
         session.items = share
-        with contextlib.suppress(session.Failed):  # mutmut asks for a stop at the first failure
+        try:
             run_tests_in_turn(session)
+        except session.Failed:  # mutmut asks for a stop at the first failure; any other stop has tests left to run
+            if not _failed:
+                raise
         to_data = session.config.hook.pytest_report_to_serializable
         json.dump([to_data(config=session.config, report=report) for report in _failed], failures)
         failures.flush()
