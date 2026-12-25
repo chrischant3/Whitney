@@ -86,6 +86,7 @@ def stop(bin_dir: Path) -> None:
 
 
 def _running(number: int) -> bool:
-    command = subprocess.run(["ps", "-o", "stat=,command=", "-p", str(number)], capture_output=True, text=True).stdout
+    look = ["ps", "-ww", "-o", "stat=,command=", "-p", str(number)]  # -ww: Linux may cut the line before the stray's name
+    command = subprocess.run(look, capture_output=True, text=True).stdout
     # A zombie ("Z") has stopped writing; a reused pid wouldn't run one of these strays.
     return bool(command) and not command.lstrip().startswith("Z") and ("stray" in command or "escape" in command)
