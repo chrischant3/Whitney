@@ -114,7 +114,8 @@ jobs:
           key: mutants-full-${{ github.sha }}
           restore-keys: mutants-full-
 
-      # With none saved, the shards share the functions out by number.
+      # With none saved, the shards share the functions out by number. The file also makes mutants/ the artifact's top
+      # folder, which is the folder that all the paths uploaded are in.
       - name: Say which run they are from
         run: |
           mkdir -p mutants
@@ -220,12 +221,13 @@ jobs:
       - name: check.py mutation-merge
         run: .venv/bin/python scripts/check.py mutation-merge --shards-dir shards 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
 
-      # Finished means that all the results could be listed, and that no mutant is left without one.
+      # Finished means that the shards were all merged, that all the results could be listed, and that no mutant is left
+      # without one.
       - name: List every mutant's result
         id: results
         if: always()
         run: |
-          if .venv/bin/python -m mutmut results --all true > mutmut-results.txt 2>&1 \
+          if .venv/bin/python -m mutmut results --all true > mutmut-results.txt 2>&1 && test -f mutants/mutmut-stats.json \
             && grep -q ': killed$' mutmut-results.txt && ! grep -q ': not checked$' mutmut-results.txt; then
             echo "finished=yes" >> "$GITHUB_OUTPUT"
           fi

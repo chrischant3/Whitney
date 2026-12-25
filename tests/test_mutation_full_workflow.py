@@ -15,7 +15,10 @@ FINISHED = "    whitney.a.x_f__mutmut_1: killed\n    whitney.a.x_f__mutmut_2: su
 @pytest.fixture
 def saves(tmp_path):
     """Whether a full run saves its results, going by the workflow's own steps and conditions."""
-    def run(listing: str, listing_fails: bool = False, check_fails: bool = False, ref: str = "refs/heads/main") -> bool:
+    def run(listing: str, listing_fails: bool = False, check_fails: bool = False, ref: str = "refs/heads/main", stats: bool = True) -> bool:
+        if stats:  # the last file that `check.py mutation-merge` writes
+            (tmp_path / "mutants").mkdir()
+            (tmp_path / "mutants" / "mutmut-stats.json").touch()
         python = tmp_path / ".venv" / "bin" / "python"
         python.parent.mkdir(parents=True)
         python.write_text(f"""#!/bin/sh\n[ "$*" = "-m mutmut results --all true" ] && cat <<'END'\n{listing}END\nexit {int(listing_fails)}\n""")
@@ -61,6 +64,10 @@ def test_an_unfinished_run_leaves_the_last_finished_ones_results_in_place(saves,
 def test_a_run_whose_results_could_not_all_be_listed_does_not_save(saves):
     """mutmut lists one file at a time, and stops at one that was cut off while it was being written."""
     assert not saves(FINISHED + "Traceback (most recent call last):\n", listing_fails=True, check_fails=True)
+
+
+def test_a_run_whose_shards_were_only_partly_merged_does_not_save(saves):
+    assert not saves(FINISHED, stats=False, check_fails=True)
 
 
 def test_only_a_run_on_main_saves(saves):

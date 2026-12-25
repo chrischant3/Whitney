@@ -3,6 +3,7 @@ from scratch, and `mutation-merge` puts the shares together and judges them as o
 
 import fnmatch
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -24,6 +25,7 @@ SLOW, QUICK, METHOD, OTHER = "whitney.a.x_slow", "whitney.a.x_quick", "whitney.b
 VERDICTS = {f"{SLOW}__mutmut_1": 1, f"{SLOW}__mutmut_2": 1, f"{QUICK}__mutmut_1": 1, f"{METHOD}__mutmut_1": 0,
             f"{METHOD}__mutmut_2": 1, f"{OTHER}__mutmut_1": 1}
 SECONDS = {SLOW: 40.0, QUICK: 1.0, METHOD: 5.0, OTHER: 2.0}
+BY_TIME = [[f"{SLOW}__mutmut_"], [f"{METHOD}__mutmut_", f"{OTHER}__mutmut_", f"{QUICK}__mutmut_"]]
 
 
 def _function(mutant: str) -> str:
@@ -126,13 +128,14 @@ def _units(kept: Path) -> list[list[str]]:
 
 
 def test_a_full_runs_shards_share_out_every_function_by_how_long_it_took_last_time(shards):
-    assert _units(shards(2)) == [[f"{SLOW}__mutmut_"], [f"{METHOD}__mutmut_", f"{OTHER}__mutmut_", f"{QUICK}__mutmut_"]]
+    assert _units(shards(2)) == BY_TIME
 
 
 def test_without_an_earlier_run_the_functions_are_shared_out_by_number(job, tmp_path):
     for shard in (1, 2):
-        _, _, mutants = job(f"job-{shard}", "full-shard", "--shard", f"{shard}/2", "--times", str(tmp_path / "nothing saved yet"))
+        _, checks, mutants = job(f"job-{shard}", "full-shard", "--shard", f"{shard}/2", "--times", str(tmp_path / "nothing saved yet"))
         shutil.copytree(mutants, tmp_path / "shards" / f"mutation-shard-{shard}")
+        assert "2 functions (shared out by number: no earlier times) selected" in _result(checks, "mutation run")[2]
 
     units = _units(tmp_path / "shards")
     assert [len(share) for share in units] == [2, 2]
@@ -156,9 +159,12 @@ def test_merged_shards_are_judged_as_a_fresh_full_run(job, shards):
     assert code == 1
 
 
-def test_a_shard_does_not_start_from_earlier_verdicts(job, tmp_path):
-    """A verdict left in mutants/ would stand for a mutant that no shard ran."""
-    _measure(tmp_path / "job" / "mutants", ["*"], VERDICTS, "last-week")
+@pytest.mark.parametrize("left", ["src", "mutmut-stats.json"])
+def test_a_shard_does_not_start_from_an_earlier_runs_results(job, tmp_path, left):
+    """A verdict left in mutants/ would stand for a mutant that no shard ran, and mutmut wouldn't time the tests again."""
+    earlier = _measure(tmp_path / "earlier", ["*"], VERDICTS, "last-week") and tmp_path / "earlier" / left
+    (tmp_path / "job" / "mutants").mkdir(parents=True)
+    shutil.move(earlier, tmp_path / "job" / "mutants")
 
     code, checks, mutants = job("job", "full-shard", "--shard", "1/2")
 
@@ -175,18 +181,46 @@ def test_a_shard_whose_functions_match_no_mutant_is_an_error(job, last_run):
     assert _result(checks, "mutation testing")[1] == "ERROR"
 
 
-def test_a_mutant_without_a_verdict_is_an_error_not_a_score(job, shards):
-    kept = shards()
-    meta = kept / "mutation-shard-1" / "src" / "whitney" / "a.py.meta"
+def _lose_a_verdict(shard: Path) -> None:
+    """The first shard's second mutant is left as mutmut leaves one it never got to."""
+    meta = shard / "src" / "whitney" / "a.py.meta"
     cut_off = json.loads(meta.read_text())
     cut_off["exit_code_by_key"][f"{SLOW}__mutmut_2"] = None
     meta.write_text(json.dumps(cut_off))
+
+
+def test_a_mutant_without_a_verdict_is_an_error_not_a_score(job, shards):
+    kept = shards()
+    _lose_a_verdict(kept / "mutation-shard-1")
 
     code, checks, _ = job("merge", "mutation-merge", "--shards-dir", str(kept))
 
     assert code == 2
     assert _result(checks, "mutation shards") == ("mutation shards", "ERROR", f"1 of 6 mutants have no result: {SLOW}__mutmut_2")
     assert _result(checks, "mutation score") is None
+
+
+def test_a_missing_verdict_is_an_error_though_one_shards_record_does_not_say_the_run_was_full(job, shards):
+    kept = shards()
+    _lose_a_verdict(kept / "mutation-shard-1")
+    record = kept / "mutation-shard-1" / "shard.json"
+    record.write_text(json.dumps({key: value for key, value in json.loads(record.read_text()).items() if key != "full"}))
+
+    code, checks, _ = job("merge", "mutation-merge", "--shards-dir", str(kept))
+
+    assert code == 2
+    assert _result(checks, "mutation score") is None
+
+
+def test_a_merge_that_stops_part_way_leaves_no_stats(job, shards, tmp_path):
+    """The workflow takes the stats to mean that every shard was merged, and saves the results for pull requests."""
+    kept = shards()
+    (kept / "mutation-shard-2" / "killers" / "lost.json").symlink_to(tmp_path / "nowhere")
+
+    with pytest.raises(shutil.Error):
+        job("merge", "mutation-merge", "--shards-dir", str(kept))
+
+    assert not (tmp_path / "merge" / "mutants" / "mutmut-stats.json").exists()
 
 
 def test_a_missing_shard_is_an_error(job, shards):
@@ -208,9 +242,24 @@ def test_shards_of_different_commits_are_not_merged(job, shards):
     assert "abc123" in _result(checks, "mutation shards")[2] and "def456" in _result(checks, "mutation shards")[2]
 
 
+def _upload(steps: list[dict], workspace: Path, artifact: Path) -> None:
+    """Copy what the job's one upload step names, as actions/upload-artifact does: from the folder its paths share."""
+    [upload] = [step["with"] for step in steps if "upload-artifact" in step.get("uses", "")]
+    paths = upload["path"].split()
+    root = workspace / os.path.commonpath([path.partition("*")[0] for path in paths])
+    for file in [file for path in paths for file in workspace.glob(path)]:
+        (artifact / file.relative_to(root)).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(file, artifact / file.relative_to(root))
+
+
 def test_the_workflows_jobs_leave_what_one_unsplit_full_run_would(job, tmp_path, last_run):
-    """Its own commands, for each shard in its matrix, with only what each shard uploads reaching the merge."""
+    """Its own commands, for each shard in its matrix, with only what each job uploads reaching the next."""
     jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    (tmp_path / "job-times").mkdir()
+    shutil.move(last_run, tmp_path / "job-times" / "mutants")
+    [say_which] = [step["run"] for step in jobs["times"]["steps"] if "run" in step]
+    subprocess.run(["bash", "-e", "-c", say_which], cwd=tmp_path / "job-times", env={"PATH": "/usr/bin:/bin", "FROM": "last-week"}, check=True)
+    _upload(jobs["times"]["steps"], tmp_path / "job-times", last_run)
 
     def arguments(steps: list[dict], stage: str, shard: int = 0) -> list[str]:
         [command] = [line for step in steps for line in step.get("run", "").splitlines() if f"check.py {stage}" in line]
@@ -218,12 +267,10 @@ def test_the_workflows_jobs_leave_what_one_unsplit_full_run_would(job, tmp_path,
         return shlex.split(command.partition("scripts/check.py")[2].partition("2>&1")[0])
 
     for shard in jobs["mutation"]["strategy"]["matrix"]["shard"]:
-        _, _, mutants = job(f"job-{shard}", *arguments(jobs["mutation"]["steps"], "full-shard", shard))
-        [upload] = [step["with"] for step in jobs["mutation"]["steps"] if "upload-artifact" in step.get("uses", "")]
-        kept = tmp_path / "shards" / upload["name"].replace("${{ matrix.shard }}", str(shard))
-        for file in [file for path in upload["path"].split() for file in mutants.parent.glob(path)]:
-            (kept / file.relative_to(mutants)).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(file, kept / file.relative_to(mutants))
+        _, checks, mutants = job(f"job-{shard}", *arguments(jobs["mutation"]["steps"], "full-shard", shard))
+        _upload(jobs["mutation"]["steps"], mutants.parent, tmp_path / "shards" / f"mutation-shard-{shard}")
+        if json.loads((mutants / "shard.json").read_text())["units"]:
+            assert "(shared out by the last full run's times)" in _result(checks, "mutation run")[2]
 
     merge = arguments(jobs["full"]["steps"], "mutation-merge")
     merge[merge.index("--shards-dir") + 1] = str(tmp_path / "shards")

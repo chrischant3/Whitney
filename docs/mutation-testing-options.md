@@ -153,7 +153,9 @@ The shards must all work out the same split, or a function could be in none of t
 | Handing out the times, and merging | none | 3 |
 | Whole run | 298 | 35 to 45, as the shares aren't quite even |
 
-The second column hasn't been measured. The quicker test order above should bring the 246 minutes down to about 103, or about 144 on a runner as slow as that run's. That's worked out from 1,733 caught mutants that were timed both ways.
+The 20 and the 25 weren't measured separately. Together they are what's left of mutmut's 291 minutes after the 246, and the split between them is worked out from each mutant's time.
+
+The last column hasn't been measured. The quicker test order above should bring the 246 minutes down to about 103, or about 144 on a runner as slow as that run's. That's worked out from the 1,733 caught mutants that were timed both in that run and, with the quicker order, in runs 51737303680 and 51784459387. A hung mutant is stopped by #261, a separate change. Without it, one could add half an hour to its job.
 
 - **The shares are uneven when the times are out of date.** Dealt by the 24 December run's times, 0.4.0's mutants would have given the quickest job 15 minutes of testing and the slowest 40, where an even share is 31.
 - **The merge loses nothing.** 0.4.0's saved results, dealt out to eight shards and merged by `check.py mutation-merge`, came back identical: every verdict and time, 155 survivors, 99.3%.

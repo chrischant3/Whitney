@@ -473,11 +473,12 @@ class Checks:
     def full_shard(self, shard: int, shards: int, times: Path | None = None) -> None:
         """Run mutmut on shard `shard` of `shards`' share of every function in src/, for `merge_mutation_shards`.
 
-        From scratch, as `full` is: a verdict already in mutants/ would stand for any mutant that no shard ran.
+        From scratch, as `full` is: a verdict already in mutants/ would stand for any mutant that no shard ran, and
+        mutmut would keep an old map of which tests reach which function.
         `times` is an earlier full run's mutants/, kept somewhere else, and says only how long each function took.
         """
-        if (self.mutants / "src").exists():
-            self.record("mutation run", ERROR, f"a full run's shard starts from scratch, and {self.mutants} holds an earlier run's results")
+        if self.mutants.exists():
+            self.record("mutation run", ERROR, f"a full run's shard starts from scratch, and {self.mutants} is there already")
             return
         commit = self.run(["git", "rev-parse", "HEAD"]).stdout.strip()
         took = self._seconds_in(times) if times else {}
@@ -502,7 +503,10 @@ class Checks:
             return
         functions = [u for u in units if u.endswith("__mutmut_")]
         survivors = [u for u in units if not u.endswith("__mutmut_")]
-        selected = f"{len(functions)} functions" if stage == "full" else f"{len(functions)} touched functions and {len(survivors)} cached survivors"
+        selected = f"{len(functions)} touched functions and {len(survivors)} cached survivors"
+        if stage == "full":
+            by = "the last full run's times" if took else "number: no earlier times"
+            selected = f"{len(functions)} functions (shared out by {by})"
         self._run_mutmut([*mutmut_patterns(functions), *survivors], stage, selected, label)
 
     def merge_mutation_shards(self, shard_dirs: list[Path]) -> bool:
@@ -539,12 +543,12 @@ class Checks:
         for relative, data in merged.items():
             (self.mutants / relative).parent.mkdir(parents=True, exist_ok=True)
             (self.mutants / relative).write_text(json.dumps(data), encoding="utf-8")
-        if not all(record.get("full") for record in records.values()):
+        if not any(record.get("full") for record in records.values()):  # as `main` asks it
             return True
-        shutil.copy(shard_dirs[0] / "mutmut-stats.json", self.mutants)
         for folder in shard_dirs:
             if (folder / "killers").is_dir():  # none if it caught nothing
                 shutil.copytree(folder / "killers", self.mutants / "killers", dirs_exist_ok=True)
+        shutil.copy(shard_dirs[0] / "mutmut-stats.json", self.mutants)  # last: mutation-full.yml takes it to mean all is merged
         verdicts = {mutant: code for data in merged.values() for mutant, code in data["exit_code_by_key"].items()}
         without = sorted(mutant for mutant, code in verdicts.items() if code is None)
         if without:
