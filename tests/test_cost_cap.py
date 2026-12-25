@@ -327,6 +327,31 @@ def test_a_run_whose_first_three_agent_runs_record_no_cost_stops_and_says_the_ca
     assert "- the cost cap (--max-cost-usd 5) stopped the run, so 3 agent runs weren't made" in _problems(report)
 
 
+@pytest.mark.parametrize("line", [
+    '{"type":"result","total_cost_usd":1' + "0" * 400 + "}",  # more than a float can hold
+    '{"type":"result","total_cost_usd":1' + "0" * 5000 + "}",  # more than Python reads
+    "[" * 100_000,
+], ids=["too big", "too long", "too deep"])
+def test_a_run_whose_cost_cant_be_read_stops_the_rest(line):
+    """Counted as nothing, it would let the rest go on past the cap."""
+
+    async def clean_up(state):
+        """Nothing: each of Whitney's own tasks has one."""
+
+    cap, task = CostCap(5), Task(cleanup=clean_up, metadata={})
+    cap.watch(task)
+
+    def finish(events: str) -> bool:
+        finished = Store()
+        finished.set(RUN_STORE_KEY, {"events": events})
+        asyncio.run(task.cleanup(SimpleNamespace(store=finished)))
+        return cap.stopped
+
+    paid = '{"type":"result","total_cost_usd":0.1}'
+    assert not finish(paid)
+    assert finish(f"{paid}\n{line}")
+
+
 def test_a_run_that_errored_before_its_agent_started_isnt_one_of_the_three(root, monkeypatch):
     async def broken(*args, **kwargs):
         raise RuntimeError("the project couldn't be copied")

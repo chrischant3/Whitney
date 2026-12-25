@@ -527,8 +527,8 @@ This needs a Whitney newer than 0.3.0.
 The cap isn't a hard limit, so keep your provider's own spend limit as well:
 
 - **The total can go over it.** An agent run's cost is known only when it ends, and the ones in progress finish. `--max-samples` sets how many that can be (2 by default).
-- **It counts only what the harness reports.** Kilo leaves out what a subagent cost, and a run that timed out records no cost.
-- **It needs a cost to count.** If none of the first 3 agent runs to finish recorded one, the run stops there and the report says so. That happens when they fail or time out, or when the harness has no price for the model.
+- **It counts only what the harness reports.** Kilo leaves out what a subagent cost. A run that timed out records no cost, and counts as nothing. In Docker, neither harness knows of a model call that a command makes by itself.
+- **It needs a cost to count.** If none of the first 3 agent runs to finish recorded one, the run stops there and the report says so. That happens when they fail or time out, or when the harness has no price for the model. It stops too if a cost can't be read.
 - **On a Claude subscription** it counts what the runs would have cost at API prices, which isn't a bill.
 
 ## Running it in CI
