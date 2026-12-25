@@ -150,15 +150,8 @@ jobs:
           rm -rf mutants/tests
           find src -name '*.py' -exec touch {} +
 
-      - name: Watch the machine (measuring branch only)
-        run: sudo nohup bash scripts/watch-machine.sh > "$RUNNER_TEMP/watch.log" 2>&1 &
-
       - name: check.py mutation-shard
         run: .venv/bin/python scripts/check.py mutation-shard --shard ${{ matrix.shard }}/4 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
-
-      - name: Keep what the machine was doing (measuring branch only)
-        if: always()
-        run: sudo pkill -f watch-machine.sh || true; cp "$RUNNER_TEMP/watch.log" mutants/watch.log
 
       # What the shard ran (shard.json) and mutmut's verdicts (.meta), for the job below to merge.
       - name: Keep the shard's results
@@ -170,9 +163,6 @@ jobs:
             mutants/phases.txt
             mutants/times-*.json
             mutants/killers/*.json
-            mutants/stalls/*.txt
-            mutants/when.jsonl
-            mutants/watch.log
             mutants/src/**/*.meta
           retention-days: 7
 
