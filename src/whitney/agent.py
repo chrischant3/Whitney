@@ -220,6 +220,8 @@ def kilo(
 
     async def execute(state: AgentState) -> AgentState:
         if execution == "docker":
+            from whitney.evidence import _quietly  # here, since evidence.py imports this module
+
             answers: dict[str, Model | str] = {}  # what answers each name Kilo asks for, when it isn't --model
             added: dict[str, str | None] = {}  # what the bridge adds to the replies
             in_responses = kilo_models.asked_in_responses([model])
@@ -234,12 +236,15 @@ def kilo(
                 if harness_permissions:
                     global_config["permission"] = harness_permissions
                 await sbox.exec(["mkdir", "-p", f"{DOCKER_HOME}/.config/kilo"])
-                await sbox.write_file(f"{DOCKER_HOME}/.config/kilo/kilo.json", json.dumps(global_config))
+                with _quietly(sbox):  # out of Inspect's log: a list of names can miss a key among the user's provider settings
+                    await sbox.write_file(f"{DOCKER_HOME}/.config/kilo/kilo.json", json.dumps(global_config))
                 version = await harness_version(sbox, "kilo")
                 env = {"HOME": DOCKER_HOME}
                 models = kilo_models.public_list()
                 answer = functools.partial(kilo_models.answer_too, answers, model, api_key_env, base_url)
-                own = kilo_models.own_models(await _containers_config(sbox, env), models, answer)
+                with _quietly(sbox):  # it prints those settings
+                    containers_config = await _containers_config(sbox, env)
+                own = kilo_models.own_models(containers_config, models, answer)
                 in_responses |= kilo_models.asked_in_responses(own.names.values())
                 if own.config:
                     providers = {}
@@ -250,7 +255,9 @@ def kilo(
                     listed = kilo_models.container_list(models, [model, *own.names.values()])
                     await sbox.write_file(f"{DOCKER_HOME}/{kilo_models.CONTAINERS_COPY}", json.dumps(listed))
                 start = len(transcript().events) if watch else 0
-                run = await _run_kilo(sbox, state, kilo_cli_model, auto, env, timeout, **named)
+                # The log would have the settings from `env`. The run's own record has what Kilo printed.
+                with _quietly(sbox) if own.config else contextlib.nullcontext():
+                    run = await _run_kilo(sbox, state, kilo_cli_model, auto, env, timeout, **named)
                 run["events"] = as_a_local_run_records(run["events"], added)
                 run |= {"harness_version": version} if version else {}
                 secrets = docker_secrets(os.environ, api_key_env)
@@ -613,7 +620,7 @@ def _kept_from_a_container(name: str, item: object) -> bool:
         return False
     if isinstance(item, (int, float)):  # maxTokens, which counts
         return _secret_name(name)
-    return _secret_name(name) or name.lower().endswith(NOT_FOR_A_CONTAINER) or _of_the_hosts(item)
+    return _secret_name(name) or name.lower().endswith(NOT_FOR_A_CONTAINER) or kilo_models.names_a_login(name) or _of_the_hosts(item)
 
 
 def _of_the_hosts(value: object) -> bool:
