@@ -22,6 +22,8 @@ CACHING_GUIDE = "https://github.com/chrischant3/Whitney/blob/main/docs/prompt-ca
 WORKING_CACHE = 0.75  # of what a log's runs sent again, working routes gave 0.80 or more (docs/results/2026-12-24-shared-prompt-cache.md)
 SUBSCRIPTION_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
 CAP_KEY = "cost_cap"  # in the metadata of each task of a run that has a cap: its amount, and an ID the run's tasks share
+MOST_IN_A_RUN = 1e12  # of dollars or tokens; no harness prints more, and sums of such figures can stop being numbers
+UNREADABLE = (ValueError, OverflowError, RecursionError)  # what reading a line that no harness prints can raise
 UNPRICED_RUNS = 3  # once this many agent runs have finished and none recorded a cost, a cap can't be applied
 
 
@@ -31,12 +33,14 @@ class RunCost:
 
     `resent` is how many prompt tokens its requests repeated from the request
     before, and `cached` how many of those came from the provider's cache.
+    An `unreadable` one printed what no harness does, so none of it is known.
     """
 
     usd: float | None
     subagent: bool
     resent: float = 0
     cached: float = 0
+    unreadable: bool = False
 
 
 def run_cost(events: str) -> float | None:
@@ -147,13 +151,11 @@ class CostCap:
     def _count(self, run: dict | None) -> None:
         if run is None:  # it errored before its agent ran
             return
-        try:
-            self._costs.append(run_cost(run["events"]))
-        except (ValueError, OverflowError, RecursionError):  # it printed what no harness does, so what it cost can't be known
-            self.stopped = True
+        cost = _run(run["events"])
+        self._costs.append(cost.usd)
         priced = _priced(self._costs)
         unpriced = not priced and len(self._costs) >= UNPRICED_RUNS
-        if unpriced or math.fsum(priced) >= self._usd:
+        if cost.unreadable or unpriced or math.fsum(priced) >= self._usd:
             self.stopped = True
 
     def has_room_beside(self, running: int) -> bool:
@@ -194,7 +196,7 @@ def render_cap_markdown(logs: list) -> tuple[str, list[str]]:
     for (_, usd), run_logs in capped.items():
         unmade = [(log.eval.metadata, missing) for log in run_logs if (missing := unmade_runs(log))]
         if unmade:
-            why = _why_stopped(usd, [run.usd for log in run_logs for run in _runs(log)])
+            why = _why_stopped(usd, [run for log in run_logs for run in _runs(log)])
             lines = [f"- `{metadata['eval_file']}`, variant `{metadata['variant']}`: {_listed(missing)}" for metadata, missing in unmade]
             parts.append("\n".join([f"{why} No more were started, so these weren't made and this run can't pass:", "", *lines, ""]))
             count = sum(missing.total() for _, missing in unmade)
@@ -215,11 +217,14 @@ def unmade_runs(log: object) -> Counter:
     return planned - Counter(sample.id for sample in log.samples or [])
 
 
-def _why_stopped(usd: float, costs: list[float | None]) -> str:
-    """Why a cap of `usd` stopped the run whose logs hold agent runs of these costs."""
+def _why_stopped(usd: float, runs: list[RunCost]) -> str:
+    """Why a cap of `usd` stopped the run whose logs hold these agent runs."""
+    costs = [run.usd for run in runs]
     spent = math.fsum(_priced(costs))
     if spent >= usd:
         return f"The agent runs made cost {_shown(spent)}, which reached the cap (`--max-cost-usd {usd:g}`)."
+    if any(run.unreadable for run in runs):
+        return f"An agent run's output has a line in it that can't be read, so what it cost isn't known and the cap (`--max-cost-usd {usd:g}`) couldn't be applied."
     if costs.count(None) >= UNPRICED_RUNS:
         return (
             f"None of the first {UNPRICED_RUNS} agent runs to finish recorded a cost, so the cap (`--max-cost-usd {usd:g}`) couldn't be "
@@ -240,8 +245,14 @@ def _runs(log: object) -> Iterator[RunCost]:
     for sample in log.samples or []:
         run = (getattr(sample, "store", None) or {}).get(RUN_STORE_KEY)
         events = run.get("events") if isinstance(run, dict) else None
-        events = events if isinstance(events, str) else ""
-        yield RunCost(run_cost(events), any(_ran_subagent(event) for event in _events(events)), *_sent_again(events))
+        yield _run(events if isinstance(events, str) else "")
+
+
+def _run(events: str) -> RunCost:
+    try:
+        return RunCost(run_cost(events), any(_ran_subagent(event) for event in _events(events)), *_sent_again(events))
+    except UNREADABLE:
+        return RunCost(None, False, unreadable=True)
 
 
 def _sent_again(events: str) -> tuple[float, float]:
@@ -325,9 +336,16 @@ def _dict(value: object) -> dict:
 
 
 def _amount(value: object) -> float:
-    """`value` as a number of dollars or tokens, or 0 for anything that isn't a positive, finite number. bool is an int, and isn't a price."""
-    usable = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
-    return float(value) if usable else 0.0
+    """`value` as a number of dollars or tokens, or 0 for anything that isn't a positive, finite number. bool is an int, and isn't a price.
+
+    Raises:
+        OverflowError: it is more than MOST_IN_A_RUN.
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 < value < math.inf:
+        return 0.0
+    if value > MOST_IN_A_RUN:
+        raise OverflowError("more than an agent run can cost or read")
+    return float(value)
 
 
 def _about(usd: float) -> str:
