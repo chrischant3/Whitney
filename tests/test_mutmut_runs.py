@@ -168,6 +168,25 @@ def test_a_mutant_whose_test_waits_when_nothing_is_left_to_end_it_is_stopped_and
     assert suite("whitney.agent.x__output__mutmut_16", files=[f"test_waits.py::{test}"]) == (1, "waits")
 
 
+def test_a_test_that_goes_past_its_time_limit_still_has_time_to_clean_up(suite, limits):
+    """Or a process that its teardown should have ended is left running."""
+    limits(1, stop=3)
+    (suite.folder / "test_slow.py").write_text("""
+import pytest, time
+from test_it import ran
+
+@pytest.fixture
+def tidies_up():
+    yield
+    time.sleep(0.3)
+    ran("tidied")
+
+def test_slow(tidies_up): time.sleep(8)
+""")
+
+    assert suite("whitney.agent.x__output__mutmut_16", files=["test_slow.py"]) == (1, "tidied")
+
+
 def test_the_hard_stop_is_for_each_test_and_not_for_the_whole_run(suite, limits):
     """Or a mutant that no test catches would count as caught."""
     limits(9, stop=1.5)
