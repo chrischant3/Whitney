@@ -12,6 +12,7 @@ import socket
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -432,3 +433,45 @@ def test_the_proxy_doesnt_start_with_nowhere_to_send_to(upstream):
     with pytest.raises(ValueError, match="^the capture proxy needs a whole address to forward to, starting with https:// or http://$"):
         with logging_proxy(upstream, Capture(VIA_PROXY, {})):
             pytest.fail("the proxy started")
+
+
+# --- a web page that finds the port ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("header", [
+    {"Origin": "https://page.example"}, {"origin": "null"}, {"Origin": ""}, {"Sec-Fetch-Site": "cross-site"}, {"sec-fetch-site": "same-origin"},
+])  # fmt: skip
+@pytest.mark.parametrize("method", ["GET", "POST", "OPTIONS"])
+def test_a_web_pages_request_is_refused_and_neither_forwarded_nor_recorded(upstream, method, header):
+    """A page open in the user's browser can call any port on their machine, and can name the run's own model."""
+    capture = Capture(VIA_PROXY, {})
+    with logging_proxy(upstream.url, capture) as origin:
+        connection = client(origin)
+        connection.request(method, "/v1/messages", body=b'{"model": "m", "messages": []}' if method == "POST" else None, headers=header)
+        answer = connection.getresponse()
+        page = answer.read().decode()
+
+    assert (answer.status, answer.reason) == (403, "a web page's request isn't forwarded")
+    assert not [name for name, _ in answer.getheaders() if name.lower().startswith("access-control-")]  # else the page could read the answer
+    assert "page.example" not in page
+    assert upstream.seen == []
+    assert capture.record()["requests"] == []
+
+
+def test_a_harnesss_own_requests_still_pass_after_a_pages_was_refused(upstream):
+    """No recorded harness run sent either header; Node's own fetch does send another Sec-Fetch one."""
+    recorded = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((Path(__file__).parent / "data" / "prompt-capture").glob("*.meta.json"))]
+    names = {name for run in recorded for name in run["header_names"]} - {"host", "connection", "content-length"}
+    assert "user-agent" in names
+    headers = {name: "x" for name in [*names, "sec-fetch-mode"]}
+
+    with logging_proxy(upstream.url, Capture(VIA_PROXY, {})) as origin:
+        refused = client(origin)
+        refused.request("POST", "/v1/messages", body=b"{}", headers={"Origin": "https://page.example"})
+        assert refused.getresponse().status == 403
+        connection = client(origin)
+        connection.request("POST", "/v1/messages", body=b"{}", headers=headers)
+        assert connection.getresponse().status == 200
+
+    assert [request["body"] for request in upstream.seen] == [b"{}"]
+    assert {"user-agent", "sec-fetch-mode"} <= set(upstream.headers())

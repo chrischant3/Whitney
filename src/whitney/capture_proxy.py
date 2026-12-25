@@ -5,10 +5,18 @@ request to the one upstream it was started with, never to a host a request
 names. Each request's body goes to a capture.Capture as it passes; its
 headers go on to the upstream as they came and are never handed to the
 capture or kept once forwarded, so the harness's own key, sent in a header,
-is passed on and not recorded. The proxy adds no credential of its own: a
-caller that sends none, such as the agent's shell, gets the upstream's
-refusal. Answers are passed back as they arrive, so a streamed (SSE) answer
-reaches the harness event by event, and no answer is recorded.
+is passed on and not recorded. Answers are passed back as they arrive, so a
+streamed (SSE) answer reaches the harness event by event, and no answer is
+recorded.
+
+Anything on this machine that finds the port can call it while the run
+lasts, the agent's shell included. The proxy adds no header, so a caller that
+sends no key gets the upstream's refusal, but it does put the upstream's own
+path before each request's: where the address in the user's global Kilo
+config has a key in its path, or its server asks for none, a caller needs
+none either. A web page's request is refused (PAGE_HEADERS), except a GET
+from a page whose own name has been made to point at 127.0.0.1, which looks
+like any other program's.
 
 The upstreams are the providers' public API addresses: the harness is given
 the proxy's origin alone, so each path it sends is the one it would send
@@ -58,6 +66,9 @@ HOP_BY_HOP = frozenset({
 OBS_FOLD = re.compile(r"[\r\n]+[ \t]*")
 # A request's Host and length are set again for the upstream; Expect was answered here already.
 NOT_FORWARDED = HOP_BY_HOP | {"host", "content-length", "expect"}
+# A browser puts one or both on nearly every request a page makes to another address, and a page can't take them off.
+# None of the recorded harness runs sent either (tests/data/prompt-capture).
+PAGE_HEADERS = ("Origin", "Sec-Fetch-Site")
 # Header names and values the proxy reads or writes. HTTP compares names, and these values, ignoring case.
 CONTENT_LENGTH = "Content-Length"
 TRANSFER_ENCODING = "Transfer-Encoding"
@@ -112,6 +123,9 @@ class _Handler(BaseHTTPRequestHandler):
         """Write nothing: the default writes each request line to stderr, which a run keeps in its log."""
 
     def _forward(self) -> None:
+        if any(name in self.headers for name in PAGE_HEADERS):
+            self.send_error(403, "a web page's request isn't forwarded")
+            return
         if not self.path.startswith("/"):  # an absolute URL or an authority names its own destination
             self.send_error(400, "only a path is forwarded")
             return
