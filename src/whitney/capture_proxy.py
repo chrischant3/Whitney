@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from whitney.capture import VIA_PROXY, Capture, Watch
+from whitney.docker_model import BUILT_IN, FILE_REFERENCE, filled
 
 LOOPBACK = "127.0.0.1"
 # Where each provider's calls go, by the provider part of a Kilo model, and Claude Code's.
@@ -252,27 +253,62 @@ class _Server(ThreadingHTTPServer):
 
 
 def kilo_upstream(model: str, global_provider: Mapping[str, dict]) -> str:
-    """Where a captured local Kilo run's calls for `model` go: its provider's base URL in the global config, else UPSTREAMS'.
+    """Where a captured local Kilo run's calls for `model` go: its provider's address in the global config, else UPSTREAMS'.
 
-    A base URL the user's own config sets for the provider is kept as the
-    upstream, so capture doesn't change where the run's calls go.
+    An address the user's own config sets for the provider, as its `baseURL`
+    option or else its `api`, is kept as the upstream with each {env:NAME}
+    filled in, so capture doesn't change where the run's calls, and the key
+    in them, go.
 
     Raises:
-        ValueError: neither has one for the provider, or the config's has a
-            login in it, which the proxy wouldn't send.
+        ValueError: neither has one for the provider; the config's isn't a
+            whole address, or has a login in it, which the proxy wouldn't send,
+            or a part that only Kilo reads; or the config has no `baseURL` and
+            another setting that can send the calls somewhere else.
     """
-    provider = model.partition("/")[0]
-    configured = ((global_provider.get(provider) or {}).get("options") or {}).get("baseURL")
-    if configured and "@" in urllib.parse.urlsplit(configured).netloc:
-        raise ValueError(f"--capture-prompt can't be used with a user or password in the baseURL your global Kilo config sets for {provider}")
-    if configured:
-        return configured
+    from whitney.agent import may_hold_login  # agent imports this module
+
+    provider, _, model_id = model.partition("/")
+    settings = global_provider.get(provider) or {}
+    setting, address = "baseURL", (settings.get("options") or {}).get("baseURL")
+    if not address:
+        setting, address = "api", settings.get("api")
+        usual = BUILT_IN.get(provider)
+        another_package = not address and provider in UPSTREAMS and settings.get("npm", usual) != usual
+        if another_package or "provider" in ((settings.get("models") or {}).get(model_id) or {}):
+            raise ValueError(
+                f"--capture-prompt can't tell where Kilo sends {model}, whose npm or provider setting in your global Kilo config can change that; "
+                f"set {provider}'s options.baseURL there"
+            )
+    if address:
+        named = f"the {setting} your global Kilo config sets for {provider}"
+        if in_a_file := FILE_REFERENCE.search(address):
+            raise ValueError(f"--capture-prompt can't read the {in_a_file[0]} in {named}; name a variable with {{env:NAME}} there instead")
+        address = filled(address)
+        if may_hold_login(address):
+            raise ValueError(f"--capture-prompt can't be used with a user or password in {named}")
+        if not _is_whole(address):
+            raise ValueError(f"--capture-prompt needs {named} to be a whole address, starting with https:// or http://")
+        return address
     if provider not in UPSTREAMS:
         raise ValueError(
             f"--capture-prompt on the kilo target knows the API address of {', '.join(f'{name}/' for name in UPSTREAMS)} "
-            f"models only, or of a provider whose baseURL your global Kilo config sets; got {model!r}"
+            f"models only, or of a provider whose baseURL or api your global Kilo config sets; got {model!r}"
         )
     return UPSTREAMS[provider]
+
+
+def _is_whole(address: str) -> bool:
+    """Whether `address` has all the proxy needs to call it: http or https, a host, and a port that is one if it names any.
+
+    http.client takes an empty host for this machine, and a scheme that isn't
+    https for plain http, so either would send a key where nobody meant it to go.
+    """
+    try:
+        url = urllib.parse.urlsplit(address)
+        return url.scheme in ("http", "https") and bool(url.hostname) and url.port != 0
+    except ValueError:  # brackets with no IP address in them, or a port that isn't a number
+        return False
 
 
 @contextlib.contextmanager
@@ -299,9 +335,14 @@ def logging_proxy(upstream: str, capture: Capture) -> Iterator[str]:
             to put before each request's own, such as https://api.anthropic.com/v1.
         capture: given each request's method, path and body.
 
+    Raises:
+        ValueError: upstream isn't a whole address (_is_whole).
+
     Side effects: serves on a thread of its own, and stops serving and frees
     the port when the block ends, however it ends.
     """
+    if not _is_whole(upstream):
+        raise ValueError("the capture proxy needs a whole address to forward to, starting with https:// or http://")
     handler = type("Handler", (_Handler,), {"upstream": urllib.parse.urlsplit(upstream), "capture": capture})
     server = _Server((LOOPBACK, 0), handler)
     thread = threading.Thread(target=server.serve_forever, args=(POLL_INTERVAL,), name="whitney-capture-proxy", daemon=True)
