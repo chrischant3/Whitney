@@ -11,17 +11,9 @@ from inspect_ai import Task, task
 from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.util import ComposeConfig, parse_compose_yaml
 
-from whitney import shipped_evals, targets
+from whitney import targets
+from whitney.benchmark_project import benchmark_project
 from whitney.harbor_tasks import HARBOR_PERMISSIONS, contain
-from whitney.project_files import (
-    files_not_staged,
-    files_not_staged_reasons,
-    files_renamed,
-    load_project_files_for,
-    load_template_files,
-    project_hooks,
-    without_instructions,
-)
 from whitney.prompt_injection import scan_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,7 +52,9 @@ def ifevalcode(
     row it loads with the same checks and leaves flagged rows out, recording
     their ids as injection_scan_excluded, so data that skipped the audit
     can't reach the agent either. The agent gets no shell
-    (IFEVALCODE_PERMISSIONS). target picks the harness and template,
+    (IFEVALCODE_PERMISSIONS), whatever the project's own config and agents
+    allow, and a project file with one of the run's secrets in it is refused
+    (whitney.benchmark_project). target picks the harness and template,
     project_path a project to read instead with that target's loader, and
     api_key_env and base_url the provider key, as in whitney.tasks.agents_md.
     """
@@ -88,13 +82,7 @@ def ifevalcode(
     if not records:
         raise ValueError("No local IFEvalCode samples match the selected languages")
 
-    project_files = (
-        load_project_files_for(target, project_path, evals_path=shipped_evals.EVALS_DIR)
-        if project_path
-        else load_template_files(targets.template_dir(target))
-    )
-    if variant == "baseline":
-        project_files = without_instructions(target, project_files)
+    project_files, about_the_project = benchmark_project(target, variant, IFEVALCODE_PERMISSIONS[target], project_path, api_key_env, base_url)
 
     samples = []
     for record in records:
@@ -135,12 +123,7 @@ def ifevalcode(
             "execution": "local",
             "model": model,
             "model_access": targets.model_access(target, api_key_env, base_url),
-            "asset_source": "local project" if project_path else "template",
-            "evaluation_assets": project_files,
-            "renamed": files_renamed(target, project_path, project_files) if project_path else {},
-            "not_staged": files_not_staged(target, project_path, evals_path=shipped_evals.EVALS_DIR) if project_path else [],
-            "not_staged_reasons": files_not_staged_reasons(target, project_path, evals_path=shipped_evals.EVALS_DIR) if project_path else {},
-            "project_hooks": project_hooks(target, project_path) if project_path else [],
+            **about_the_project,
             "harness_permissions": IFEVALCODE_PERMISSIONS[target],
             "evaluation_preamble": IFEVALCODE_SYSTEM_PROMPT,
             "dataset_source": "local sanitised IFEvalCode JSONL",
