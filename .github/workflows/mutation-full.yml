@@ -7,6 +7,12 @@
 # repository's owner when a scheduled run fails. The run never edits
 # CONSTRAINTS.md: a person records a new ratchet value, in its own commit.
 #
+# It is split into jobs that run side by side (#161): `checks` runs everything
+# but mutation; eight `mutation` shards each test a share of the mutants, dealt
+# out by how long each function took in the last full run, which `times` hands
+# them; then the `check.py full` job merges their results and judges them. If
+# a job fails, "Re-run failed jobs" repeats only that job and what waits for it.
+#
 # Run it by hand from the Actions tab ("Run workflow"). Only a run on main
 # that gives every mutant a result saves them for checks.yml to start from.
 name: Mutation (full)
@@ -24,13 +30,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  full:
-    name: check.py full
+  checks:
+    name: "check.py full: everything but mutation"
     runs-on: ubuntu-latest
-    # Full runs took 51 minutes on 2026-11-29 and 69 on 2026-12-06 and 2026-12-13; the one on 2026-12-20 was
-    # cancelled at 90 with 1,137 of 19,208 mutants still to test, so it needed about 100 (#166). The one on
-    # 2026-12-24 took 154 for 20,501 mutants, and a run that is cancelled gives no score (#161).
-    timeout-minutes: 300
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,10 +85,140 @@ jobs:
       - name: Install xmllint
         run: command -v xmllint || { sudo apt-get update -q && sudo apt-get install -y -q libxml2-utils; }
 
+      # Mutation runs in the jobs below, so this run's "mutation testing: skipped" warning is expected here.
+      - name: check.py full, without mutation
+        run: .venv/bin/python scripts/check.py full --skip-mutation 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### check.py full: everything but mutation'
+            echo '```'
+            grep -E '^\[|^checks:' check.log || echo "check.py printed no results; see the step log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The shards must all share the functions out the same way, so one job finds the last full run's times for them all,
+  # and a shard that is run again gets the same ones. No verdict is passed on: `check.py` reads only the times.
+  times:
+    name: "check.py full: the last run's times"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Restore mutmut's results from the last full run
+        id: last
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants
+          key: mutants-full-${{ github.sha }}
+          restore-keys: mutants-full-
+
+      # With none saved, the shards share the functions out by number.
+      - name: Say which run they are from
+        run: |
+          mkdir -p mutants
+          echo "${FROM:-no full run has saved its results}" | tee mutants/from.txt
+        env:
+          FROM: ${{ steps.last.outputs.cache-matched-key }}
+
+      - name: Pass them on
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: last-full-run
+          path: |
+            mutants/from.txt
+            mutants/src/**/*.meta
+          retention-days: 7
+          overwrite: true
+
+  mutation:
+    name: "check.py full: mutation shard ${{ matrix.shard }}/8"
+    needs: times
+    runs-on: ubuntu-latest
+    # Worked out from earlier runs as 35 to 45 minutes, and not yet measured. A shard that is stopped gives the run no
+    # score, so this leaves room for a slow runner and a mutant that hangs for half an hour.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Whitney with every extra
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --require-hashes -r requirements.lock
+          .venv/bin/pip install --quiet --no-deps -e .
+
+      # tests/test_junit.py validates Whitney's JUnit XML against tests/data/junit/JUnit.xsd with xmllint;
+      # without it mutmut's clean test run fails and no mutant is checked (run 43581120436).
+      - name: Install xmllint
+        run: command -v xmllint || { sudo apt-get update -q && sudo apt-get install -y -q libxml2-utils; }
+
+      - name: Download the last full run's times
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: last-full-run
+          path: ${{ runner.temp }}/last-full-run
+
       # From scratch: no mutants/ is restored, so every verdict is measured
       # against today's tests.
-      - name: check.py full
-        run: .venv/bin/python scripts/check.py full 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
+      - name: check.py full-shard
+        run: .venv/bin/python scripts/check.py full-shard --shard ${{ matrix.shard }}/8 --times "$RUNNER_TEMP/last-full-run" 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
+
+      # For the job below to merge. If this shard is run again, its new results take the place of these.
+      - name: Keep the shard's results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: |
+            mutants/shard.json
+            mutants/mutmut-stats.json
+            mutants/killers/*.json
+            mutants/src/**/*.meta
+          retention-days: 7
+          overwrite: true
+
+  # Not run if a shard failed, as there is no score without it. It doesn't wait for `checks`: a run that
+  # fails there still has results to save.
+  full:
+    name: check.py full
+    needs: mutation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Whitney with every extra
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --require-hashes -r requirements.lock
+          .venv/bin/pip install --quiet --no-deps -e .
+
+      - name: Download the shards' results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-shard-*
+          path: shards
+
+      - name: check.py mutation-merge
+        run: .venv/bin/python scripts/check.py mutation-merge --shards-dir shards 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
 
       # Finished means that all the results could be listed, and that no mutant is left without one.
       - name: List every mutant's result
@@ -101,7 +234,7 @@ jobs:
         if: always()
         run: |
           {
-            echo '### check.py full'
+            echo '### check.py full: mutation'
             echo '```'
             grep -E '^\[|^checks:' check.log || echo "check.py printed no results; see the step log"
             echo '```'
@@ -120,6 +253,7 @@ jobs:
             mutants/mutmut-stats.json
             mutants/src/**/*.meta
           retention-days: 90
+          overwrite: true
 
       # They start from the newest results saved, so an unfinished run mustn't replace a finished one's. The run cut
       # off on 2026-12-20 did, and left them 1,137 mutants with no result. A run that fails on its score still saves.

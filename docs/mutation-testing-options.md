@@ -41,11 +41,11 @@ Regenerating the lock also added the hashed entries for `pyyaml-ft` and `zipfile
 
 **Lower the per-test timeout to 10 or 15 seconds.** The looping mutants still cost 30 seconds each: 31 mutants over 25 seconds make up 16 of the remaining 55 summed minutes. At 10 seconds that saves about 3 minutes of wall time on 4 cores. I didn't do it because the margin over the slowest tests shrinks to about three times, and on the Mac `full` runs at background priority on the efficiency cores. Worth doing once someone has timed the slowest tests under those conditions.
 
-**Reuse results across full runs (plan Phase 5, decision 2, step 1).** Still the biggest remaining lever for the everyday case, since most full runs follow small diffs. mutmut 3.8.1 still has the stale test map that made `full` delete `mutmut-stats.json`: an incremental run re-collects stats only for new tests, and editing a test doesn't invalidate cached results (mutmut issue #626, open since 2026-11-04). There is no mutmut release after 3.8.1, so this has to be built in `check.py` as planned.
+**Reuse results across full runs (plan Phase 5, decision 2, step 1).** Checked on 2026-12-25 (#161), and not worth building. A verdict is safe to reuse only if nothing that could change it has changed: the function, the tests that reach it, and the functions those tests reach. Between the full runs of 24 and 25 December that was true of 4.0% of the mutants, and 0.6% of the time. What was written here before: still the biggest remaining lever for the everyday case, since most full runs follow small diffs. mutmut 3.8.1 still has the stale test map that made `full` delete `mutmut-stats.json`: an incremental run re-collects stats only for new tests, and editing a test doesn't invalidate cached results (mutmut issue #626, open since 2026-11-04). There is no mutmut release after 3.8.1, so this has to be built in `check.py` as planned.
 
 **Faster tests (step 2).** After the fix, the worst case is dominated by a few end-to-end tests that reach many functions. `test_evidence.py::test_a_fake_agent_that_prints_its_key_and_writes_it_to_a_file_leaves_no_trace_in_the_log` alone is 27% of the worst case, `test_safe_staging.py::test_the_project_is_unchanged_after_a_run` 8%, and the `test_tasks.py::test_the_wrappers_give_todays_score_answers_on_the_same_runs` cases about 26% between them. The plan's profiling (3.6 of 5.5 seconds spent waiting on child processes) still applies.
 
-**Run `full` in CI, sharded.** When this was written, CI ran only the floor guard, so nothing but a developer's machine ran the whole mutation suite; CI now runs `full` weekly ([Next steps](#next-steps)), unsharded. A GitHub Actions matrix that runs `mutmut run "whitney.<module>*"` per group of modules, then merges the `.meta` files, would take it off the laptop entirely. It costs Actions minutes, and any shard needs the full stats run first, so four shards won't be four times faster.
+**Run `full` in CI, sharded.** When this was written, CI ran only the floor guard, so nothing but a developer's machine ran the whole mutation suite; CI now runs `full` weekly ([Next steps](#next-steps)), in eight shards since #161 ([below](#the-full-run-split-into-eight-161)). A GitHub Actions matrix that runs `mutmut run "whitney.<module>*"` per group of modules, then merges the `.meta` files, would take it off the laptop entirely. It costs Actions minutes, and any shard needs the full stats run first, so four shards won't be four times faster.
 
 **`--max-children`.** Peak memory is now 7.3 GB with four workers here. If the Mac still struggles, `check.py` could pass a lower `--max-children` (a command-line flag only, not a config key). Wall time grows in proportion.
 
@@ -73,7 +73,7 @@ Decided 2026-12-19 (Christopher, #161): the pull request's mutation run is shard
 
 1. Merge the workflows, run "Mutation (full)" once by hand on main, and re-baseline the ratchet from that run in its own commit.
 2. Make `Checks / check.py task` a required status check in the branch ruleset.
-3. Then step 1 (result reuse) as already planned, and decide on a shorter per-test timeout.
+3. Then step 1 (result reuse) as already planned, and decide on a shorter per-test timeout. (Result reuse was dropped on 2026-12-25: see [Other options](#other-options-and-what-i-recommend).)
 
 ## A pull request's run, 2026-12-25 (#161)
 
@@ -138,3 +138,26 @@ The shards must all work out the same split, or a function could be in none of t
 - **More shards.** Each one repeats two to three minutes of installing and of mutmut's own runs.
 - **A shorter limit than 30 seconds a test.** Few mutants reach it, and a shared fixture's setup counts towards it.
 - **More pytest workers for the ordinary suite.** Eight in place of four took 278 s down to 221 s, in one run on one machine. The tests aren't what a pull request waits for, and several depend on timing.
+
+## The full run, split into eight (#161)
+
+`Mutation (full)` tested every mutant in one job. For 0.4.0 it took 298 of its 300 minutes (run 51784001665, 22,786 mutants), and a run that is cut off gives no score. Now eight jobs share the mutants, and another merges and judges their results.
+
+| Minutes | One job, measured | Each of eight, calculated |
+|---|---|---|
+| Installing | 1 | 1 |
+| The tests and the other checks | 5 | none: they have a job of their own |
+| mutmut's work before the first mutant, such as timing every test one at a time | about 20 | 15 to 19 |
+| Testing mutants, on four workers | 246 | 13 to 18 |
+| Workers with nothing to do, while one mutant hung | 25 | none, once a hung mutant is stopped |
+| Handing out the times, and merging | none | 3 |
+| Whole run | 298 | 35 to 45, as the shares aren't quite even |
+
+The second column hasn't been measured. The quicker test order above should bring the 246 minutes down to about 103, or about 144 on a runner as slow as that run's. That's worked out from 1,733 caught mutants that were timed both ways.
+
+- **The shares are uneven when the times are out of date.** Dealt by the 24 December run's times, 0.4.0's mutants would have given the quickest job 15 minutes of testing and the slowest 40, where an even share is 31.
+- **The merge loses nothing.** 0.4.0's saved results, dealt out to eight shards and merged by `check.py mutation-merge`, came back identical: every verdict and time, 155 survivors, 99.3%.
+- **No verdict is reused.** A shard stops if it finds results in `mutants/`. The last run's times are kept in another folder, and one job hands the same ones to every shard, so that they all share the functions out the same way.
+- **It fails, and gives no score,** if a shard is missing, if a shard's functions match no mutants, or if any mutant has no verdict.
+
+More than eight would save little: every job repeats 16 to 20 minutes of installing and of mutmut's own work, and GitHub's free plan runs 20 jobs at once, which pull requests' checks share. What would save more is timing the tests on every core, or once for all the jobs.

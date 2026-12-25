@@ -3,15 +3,18 @@ from scratch, and `mutation-merge` puts the shares together and judges them as o
 
 import fnmatch
 import json
+import shlex
 import shutil
 import subprocess
 from datetime import date
 from pathlib import Path
 
 import pytest
+import yaml
 
 from test_check import RATCHETS, _check, _result
 
+WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "mutation-full.yml"
 SOURCES = {
     "a.py": "def slow():\n    return 1\n\n\ndef quick():\n    return 2\n\n\nLIMIT = 3\n",
     "b.py": "class Thing:\n    def method(self):\n        return 4\n\n\ndef other():\n    return 5\n",
@@ -203,3 +206,30 @@ def test_shards_of_different_commits_are_not_merged(job, shards):
 
     assert code == 2
     assert "abc123" in _result(checks, "mutation shards")[2] and "def456" in _result(checks, "mutation shards")[2]
+
+
+def test_the_workflows_jobs_leave_what_one_unsplit_full_run_would(job, tmp_path, last_run):
+    """Its own commands, for each shard in its matrix, with only what each shard uploads reaching the merge."""
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+
+    def arguments(steps: list[dict], stage: str, shard: int = 0) -> list[str]:
+        [command] = [line for step in steps for line in step.get("run", "").splitlines() if f"check.py {stage}" in line]
+        command = command.replace("${{ matrix.shard }}", str(shard)).replace("$RUNNER_TEMP", str(tmp_path))
+        return shlex.split(command.partition("scripts/check.py")[2].partition("2>&1")[0])
+
+    for shard in jobs["mutation"]["strategy"]["matrix"]["shard"]:
+        _, _, mutants = job(f"job-{shard}", *arguments(jobs["mutation"]["steps"], "full-shard", shard))
+        [upload] = [step["with"] for step in jobs["mutation"]["steps"] if "upload-artifact" in step.get("uses", "")]
+        kept = tmp_path / "shards" / upload["name"].replace("${{ matrix.shard }}", str(shard))
+        for file in [file for path in upload["path"].split() for file in mutants.parent.glob(path)]:
+            (kept / file.relative_to(mutants)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(file, kept / file.relative_to(mutants))
+
+    merge = arguments(jobs["full"]["steps"], "mutation-merge")
+    merge[merge.index("--shards-dir") + 1] = str(tmp_path / "shards")
+    _, checks, merged = job("merge", *merge)
+
+    whole = tmp_path / "whole"
+    _measure(whole, ["*"], VERDICTS, "abc123")
+    assert _contents(merged) == _contents(whole)
+    assert _result(checks, "mutation score (project)")[2] == "83.3% (recorded 90.0%)"
