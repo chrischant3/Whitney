@@ -295,6 +295,8 @@ def test_docker_run_executes_kilo_in_the_sandbox_project_and_records_the_result(
             self.calls.append((command, kwargs))
             if command == ["pwd"]:
                 return SimpleNamespace(stdout="/workspace/project\n")
+            if command[0] == "python3":  # stops what Kilo left running (tests/test_container.py)
+                return SimpleNamespace(returncode=0)
             return SimpleNamespace(returncode=3, stdout="events", stderr="oops")
 
     sbox = Sandbox()
@@ -303,11 +305,17 @@ def test_docker_run_executes_kilo_in_the_sandbox_project_and_records_the_result(
     run = asyncio.run(_run_kilo(sbox, state, "anthropic/claude", True, {"HOME": "/root"}, 42))
 
     assert run == {"exit_code": 3, "events": "events", "stderr": "oops"}
-    assert sbox.calls == [
+    assert [command[0] for command, _ in sbox.calls] == ["pwd", "kilo", "python3"]
+    assert sbox.calls[:2] == [
         (["pwd"], {"cwd": "project"}),
         (
             ["kilo", "run", "--pure", "--format", "json", "-m", "anthropic/claude", "--auto", "--", "do it"],
-            {"cwd": "project", "env": {"HOME": "/root", "PWD": "/workspace/project"}, "timeout": 42},
+            {
+                "cwd": "project",
+                "env": {"HOME": "/root", "PWD": "/workspace/project", "AGENT_SESSION": "1"},
+                "timeout": 42,
+                "timeout_retry": False,
+            },
         ),
     ]
 
@@ -319,6 +327,8 @@ def test_docker_run_timeout_is_recorded():
         async def exec(self, command, **kwargs):
             if command == ["pwd"]:
                 return SimpleNamespace(stdout="/workspace/project\n")
+            if command[0] == "python3":
+                return SimpleNamespace(returncode=0)
             raise TimeoutError
 
     state = SimpleNamespace(messages=[SimpleNamespace(text="x")])
@@ -838,6 +848,17 @@ def test_a_folder_whose_repository_can_not_be_checked_counts_as_one(tmp_path, mo
     monkeypatch.setattr(Path, "exists", exists)
     with pytest.raises(RuntimeError, match=r"\.claude/skills is above the project"):
         check_no_inherited_instructions(tmp_path / "project")
+
+
+@pytest.mark.parametrize("planted", ["kilo.json", "opencode.json", "opencode.jsonc"])
+def test_settings_kilo_reads_above_the_project_stop_the_run(fake_kilo, user_home, planted):
+    # Kilo 7.10.0 takes the settings in each of these from every folder above a project that isn't a repository.
+    (fake_kilo.sandbox.project.parent / planted).write_text("{}")
+
+    with pytest.raises(RuntimeError, match=f"{planted} is above the project"):
+        _run(kilo(model=MODEL, timeout=30))
+
+    assert not (fake_kilo.sandbox.project / "args.txt").exists()
 
 
 # --- Claude Code's skills and agents above the project (Phase 5 Task 36) ---------------------

@@ -702,8 +702,16 @@ def test_a_local_kilo_run_is_given_the_literal_secrets_in_its_global_provider_se
     secrets = evidence.run_secrets("kilo", "local", None, environ)
 
     assert sorted(secrets) == sorted(["sk-literal-0123", "eve:pw@", "eve:pw@proxy.example:3128", "http://eve:pw@proxy.example:3128"])
-    assert evidence.run_secrets("kilo", "docker", None, environ) == []  # Docker copies neither the settings nor the proxy
+    assert evidence.run_secrets("kilo", "docker", None, environ) == ["sk-literal-0123"]  # Inspect calls the provider with it, and no proxy is copied
     assert evidence.run_secrets("claude-code", "local", None, environ) == []
+
+
+@pytest.mark.parametrize("execution", ["local", "docker"])
+def test_a_kilo_run_is_given_a_key_written_around_a_variable_as_kilo_fills_it_in(tmp_path, execution):
+    (tmp_path / ".config" / "kilo").mkdir(parents=True)
+    (tmp_path / ".config" / "kilo" / "kilo.json").write_text(json.dumps({"provider": {"p": {"options": {"apiKey": "sk-team-{env:KEY_END}"}}}}))
+
+    assert "sk-team-4f2a" in evidence.run_secrets("kilo", execution, None, {"HOME": str(tmp_path), "KEY_END": "4f2a"})
 
 
 def test_a_local_kilo_run_is_given_the_user_and_password_in_its_base_url(tmp_path):
@@ -721,8 +729,10 @@ def test_a_malformed_url_in_the_global_provider_settings_doesnt_stop_the_run(tmp
     assert evidence.run_secrets("kilo", "local", None, {"HOME": str(tmp_path)}) == []
 
 
-def test_a_docker_kilo_run_is_given_no_host_secret(tmp_path):
-    assert evidence.run_secrets("kilo", "docker", "TEAM_KEY", {"HOME": str(tmp_path), "TEAM_KEY": "team-value-12"}) == []
+def test_a_docker_kilo_run_is_given_no_host_secret_and_a_key_named_for_it_is_redacted_all_the_same(tmp_path):
+    environ = {"HOME": str(tmp_path), "TEAM_KEY": "team-value-12"}
+    assert evidence.run_secrets("kilo", "docker", None, environ) == []
+    assert evidence.run_secrets("kilo", "docker", "TEAM_KEY", environ) == ["team-value-12"]  # Inspect calls the model with it
 
 
 # End to end: a fake agent that leaks its key, and the caps in a real run

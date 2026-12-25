@@ -1,8 +1,9 @@
 services:
   default:
     build: .
-    # Renamed when the image changes, so a cached build of an older Dockerfile isn't reused.
-    image: kilo-evals-sandbox:7.10.0-node.1
+    # Renamed when the image changes, so two versions of Whitney on one machine each keep their own.
+    # Inspect builds a changed Dockerfile again whatever the name.
+    image: kilo-evals-sandbox:7.10.0-node.2
     init: true
     # Kilo reaches the model only through Inspect's bridge, which listens inside
     # the container, so the sandbox needs no network: no host services, cloud
@@ -10,3 +11,7 @@ services:
     network_mode: none
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # Docker adds the proxy in the user's own ~/.docker/config.json to every container that doesn't set these.
+    # It can have a password in it, and with no network nothing here needs one.
+    environment: {HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", FTP_PROXY: "", NO_PROXY: "",
+      http_proxy: "", https_proxy: "", all_proxy: "", ftp_proxy: "", no_proxy: ""}

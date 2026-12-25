@@ -66,7 +66,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from whitney.checks import Evidence, Verdict, _listed, check
 
 # The `type` of every event seen in the captures (docs/spike-findings.md, "The event stream").
-EVENT_TYPES = ("step_start", "text", "tool_use", "step_finish", "error")
+EVENT_TYPES = ("step_start", "text", "reasoning", "tool_use", "step_finish", "error")
 TOOL_STATUSES = ("completed", "error")
 # For each kind of source a `trigger` block tests (evalfile.under_test): Kilo's tool that uses it and the key naming it.
 USED_BY = {"skill": ("skill", "name"), "agent": ("task", "subagent_type")}
@@ -253,7 +253,7 @@ def _is_claude_codes(events: str) -> bool:
     for line in events.splitlines():
         try:
             event = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
             continue
         kind = event.get("type") if isinstance(event, dict) else None
         if kind in CLAUDE_EVENT_TYPES or kind in EVENT_TYPES:
@@ -435,7 +435,7 @@ def _event(line: str, types: tuple[str, ...] = EVENT_TYPES) -> dict | None:
     """The line as an event of one of `types`, Kilo's unless given, or None."""
     try:
         event = json.loads(line)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
         return None
     return event if isinstance(event, dict) and event.get("type") in types else None
 

@@ -264,7 +264,7 @@ def _tool_input_strings(events: str) -> list[str]:
     for line in events.splitlines():
         try:
             event = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
             continue
         _collect_input_strings(event, strings)
     return strings
@@ -537,7 +537,7 @@ def _parse_events(events: str) -> list[dict]:
     for line in events.splitlines():
         try:
             event = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
             continue
         if isinstance(event, dict):
             parsed.append(event)

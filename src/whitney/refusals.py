@@ -108,7 +108,7 @@ def _events(run: dict) -> list[dict]:
     for line in str(run.get("events") or "").splitlines():
         try:
             event = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
             continue
         if isinstance(event, dict):
             out.append(event)

@@ -8,7 +8,7 @@ harness would see.
 import json
 from types import SimpleNamespace
 
-from test_capture_agents import args, harness, run, seen
+from test_capture_agents import args, harness, run_past_its_limit, seen
 from test_capture_proxy import Upstream, raw_request
 from test_capture_report import log, sent
 from test_capture_tasks import evals, task
@@ -199,9 +199,9 @@ def test_on_claude_code_the_agent_looks_for_the_instruction_files_agents_md_stan
 
 
 def test_a_kilo_run_with_an_overlay_keeps_auto_thinking_and_its_timeout(harness):
-    harness.control(sleep=10)
-
-    run(kilo(model="kilo/anthropic/claude-haiku-4.5", harness_permissions={"bash": "allow"}, auto=True, thinking=True, timeout=2))
+    run_past_its_limit(harness, lambda limit: kilo(
+        model="kilo/anthropic/claude-haiku-4.5", harness_permissions={"bash": "allow"}, auto=True, thinking=True, timeout=limit,
+    ))
 
     assert seen(harness)["overlay"] == {"permission": {"bash": "allow"}}
     assert args(harness)[6:10] == ["--auto", "--variant", "high", "--thinking"]

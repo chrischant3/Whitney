@@ -12,6 +12,7 @@ import asyncio
 import json
 import socket
 import sys
+import time
 import urllib.parse
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -72,6 +73,7 @@ if base:
         if body is not None:
             body = json.loads(json.dumps(body).replace("KEY-HERE", key or token).replace("MODEL-HERE", sent_model))
         send(base, method, path, body, {**auth, "content-type": "application/json"})
+open(os.path.join(here, "started"), "w").close()  # it has written what it saw and sent its requests
 time.sleep(control.get("sleep", 0))
 if os.path.basename(sys.argv[0]) == "claude":
     settings = json.loads(args[args.index("--settings") + 1])
@@ -134,7 +136,7 @@ def harness(tmp_path, monkeypatch):
         (bin_dir / "control.json").write_text(json.dumps({"requests": [first_request()], **values}))
 
     control()
-    yield SimpleNamespace(project=project, stored=stored, upstream=upstream, control=control)
+    yield SimpleNamespace(project=project, stored=stored, upstream=upstream, control=control, started=bin_dir / "started")
     upstream.server.shutdown()
     upstream.server.server_close()
 
@@ -148,6 +150,23 @@ def _pwd(project: Path):
 
 def run(agent, prompt="Reply with PONG."):
     return asyncio.run(agent(AgentState(messages=[ChatMessageUser(content=prompt)])))
+
+
+def run_past_its_limit(harness, agent_with_limit) -> None:
+    """Run an agent whose stand-in is still busy when its time limit is up.
+
+    On a busy machine the stand-in, a Python script, can take longer than 2 seconds to start. A run stopped before
+    then has nothing to show, so it is done again with a longer limit (issue #224). The limits add up to less than
+    the 30 seconds a test has in a mutation run.
+    """
+    for limit in (2, 6, 16):
+        harness.control(sleep=limit + 8)
+        began = time.monotonic()
+        run(agent_with_limit(limit))
+        assert time.monotonic() - began >= limit, f"ended before its {limit}-second limit: {harness.stored[RUN_STORE_KEY]}"
+        if harness.started.exists():
+            return
+    pytest.fail(f"the stand-in wasn't under way after {limit} seconds")
 
 
 def seen(harness) -> dict:
@@ -221,9 +240,7 @@ def test_claude_code_s_key_in_headers_and_body_never_reaches_the_stored_record(h
 
 
 def test_claude_code_s_proxy_is_shut_down_when_its_run_times_out(harness):
-    harness.control(sleep=10)
-
-    run(claude_code(model="anthropic/claude-haiku-4-5", capture_prompt=True, timeout=2))
+    run_past_its_limit(harness, lambda limit: claude_code(model="anthropic/claude-haiku-4-5", capture_prompt=True, timeout=limit))
 
     assert harness.stored[RUN_STORE_KEY]["exit_code"] == 124
     assert refused(seen(harness)["base"])
@@ -354,7 +371,7 @@ def container(monkeypatch):
             pass
 
     @asynccontextmanager
-    async def bridge(state, model):
+    async def bridge(state, model, **options):
         yield SimpleNamespace(port=13131, state=state)
 
     for module in (agent_module, claude_module):
@@ -389,7 +406,7 @@ def test_a_docker_run_with_thinking_states_what_it_asked_for_and_what_reached_th
 
     assert container.ran["command"][-5:-2] == ["--variant", "high", "--thinking"]
     assert container.stored[RUN_STORE_KEY]["thinking"] == {
-        "asked": "kilo run --variant high --thinking; Inspect's reasoning_tokens 31999",
+        "asked": "kilo run --variant high --thinking",
         "applied": '"thinking": {"type": "enabled", "budget_tokens": 31999}',
         "text": "none in the events",
     }
@@ -403,7 +420,7 @@ def test_a_docker_claude_code_run_with_thinking_never_states_a_level_that_was_no
 
     settings = json.loads(container.ran["command"][container.ran["command"].index("--settings") + 1])
     assert settings["showThinkingSummaries"] is True
-    assert container.stored[RUN_STORE_KEY]["thinking"]["asked"] == '--settings {"showThinkingSummaries": true}; Inspect\'s reasoning_tokens 31999'
+    assert container.stored[RUN_STORE_KEY]["thinking"]["asked"] == '--settings {"showThinkingSummaries": true}'
     assert container.stored[RUN_STORE_KEY]["thinking"]["applied"] == "no thinking setting in the request"
 
 

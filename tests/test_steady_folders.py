@@ -17,6 +17,7 @@ from inspect_ai.agent import as_solver
 from inspect_ai.dataset import Sample
 from inspect_ai.util._sandbox.local import LocalSandboxEnvironment
 
+from whitney import steady_folders
 from whitney.steady_folders import SteadyFolder, settle
 from whitney.targets import build_agent
 
@@ -55,6 +56,19 @@ def test_a_run_has_the_same_home_whichever_run_beside_it_makes_one_first():
 
     with SteadyFolder("work-") as alone, SteadyFolder("home-", inside=Path(alone)) as home_alone:
         assert (alone, home_alone) == (first, home)
+
+
+def test_a_run_told_which_numbers_to_use_uses_only_those():
+    token = steady_folders.NUMBERS.set((2, 3))
+    try:
+        with SteadyFolder("work-") as first, SteadyFolder("work-") as second:
+            assert [Path(path).name for path in (first, second)] == ["work-2", "work-5"]
+            with SteadyFolder("home-", inside=Path(second)) as home, SteadyFolder("home-", inside=Path(second)) as other:
+                assert [Path(path).name for path in (home, other)] == ["home-1", "home-2"]  # they have a folder to themselves
+        with SteadyFolder("work-") as again:
+            assert again == first
+    finally:
+        steady_folders.NUMBERS.reset(token)
 
 
 def test_a_name_somebody_else_holds_is_left_alone(private_temp, tmp_path):

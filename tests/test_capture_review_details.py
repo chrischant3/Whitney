@@ -415,6 +415,14 @@ def test_the_thinking_warnings_say_what_will_and_will_not_be_recorded():
     ]
 
 
+@pytest.mark.parametrize("capture_prompt", [True, False])  # a Docker run reads what was sent either way
+def test_thinking_in_docker_is_warned_about_on_a_gateway_model(capture_prompt):
+    assert capture.thinking_warnings("kilo", "kilo/anthropic/claude-haiku-4.5", "docker", capture_prompt, True) == [
+        "--thinking in Docker on a Kilo Gateway (kilo/) model: Inspect's request to the Gateway has no budget for thinking, only "
+        "an effort where the model takes one, so the model may not think; an anthropic/ or openai/ model, with that provider's key, does"
+    ]
+
+
 # --- the report -------------------------------------------------------------------------------------------------
 
 

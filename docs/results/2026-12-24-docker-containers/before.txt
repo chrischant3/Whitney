@@ -1,0 +1,125 @@
+The container tests of #229 on the images of main at a33c0e7. Run on 2026-12-24.
+.venv/bin/python -m pytest -m containers tests/containers
+
+## kilo-evals-sandbox:7.10.0-node.1
+
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ test_the_harness_its_tools_and_everyday_commands_work_in_its_container[kilo] _
+tests/containers/test_containers.py:88: in test_the_harness_its_tools_and_everyday_commands_work_in_its_container
+    assert failed == {}, f"The tools returned:\n{model.last_reply}\n\nWhitney printed:\n{run.stderr[-3000:]}"
+E   AssertionError: The tools returned:
+E     [skill] ripgrep execution failed: Transport error (GET https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-aarch64-unknown-linux-gnu.tar.gz)
+E     [grep] ripgrep execution failed: Transport error (GET https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-aarch64-unknown-linux-gnu.tar.gz)
+E     [glob] ripgrep execution failed: Transport error (GET https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-aarch64-unknown-linux-gnu.tar.gz)
+E     [bash] /usr/bin/bash: line 1: python: command not found
+E     
+E     [bash] /usr/bin/python3: No module named pytest
+E     
+E     [bash] /usr/bin/bash: line 1: make: command not found
+E     
+E     [bash] /usr/bin/bash: line 1: jq: command not found
+E     
+E     [bash] /usr/bin/bash: line 1: curl: command not found
+E     
+E     [bash] /usr/bin/bash: line 1: rg: command not found
+E     
+E     [bash] accented lines: 0
+E     
+E     
+E     Whitney printed:
+E      Image kilo-evals-sandbox:7.10.0-node.1 Building 
+E      Image kilo-evals-sandbox:7.10.0-node.1 Built 
+E      Image kilo-evals-sandbox:7.10.0-node.1 Building 
+E      Image kilo-evals-sandbox:7.10.0-node.1 Built 
+E     
+E   assert {'skill_loade...minimum 100%'} == {}
+E     
+E     Left contains 3 more items:
+E     {'gate': 'tidy: template 0% is below the minimum 100%',
+E      'reply_contains': '0 of 10 conclusive template runs passed (0%), below the '
+E                        'minimum 100%',
+E      'skill_loaded': '0 of 1 conclusive template runs passed (0%), below the '
+E                      'minimum 100%'}
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/containers/test_containers.py::test_the_harness_its_tools_and_everyday_commands_work_in_its_container[kilo]
+1 failed, 2 deselected in 85.53s (0:01:25)
+
+## claude-code-evals-sandbox:2.1.322-node.2
+
+This run tried Kilo first, and stopped before it had a report. That part is left out: Kilo's run above is the second try.
+
+_ test_the_harness_its_tools_and_everyday_commands_work_in_its_container[claude-code] _
+tests/containers/test_containers.py:87: in test_the_harness_its_tools_and_everyday_commands_work_in_its_container
+    assert failed == {}, f"The tools returned:\n{model.last_reply}\n\nWhitney printed:\n{run.stderr[-3000:]}"
+E   AssertionError: The tools returned:
+E     [Skill] Launching skill: tidy
+E     
+E     <system-reminder>
+E     <total_tokens>14998900 tokens left</total_tokens>
+E     </system-reminder>
+E     [Bash] Exit code 127
+E     /bin/bash: line 1: python: command not found
+E     
+E     <system-reminder>
+E     <total_tokens>14998900 tokens left</total_tokens>
+E     </system-reminder>
+E     [Bash] Exit code 1
+E     /usr/bin/python3: No module named pytest
+E     
+E     <system-reminder>
+E     <total_tokens>14998900 tokens left</total_tokens>
+E     </system-reminder>
+E     [Bash] Exit code 127
+E     /bin/bash: line 1: make: command not found
+E     
+E     <system-reminder>
+E     <total_tokens>14998900 tokens left</total_tokens>
+E     </system-reminder>
+E     [Bash] Exit code 127
+E     /bin/bash: line 1: jq: command not found
+E     
+E     <system-reminder>
+E     <total_tokens>14998900 tokens left</total_tokens>
+E     </system-reminder>
+E     [Bash] curl 7.88.1 (aarch64-unknown-linux-gnu) libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+E     Release-Date: 2023-02-20, security patched: 7.88.1-10+deb12u15
+E     Protocols: dict file ftp ftps gopher gophers http https imap imaps ldap ldaps mqtt pop3 pop3s rtmp rtsp scp sftp smb smbs smtp smtps telnet tftp
+E     Features: alt-svc AsynchDNS brotli GSS-API HSTS HTTP2 HTTPS-proxy IDN IPv6 Kerberos Largefile libz NTLM NTLM_WB PSL SPNEGO SSL threadsafe TLS-SRP UnixSockets zstd
+E     
+E     <system-reminder>
+E     <total_tokens>14998900 tokens left</total_tokens>
+E     </system-reminder>
+E     [Bash] drinks.txt:1
+E     
+E     <system-reminder>
+E     <total_tokens>14998900 tokens left</total_tokens>
+E     </system-reminder>
+E     [Bash] accented lines: 1
+E     
+E     <system-reminder>
+E     <total_tokens>14998900 tokens left</total_tokens>
+E     </system-reminder>
+E     
+E     Whitney printed:
+E      Image claude-code-evals-sandbox:2.1.322-node.2 Building 
+E      Image claude-code-evals-sandbox:2.1.322-node.2 Built 
+E      Image claude-code-evals-sandbox:2.1.322-node.2 Building 
+E      Image claude-code-evals-sandbox:2.1.322-node.2 Built 
+E     
+E   assert {'reply_conta...minimum 100%'} == {}
+E     
+E     Left contains 2 more items:
+E     {'gate': 'tidy: template 0% is below the minimum 100%',
+E      'reply_contains': '4 of 8 conclusive template runs passed (50%), below the '
+E                        'minimum 100%'}
+E     Use -v to get more diff
+________ test_claude_codes_container_knows_what_the_newest_models_cost _________
+tests/containers/test_containers.py:99: in test_claude_codes_container_knows_what_the_newest_models_cost
+    assert usage == ["list", "list"]  # its price list, not a guess, in the baseline and the template
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: assert ['unknown', 'unknown'] == ['list', 'list']
+E     
+E     At index 0 diff: 'unknown' != 'list'
+E     Use -v to get more diff

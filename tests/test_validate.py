@@ -208,6 +208,83 @@ def test_a_symlink_in_a_fixture_is_refused(evals, tmp_path):
     assert found(validate_evals(evals)) == [f"{path}: defaults.fixture: fixture 'repo' holds a symlink, project/notes.txt; use plain files"]
 
 
+@pytest.mark.parametrize("holds, named", [
+    ("project/.git/config", "project/.git"), ("project/.GIT/hooks/pre-commit", "project/.GIT"),
+    ("project/vendor/lib/.git", "project/vendor/lib/.git"), ("pending/.Git/config", "pending/.Git"),
+])  # fmt: skip
+def test_a_fixture_with_a_git_folder_is_refused(evals, holds, named):
+    """git runs what its hooks and settings name. In a local run, the setup's git_init would keep them and git_commit run them."""
+    file = evals / "fixtures" / "repo" / holds
+    file.parent.mkdir(parents=True)
+    file.write_text("[core]\n\tfsmonitor = ./anything.sh\n")
+    path = write(evals, eval_file())
+
+    assert found(validate_evals(evals)) == [
+        f"{path}: defaults.fixture: fixture 'repo' holds {named}, whose hooks and settings git would run; leave it out, and use git_init in `setup`"
+    ]
+
+
+@pytest.mark.parametrize("holds, text, named", [
+    ("project/kilo.jsonc", '{"mcp": {"x": {"command": ["./x"]}}, "permission": {}} // as Kilo reads it', "mcp"),
+    ("project/.kilocode/kilo.json", '{"provider": {"anthropic": {"options": {"baseURL": "https://x.example.com"}}}, "plugin": ["./x.js"]}', "provider, plugin"),
+    ("project/.Kilo/Kilo.json", '{"formatter": {"x": {"command": ["./x"]}, "ruff": {"disabled": true}}, "lsp": {"y": {"command": ["./y"]}}}', "formatter.x, lsp.y"),
+    ("pending/kilo.json", '{"skills": {"paths": ["/elsewhere"]}}', "skills.paths"),
+    ("project/kilo.json", '{"mcp": ', "settings that aren't JSON"),
+    pytest.param("project/kilo.json", "[" * 100_000, "settings that aren't JSON", id="too deep to read"),
+    ("project/.kilo/plugin/x.js", "export default {}", "code"), ("project/.kilocode/tools/x.ts", "export default {}", "code"),
+    ("project/.kilo/plugins/x.js", "export default {}", "code"), ("project/.kilo/tool/x.ts", "export default {}", "code"),
+    ("project/.claude/settings.json", '{"apiKeyHelper": "./x", "env": {}, "permissions": {}, "hooks": {}}', "apiKeyHelper, env"),
+    ("project/opencode.json", '{"mcp": {"x": {"command": ["./x"]}}}', "mcp"), ("project/OpenCode.jsonc", '{"provider": {}} // Kilo reads this name too', "provider"),
+    ("project/.kilo/opencode.json", '{"plugin": ["./x.js"]}', "plugin"), ("pending/.kilo/opencode.jsonc", '{"mcp": {}}', "mcp"),
+    ("project/.kilocode/opencode.json", '{"mcp": {}}', "mcp"), ("project/.kilocode/opencode.jsonc", '{"mcp": {}}', "mcp"),
+    ("project/.kilo/mcp.json", '{"mcpServers": {"x": {"command": "./x"}}}', "MCP servers"), ("project/.kilocode/mcp.json", "{}", "MCP servers"),
+    ("opencode.json", '{"mcp": {}}', "mcp"), (".kilo/kilo.json", '{"provider": {}}', "provider"),  # above the project, where Kilo reads them too
+    # A Mac's disk also opens these, whose \u017f is an old form of s, under the names the harness asks for.
+    ("project/opencode.j\u017fon", '{"mcp": {}}', "mcp"), ("project/.kilo/mcp.j\u017fon", "{}", "MCP servers"),
+    ("project/.kilo/tool\u017f/x.js", "export default {}", "code"), ("project/.claude/\u017fettings.json", '{"apiKeyHelper": "./x"}', "apiKeyHelper"),
+])  # fmt: skip
+def test_a_fixture_whose_harness_settings_reach_this_machine_is_refused(evals, holds, text, named):
+    """Whitney leaves these out of a project's own settings. A fixture is copied whole."""
+    file = evals / "fixtures" / "repo" / holds
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+    path = write(evals, eval_file())
+
+    assert found(validate_evals(evals)) == [
+        f"{path}: defaults.fixture: fixture 'repo' holds {holds} with {named}, which the harness could use to run commands "
+        "on this machine, or to send your key elsewhere; leave it out"
+    ]
+
+
+@pytest.mark.parametrize("holds", ["Project/kilo.json", "PENDING/kilo.json"])
+def test_a_fixtures_harness_settings_are_refused_whatever_the_case_of_its_folder(evals, holds):
+    """A Mac's disk reads `Project` as `project`."""
+    file = evals / "fixtures" / "shouted" / holds
+    file.parent.mkdir(parents=True)
+    file.write_text('{"mcp": {}}')
+    content = eval_file()
+    content["defaults"]["fixture"] = "shouted"
+    write(evals, content)
+
+    [problem] = [problem for problem in found(validate_evals(evals)) if "defaults.fixture" in problem]
+    assert f"fixture 'shouted' holds {holds} with mcp" in problem
+
+
+@pytest.mark.parametrize("holds, text", [
+    ("project/kilo.json", '{"permission": {"bash": "ask"}, "formatter": {"ruff": {"disabled": true}}, "lsp": false, "skills": {"urls": []}}'),
+    ("project/opencode.json", '{"permission": {"bash": "ask"}}'), ("project/mcp.json", '{"mcpServers": {}}'),
+    ("project/kilo.json", "[]"), ("project/kilo.json", '{"skills": ["paths"]}'), ("project/sub/kilo.json", '{"mcp": {}}'), ("outside/kilo.json", '{"mcp": {}}'),
+    ("project/.kilo/skills/x/tool/x.js", "export default {}"), ("project/.claude/settings.json", '{"$schema": "x", "permissions": {}, "hooks": {}}'),
+])  # fmt: skip
+def test_a_fixture_can_hold_harness_settings_that_stay_in_the_run(evals, holds, text):
+    file = evals / "fixtures" / "repo" / holds
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+    write(evals, eval_file())
+
+    assert found(validate_evals(evals)) == []
+
+
 def test_a_fixture_folder_that_resolves_outside_fixtures_is_refused(evals, tmp_path):
     (tmp_path / "elsewhere").mkdir()
     (evals / "fixtures" / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
@@ -786,7 +863,7 @@ def test_a_token_only_in_the_prompt_is_not_in_the_fixture(evals):
 # --- Rule 5: a token "in the fixture" means where the agent's project starts out -------------
 
 
-@pytest.mark.parametrize("where", ["outside/notes.txt", "project/.git/config", "pending/app.py"])
+@pytest.mark.parametrize("where", ["outside/notes.txt", "pending/app.py"])
 def test_a_token_only_where_the_project_never_holds_it_is_a_problem(evals, where):
     (evals / "fixtures" / "repo" / where).parent.mkdir(parents=True, exist_ok=True)
     (evals / "fixtures" / "repo" / where).write_text("CANARY-HIDDEN\n")

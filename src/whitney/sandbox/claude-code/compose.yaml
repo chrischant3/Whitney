@@ -1,11 +1,16 @@
 services:
   default:
     build: .
-    # Renamed when the image changes, so a cached build of an older Dockerfile isn't reused.
-    image: claude-code-evals-sandbox:2.1.322-node.3
+    # Renamed when the image changes, so two versions of Whitney on one machine each keep their own.
+    # Inspect builds a changed Dockerfile again whatever the name.
+    image: claude-code-evals-sandbox:2.1.358-node.1
     init: true
     # Claude Code reaches the model only through Inspect's bridge, which listens inside
     # the container, so the sandbox needs no network. The API key stays on the host.
     network_mode: none
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # Docker adds the proxy in the user's own ~/.docker/config.json to every container that doesn't set these.
+    # It can have a password in it, and with no network nothing here needs one.
+    environment: {HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", FTP_PROXY: "", NO_PROXY: "",
+      http_proxy: "", https_proxy: "", all_proxy: "", ftp_proxy: "", no_proxy: ""}

@@ -67,9 +67,6 @@ TEXT_IN_EVENTS = "in the events"
 TEXT_WITHHELD = "withheld: the thinking blocks are empty"
 NO_TEXT = "none in the events"
 ATTACHMENT = "attachment://"  # how Inspect's transcript refers to a long string it keeps aside
-# The budget a Docker run with --thinking asks Inspect for: Claude Code's own default on the host
-# (docs/spike-findings.md, "Extended thinking"), so a Docker run asks for what a local one gets.
-DOCKER_THINKING_TOKENS = 31999
 KILO_THINKING = ("--variant", "high", "--thinking")  # the variant sets the level; --thinking puts the text in the stream
 CLAUDE_CODE_THINKING = {"showThinkingSummaries": True}  # in --settings: the thinking text in the stream
 DECODED = frozenset({"gzip", "x-gzip", "deflate"})  # the content encodings zlib reads (gzip, or deflate's zlib wrapper)
@@ -194,9 +191,8 @@ class Capture:
         redact: applied to each request's text before it is searched. The
             texts come redacted (Inspect logs an agent's arguments, and the
             task passes them as one), so a request is redacted the same way.
-        model: the run's model. None matches any model, which Inspect's log
-            needs: its bridge answers every call with the run's model, so
-            the first model event is the first call (from_inspect_log).
+        model: the run's model. None matches any model, as for Inspect's
+            log (from_inspect_log).
     """
 
     def __init__(self, via: str, texts: Mapping[str, str], redact: Callable[[str], str] = str, model: str | None = None) -> None:
@@ -496,7 +492,7 @@ def thinking_text(events: str) -> str:
     for line in events.splitlines():
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
             continue
         if not isinstance(event, dict):
             continue
@@ -518,7 +514,7 @@ class Watch:
         capture: True to keep the `sent` entry (`--capture-prompt`).
         texts: what to look for in the requests (texts_to_find), redacted.
         told: what Whitney told the harness about thinking (`--thinking`),
-            as told_harness gives it, or None if nothing.
+            or None if nothing.
         model: the run's model, which the run's model call names (Capture).
     """
 
@@ -535,16 +531,6 @@ def watch_for(capture_prompt: bool, thinking: bool, texts: Mapping[str, str] | N
     return Watch(capture_prompt, dict(texts or {}), told if thinking else None, model)
 
 
-def told_harness(harness: str, docker: bool) -> str:
-    """What `--thinking` tells the harness, as the run states it: `harness`'s own setting, and in Docker Inspect's too.
-
-    In Docker the bridge drops the harness's own generation settings, so
-    the eval's reasoning_tokens is what can apply (tasks.scenario_eval sets
-    it to DOCKER_THINKING_TOKENS).
-    """
-    return f"{harness}; Inspect's reasoning_tokens {DOCKER_THINKING_TOKENS}" if docker else harness
-
-
 def thinking_warnings(target: str, model: str, execution: str, capture_prompt: bool, thinking: bool) -> list[str]:
     """What `whitney run` warns about at the start of a run with `--thinking`: [] when nothing applies.
 
@@ -553,19 +539,26 @@ def thinking_warnings(target: str, model: str, execution: str, capture_prompt: b
       what Whitney told the harness is recorded;
     - on the kilo target with a Kilo Gateway model (`kilo/...`) locally,
       where real runs on 2026-11-12 (Kilo 7.8.27, Haiku) showed the request
-      still saying thinking is disabled (docs/results/2026-11-12-prompt-capture-runs.md).
+      still saying thinking is disabled (docs/results/2026-11-12-prompt-capture-runs.md);
+    - in Docker with such a model, whose request Inspect leaves the budget out of.
     A Docker run reads Inspect's log whenever it is watched, so it records
     the level that reached the model either way.
     """
-    if not thinking or execution != "local":
+    through_the_gateway = target == "kilo" and model.startswith("kilo/")
+    if not thinking:
         return []
+    if execution == "docker":
+        return [
+            "--thinking in Docker on a Kilo Gateway (kilo/) model: Inspect's request to the Gateway has no budget for thinking, only "
+            "an effort where the model takes one, so the model may not think; an anthropic/ or openai/ model, with that provider's key, does"
+        ] if through_the_gateway else []
     warnings = []
     if not capture_prompt:
         warnings.append(
             "--thinking without --capture-prompt: the harness is told to think, but no request is read, so the level "
             "that reached the model won't be recorded; the log and report give only what Whitney told the harness"
         )
-    if target == "kilo" and model.startswith("kilo/"):
+    if through_the_gateway:
         warnings.append(
             "--thinking on the kilo target through the Kilo Gateway (a kilo/ model): in real runs on 2026-11-12 (Kilo 7.8.27) "
             "the request still said thinking was disabled, so the model may not think; a provider key "
@@ -617,11 +610,11 @@ def from_inspect_log(events: Iterable, attachments: Mapping[str, str], texts: Ma
     """A Docker run's `sent` entry, from its transcript's model events (requests_from_inspect_log).
 
     It holds what a proxy's does, and `unlogged`: how many model events had
-    no call, because Inspect logged none for them. No model is matched: the
-    bridge answers every call the harness makes with the run's model, so
-    each model event is a call to it, and the first is the first; a
-    background call the harness made first can't be told apart here
-    (docs/adding-tests.md).
+    no call, because Inspect logged none for them. No model is matched, so a
+    subagent's calls to a model of its own count too, and the first model
+    event is taken for the run's first call. It was, on Claude Code 2.1.358
+    and Kilo 7.10.0; a background call that a harness made first couldn't be
+    told apart here (docs/adding-tests.md).
     """
     bodies, unlogged = requests_from_inspect_log(events, attachments)
     found = Capture(VIA_INSPECT_LOG, texts, redact)
@@ -636,9 +629,9 @@ def thinking_record(set_by: str | None, level: str, events: str, *, docker: bool
     A local run states `set`, what Whitney told the harness (NOT_SET if
     nothing), and `sent`, the level in the request it captured (sent_level;
     LEVEL_NOT_RECORDED without capture). A Docker run states `asked` and
-    `applied` instead: the bridge drops the harness's own setting, so what
-    was asked for and what reached the model can differ, and only the
-    request says which level applied.
+    `applied` instead: Inspect makes the request, so what was asked for and
+    what reached the model can differ, and only the request says which level
+    applied.
 
     Args:
         set_by: what Whitney told the harness, or None.
