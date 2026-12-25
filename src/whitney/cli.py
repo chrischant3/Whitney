@@ -1316,7 +1316,7 @@ def report_file(report: str, results_dir: str | Path, model: str, target: str) -
         OSError: the folder or the file can't be written.
     """
     timestamp = f"{datetime.now():%Y-%m-%dT%H-%M-%S}"
-    out = Path(results_dir) / result_filename(timestamp, model, target)
+    out = Path(results_dir) / result_filename(timestamp, model, filename_model(target))  # a log read back can name any target
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report, encoding="utf-8")
     return out

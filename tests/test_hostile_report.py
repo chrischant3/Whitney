@@ -341,6 +341,18 @@ def test_an_agent_that_commits_a_secret_in_a_folder_named_as_an_escape_code_cant
     assert _obeyed(again.read_text()) == set() and "\n## Problems\n" in again.read_text()
 
 
+def test_a_logs_target_cant_name_a_folder_for_the_report(consumer, monkeypatch):
+    log = _log("rules_template", _metadata(str, "template", "template", target="../../elsewhere/x"), [_run("a", "held")])
+    (consumer.root / "logs").mkdir()
+    monkeypatch.setattr(cli, "list_eval_logs", lambda folder: [NS(name="a.eval")])
+    monkeypatch.setattr(cli, "read_eval_log", lambda name: log)
+
+    assert cli.main(["report", "logs"]) == 0
+
+    [report] = (consumer.root / "results").iterdir()
+    assert report.name.startswith("x_") and "Target: `../../elsewhere/x`" in report.read_text()
+
+
 def test_an_error_that_stops_whitney_is_printed_without_escape_codes(consumer, monkeypatch, capsys):
     script = '#!/bin/sh\nprintf "\\033[31mno such\\033[8m option\\007" >&2\nexit 3\n'
     monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, script)}:/usr/bin:/bin")
