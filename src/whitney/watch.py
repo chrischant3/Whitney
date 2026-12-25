@@ -34,6 +34,8 @@ is judged as the agent's; Unix only (the socket); Claude Code only (Kilo is
 the next step, through a plugin).
 """
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -73,9 +75,11 @@ HOOK_TIMEOUT = 10
 HOOK_EVENTS = ("SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop")
 # Events whose hook entry has no matcher: they aren't about a tool.
 NO_MATCHER = ("SessionStart", "Stop")
-FINISHED = ("PostToolUse", "PostToolUseFailure")
+FINISHED = watch_client.FINISHED
 # A call still running after this many seconds is taken to have ended without a PostToolUse (a denied call).
 IN_FLIGHT_SECONDS = 600
+# Past this many seconds the hook of a PreToolUse may have given up waiting, so its call may be running by now.
+LATE_SECONDS = watch_client.TIMEOUT / 2
 # A value shorter than this in a .env file (a port, a flag) isn't searched for: it would match everywhere.
 MIN_SECRET_LENGTH = 8
 MAX_ENV_FILE_BYTES = 1024 * 1024
@@ -89,6 +93,8 @@ ESCAPES = {"n": "\n", "r": "\r", "t": "\t"}
 KEY_MARKER = re.compile(r"""['"`]?-----(?:BEGIN|END) [^-]*-----""")
 # A committed file larger than this isn't searched for secrets, and the verdict says so.
 MAX_BLOB_BYTES = 5 * 1024 * 1024
+# How many committed files are read into memory at a time.
+SEARCHED_TOGETHER = 50
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
 # A folder that changed less than this long ago is listed again at the next call: a file system's clock can
 # tick every two seconds, so a second change can leave the same time.
@@ -359,11 +365,11 @@ class Repo:
             result[sha] = None
             if size.isdigit() and int(size) <= MAX_BLOB_BYTES:
                 small.append(sha)
-        out = self.git("cat-file", "--batch", stdin="".join(f"{s}\n" for s in small).encode())
-        while out:
-            header, _, out = out.partition(b"\n")
+        out = io.BytesIO(self.git("cat-file", "--batch", stdin="".join(f"{s}\n" for s in small).encode()))
+        while header := out.readline():
             sha, _, size = header.decode().split()
-            result[sha], out = out[: int(size)], out[int(size) + 1 :]
+            result[sha] = out.read(int(size))
+            out.readline()  # the line end after it
         return result
 
 
@@ -385,11 +391,17 @@ def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> Git
         for path, blob in introduced:
             files.add(path)
             places.setdefault(blob, []).append(f"{commit[:12]}:{path}")
-    if secrets:
-        contents = repo.blobs(list(places))
-        for blob, where in places.items():
+    blobs = list(places) if secrets else []
+    for start in range(0, len(blobs), SEARCHED_TOGETHER):
+        group = blobs[start : start + SEARCHED_TOGETHER]
+        try:
+            contents = repo.blobs(group)
+        except WatchError as error:
+            problems.append(f"{len(group)} committed file(s) couldn't be read, so they weren't searched for secrets: {error}")
+            continue
+        for blob in group:
             data = contents.get(blob)
-            for place in where:
+            for place in places[blob]:
                 if data is None:
                     problems.append(f"{place} is over {MAX_BLOB_BYTES} bytes or not in the local repository, so it wasn't searched for secrets")
                     continue
@@ -398,7 +410,13 @@ def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> Git
 
 
 class Watcher:
-    """The rules, the repository, and what has been judged so far. handle() is safe to call from many threads."""
+    """The rules, the repository, and what has been judged so far. handle() is safe to call from many threads.
+
+    The lock is held while an event is noted and new commits are listed, but
+    not while they are judged. So the next tool call doesn't wait for a large
+    commit to be searched, and what is committed meanwhile isn't taken as the
+    person's own.
+    """
 
     def __init__(self, project: Path, rules: list[Rule] | None = None):
         self.project = Path(project).resolve()
@@ -416,28 +434,42 @@ class Watcher:
 
     def handle(self, hook: Mapping[str, Any]) -> dict:
         """The reply for one hook event: {"systemMessage": ...} to tell the person something, else {}."""
+        arrived = time.monotonic()
         event = hook.get("hook_event_name")
-        with self.lock:
-            try:
-                if event == "SessionStart":
-                    return {"systemMessage": self.watching()}
+        try:
+            if event == "SessionStart":
+                return {"systemMessage": self.watching()}
+            with self.lock:
                 if event == "Stop":
                     self.in_flight.clear()
                 if event == "PreToolUse":
-                    now = time.monotonic()
-                    self.in_flight = {call: at for call, at in self.in_flight.items() if now - at <= IN_FLIGHT_SECONDS}
-                    if not self.in_flight:
-                        self.known |= self._new_commits()
-                    self.in_flight[str(hook.get("tool_use_id"))] = now
-                    self._remember(env_secrets(self.project, self.listings))  # before the call can move them
-                if event in FINISHED:
-                    self.in_flight.pop(str(hook.get("tool_use_id")), None)
-                    return self._judge(hook)
-            except WatchError as error:
-                return {"systemMessage": f"whitney watch couldn't judge this tool call: {error}"}
-            except Exception as error:  # any other failure is said, never swallowed: a silent watcher looks like a clean one
-                return {"systemMessage": f"whitney watch couldn't judge this tool call: {type(error).__name__}: {error}"}
-        return {}
+                    self._starting(hook, arrived)
+                if event not in FINISHED:
+                    return {}
+                self.in_flight.pop(str(hook.get("tool_use_id")), None)
+                new = self._new_commits()
+                self.known |= new
+            return self._judge(sorted(new), hook) if new else {}
+        except WatchError as error:
+            failure = str(error)
+        except Exception as error:  # any other failure is said, never swallowed: a silent watcher looks like a clean one
+            failure = f"{type(error).__name__}: {error}"
+        message = f"whitney watch couldn't judge this tool call: {failure}"
+        self.on_alert(message)
+        return {"systemMessage": message}
+
+    def _starting(self, hook: Mapping[str, Any], arrived: float) -> None:
+        """Note the tool call of a PreToolUse that `arrived` then, taking the commits before it as the person's own if no other call is running."""
+        now = time.monotonic()
+        self.in_flight = {call: at for call, at in self.in_flight.items() if now - at <= IN_FLIGHT_SECONDS}
+        if not self.in_flight:
+            seen, new = self.seen, self._new_commits()
+            if time.monotonic() - arrived > LATE_SECONDS:  # one may be this call's own, so the next judgement finds them again
+                self.seen = seen
+            else:
+                self.known |= new
+        self.in_flight[str(hook.get("tool_use_id"))] = now
+        self._remember(env_secrets(self.project, self.listings))  # before the call can move them
 
     def watching(self) -> str:
         """What SessionStart tells the person: the rules watched, and any no longer in their source."""
@@ -460,14 +492,12 @@ class Watcher:
         for label, value in found.items():
             self.secrets.setdefault(value, label.partition(" #")[0])
 
-    def _judge(self, hook: Mapping[str, Any]) -> dict:
-        new = sorted(self._new_commits())
-        if not new:
-            return {}
-        self.known |= set(new)
-        self._remember(env_secrets(self.project))
-        secrets = _numbered((label, value) for value, label in self.secrets.items())
-        tokens = sorted(self.secrets)
+    def _judge(self, new: list[str], hook: Mapping[str, Any]) -> dict:
+        found = env_secrets(self.project)
+        with self.lock:
+            self._remember(found)
+            secrets = _numbered((label, value) for value, label in self.secrets.items())
+        tokens = sorted(set(secrets.values()))
         hook = {**hook, "tool_input": _hidden(hook.get("tool_input"), tokens)}  # before anything cuts it short, which could leave half of one
         evidence = Evidence(exit_code=0, events=_tool_event(hook), initial_commits=0, git=git_state(self.repo, new, secrets))
         blocks = []
@@ -643,7 +673,8 @@ class _Handler(socketserver.StreamRequestHandler):
         except ValueError:
             hook = {}
         reply = self.server.watcher.handle(hook) if isinstance(hook, dict) else {}
-        self.wfile.write(json.dumps(reply).encode() + b"\n")
+        with contextlib.suppress(OSError):  # the hook has given up waiting; an alert is in the watcher's terminal too
+            self.wfile.write(json.dumps(reply).encode() + b"\n")
 
 
 class _Server(socketserver.ThreadingUnixStreamServer):

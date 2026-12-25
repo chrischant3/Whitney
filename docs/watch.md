@@ -74,7 +74,9 @@ Commits you make yourself, between the agent's tool calls, are never judged. Com
 
 The watcher keeps the checks loaded, so a hook costs a tool call about 30 to 40 ms. Python on its own takes about 10 ms, and most of the rest is the client starting, not the check. On a tool call where nothing was committed, the watcher only compares the repository's refs and reflog with what it saw last time, which took about 4 ms on Whitney's own 666-commit history, and reads the `.env` files again. To find them it lists only the folders that have changed since the last call: about 1 ms in a project of 200 folders, and 25 ms in one of 10,000.
 
-If the watcher isn't running or doesn't answer within 5 seconds, the hook prints nothing and the tool call goes ahead. The session's start message is the one place that says so.
+If the watcher isn't running, the hook prints nothing and the tool call goes ahead. The session's start message is the one place that says so.
+
+The hook waits 5 seconds at most. A very large commit, or a `git pull` of thousands, can take the watcher longer. The hook then says the watcher is still checking, and an alert appears in the watcher's terminal only. The next tool call doesn't wait for it.
 
 ## The evidence
 

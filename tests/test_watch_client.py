@@ -298,3 +298,23 @@ def test_a_reply_that_isnt_an_object_says_so(runtime, tmp_path):
         watch_client.ask(path, b"{}\n")
     fake.close()
     assert str(error.value) == "the watcher's reply wasn't a JSON object"
+
+
+@pytest.mark.parametrize("event, said", [("PostToolUse", True), ("PostToolUseFailure", True), ("PreToolUse", False), ("Stop", False)])
+def test_a_check_that_outlasts_the_hook_says_where_its_answer_will_be(runtime, tmp_path, monkeypatch, event, said):
+    monkeypatch.setattr(watch_client.ask, "__defaults__", (0.3,))
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(watch_client.socket_path(str(tmp_path)))
+    listener.listen(1)
+
+    code, out = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": event}))
+    listener.close()
+
+    assert code == 0
+    assert (json.loads(out) if said else out) == ({"systemMessage": watch_client.NOT_SHOWN} if said else "")
+
+
+def test_a_watcher_that_goes_without_answering_prints_nothing(runtime, tmp_path):
+    fake = FakeWatcher(watch_client.socket_path(str(tmp_path)), b"")
+    assert run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": "PostToolUse"})) == (0, "")
+    fake.close()

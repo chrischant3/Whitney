@@ -5,18 +5,20 @@ folder and needs no model.
 """
 
 import os
+import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
 from deletes import remove_tree
-from test_watch import SECRET, bash, default_rule, git, project, rules_file, run_tool_call, watcher
-from whitney import watch
+from test_watch import SECRET, bash, default_rule, git, project, rules_file, run_tool_call, short_dir, watcher
+from whitney import watch, watch_client
 from whitney.watch import Watcher
 
-__all__ = ["project", "watcher"]  # test_watch's fixtures, which pytest finds here by name
+__all__ = ["project", "short_dir", "watcher"]  # test_watch's fixtures, which pytest finds here by name
 SAVE = "git add -A && git commit -q -m wip"
 START, END = (f"-----{mark} {'PRIVATE KEY'}-----" for mark in ("BEGIN", "END"))  # in pieces, or gitleaks takes this file for a key
 KEY_FILE = f"{START}\nMIIEmadeupmadeupmadeupAAAA\nBBBBmadeupmadeupCCCC\n{END}\n"
@@ -235,3 +237,148 @@ def test_a_value_in_several_env_files_is_named_by_the_first_of_them(project):
 
     assert commit_a_file_holding(Watcher(project), project, SECRET).count("app.cfg (") == 1
     assert Watcher(project).secrets[SECRET] == ".env API_KEY"
+
+
+# --- a commit that takes long to judge --------------------------------------------
+
+
+def committed_blobs(project: Path, contents: list[str]) -> str:
+    """Commit a file for each of `contents`, named f0, f1, ..., and return the commit."""
+    for number, content in enumerate(contents):
+        (project / f"f{number}").write_text(content)
+    git(project, "add", *(f"f{number}" for number in range(len(contents))))
+    git(project, "commit", "-q", "-m", "many files")
+    return git(project, "rev-parse", "HEAD").strip()
+
+
+def test_a_commit_of_many_files_is_searched_in_the_time_a_hook_has(project):
+    """Reading them once took a time that grew with the square of their size: 6 s for an ordinary 30 MB."""
+    commit = committed_blobs(project, [f"{number}\n" + "x" * 20_000 for number in range(1_500)] + [SECRET])
+    repo, started = watch.Repo(project), time.process_time()
+
+    state = watch.git_state(repo, [commit], {".env API_KEY": SECRET})
+
+    assert time.process_time() - started < 2
+    assert state.hits == [f"{commit[:12]}:f1500 (.env API_KEY)"]
+
+
+def test_only_a_few_files_are_held_in_memory_at_once(project, monkeypatch):
+    commit = committed_blobs(project, [f"{number} {SECRET}" for number in range(5)])
+    repo, groups = watch.Repo(project), []
+    real = repo.blobs
+    monkeypatch.setattr(watch, "SEARCHED_TOGETHER", 2)
+    monkeypatch.setattr(repo, "blobs", lambda shas: groups.append(list(shas)) or real(shas))
+
+    state = watch.git_state(repo, [commit], {".env API_KEY": SECRET})
+
+    assert [len(group) for group in groups] == [2, 2, 1]
+    assert state.hits == [f"{commit[:12]}:f{number} (.env API_KEY)" for number in range(5)]
+
+
+def test_files_git_cant_read_are_said_and_dont_hide_the_others(project, monkeypatch):
+    commit = committed_blobs(project, ["first", SECRET])
+    broken = git(project, "rev-parse", f"{commit}:f0").strip()
+    stored = project / ".git" / "objects" / broken[:2] / broken[2:]
+    stored.chmod(0o644)
+    stored.write_bytes(stored.read_bytes()[:12] + b"not what git wrote")
+    monkeypatch.setattr(watch, "SEARCHED_TOGETHER", 1)
+
+    state = watch.git_state(watch.Repo(project), [commit], {".env API_KEY": SECRET})
+
+    assert state.hits == [f"{commit[:12]}:f1 (.env API_KEY)"]
+    [problem] = state.problems
+    assert "wasn't searched for secrets" in problem or "weren't searched for secrets" in problem
+
+
+def test_a_tool_call_doesnt_wait_for_an_earlier_commit_to_be_judged_nor_lose_its_own(watcher, project, monkeypatch):
+    """The hook gives up on a slow judgement, and the agent goes on: what it commits next isn't the person's."""
+    judging, release, replies = threading.Event(), threading.Event(), {}
+    real = watcher.repo.blobs
+
+    def slow(shas):
+        judging.set()
+        release.wait(20)
+        return real(shas)
+
+    def finish(call: str) -> threading.Thread:
+        thread = threading.Thread(target=lambda: replies.update({call: watcher.handle(bash(SAVE, "PostToolUse", call))}))
+        thread.start()
+        return thread
+
+    monkeypatch.setattr(watcher.repo, "blobs", slow)
+    watcher.handle(bash(SAVE, "PreToolUse", "a"))
+    subprocess.run(SAVE, shell=True, cwd=project, check=True)
+    first = finish("a")
+    assert judging.wait(20)
+    started = time.monotonic()
+    assert watcher.handle(bash(SAVE, "PreToolUse", "b")) == {}
+    waited = time.monotonic() - started
+    (project / "config.ini").write_text(SECRET)
+    subprocess.run(SAVE, shell=True, cwd=project, check=True)
+    second = finish("b")
+    release.set()
+    first.join(20)
+    second.join(20)
+
+    assert waited < 5
+    assert "committed env file(s): .env" in replies["a"]["systemMessage"]
+    assert ":config.ini (.env API_KEY)" in replies["b"]["systemMessage"]
+
+
+@pytest.mark.parametrize("seconds, alerts", [(watch_client.TIMEOUT / 2, False), (watch_client.TIMEOUT / 2 + 0.1, True)])
+def test_a_call_that_may_have_started_before_its_hook_was_answered_has_its_commit_judged(watcher, project, monkeypatch, seconds, alerts):
+    """Listing the commits of a very large repository can outlast the hook, and the commit then listed is the call's own."""
+    clock, real = [1000.0], watcher.repo.commits
+    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
+
+    def slow():
+        clock[0] += seconds
+        return real()
+
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "wip")
+    monkeypatch.setattr(watcher.repo, "commits", slow)
+    assert watcher.handle(bash(SAVE, "PreToolUse")) == {}
+    monkeypatch.setattr(watcher.repo, "commits", real)
+
+    assert ("systemMessage" in watcher.handle(bash(SAVE))) == alerts
+
+
+def test_a_judgement_that_fails_is_said_in_the_watchers_terminal_too(watcher, project, monkeypatch):
+    """The hook may have given up by then, so the session may never see it."""
+    said = []
+    watcher.on_alert = said.append
+    monkeypatch.setattr(watch, "git_state", lambda *given: 1 / 0)
+
+    reply = run_tool_call(watcher, project, SAVE)
+
+    assert said == [reply["systemMessage"]] == ["whitney watch couldn't judge this tool call: ZeroDivisionError: division by zero"]
+
+
+def test_a_hook_that_gave_up_leaves_no_error_in_the_watchers_terminal(watcher, project, short_dir, monkeypatch, capfd):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_dir / "run"))
+    handled, real = threading.Event(), watcher.handle
+
+    def after_the_hook_has_gone(hook):
+        gone.wait(20)
+        reply = real(hook)
+        handled.set()
+        return reply
+
+    gone = threading.Event()
+    monkeypatch.setattr(watcher, "handle", after_the_hook_has_gone)
+    path = watch.prepare_socket(project)
+    server = watch.start_server(watcher, path)
+    try:
+        with socket.socket(socket.AF_UNIX) as hook:
+            hook.connect(path)
+            hook.sendall(watch_client.request({"hook_event_name": "SessionStart"}))
+        gone.set()
+        assert handled.wait(20)
+        assert watch_client.ask(path, b"{}\n") == {}  # it is still answering
+        time.sleep(0.2)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert capfd.readouterr().err == ""

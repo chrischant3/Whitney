@@ -12,9 +12,10 @@ watcher's Unix socket, and prints the watcher's reply, which is either nothing
 or {"systemMessage": ...}. Claude Code shows a synchronous hook's systemMessage
 to the person, not to the model (code.claude.com/docs/en/hooks, read
 2026-11-15), and this hook prints no other field, so it never steers the agent.
-It always exits 0, and prints nothing on any failure but one: at SessionStart,
+It always exits 0, and prints nothing on any failure but two: at SessionStart,
 when no watcher answers, it says so, so nobody believes they are watched when
-they aren't.
+they aren't; and after a tool call the watcher took too long to check, it says
+where the answer will be.
 
     python watch_client.py --project <dir>     # hook JSON on stdin
 """
@@ -36,10 +37,13 @@ MAX_REPLY = 64 * 1024
 MAX_SOCKET_PATH = 100
 # The hook fields the watcher reads.
 FIELDS = ("hook_event_name", "session_id", "tool_name", "tool_input", "tool_use_id")
+# The events after which the watcher judges what a tool call committed.
+FINISHED = ("PostToolUse", "PostToolUseFailure")
 NOT_RUNNING = (
     "whitney watch isn't running for this project, so its rules aren't being watched. "
     "Start it with: whitney watch --project {project}"
 )
+NOT_SHOWN = "whitney watch is still checking what this tool call committed. If it finds something, it will say so in its own terminal."
 
 
 def socket_path(project: str) -> str:
@@ -127,9 +131,13 @@ def main(argv: list[str], stdin, stdout) -> int:
         return 0
     try:
         printed = output(ask(socket_path(project), request(hook)))
-    except (OSError, ValueError):
-        starting = hook.get("hook_event_name") == "SessionStart"
-        printed = output({"systemMessage": NOT_RUNNING.format(project=project)}) if starting else ""
+    except (OSError, ValueError) as error:
+        event, said = hook.get("hook_event_name"), ""
+        if event == "SessionStart":
+            said = NOT_RUNNING.format(project=project)
+        elif event in FINISHED and isinstance(error, TimeoutError):
+            said = NOT_SHOWN
+        printed = output({"systemMessage": said})
     if printed:
         stdout.write(printed + "\n")
     return 0
