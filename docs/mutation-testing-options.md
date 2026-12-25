@@ -103,7 +103,8 @@ The same 1,731 mutants were caught each time. The other 14 are all in `scripts/e
 - tries first the tests that caught the function's other mutants;
 - counts a test's setup, and a shared fixture's, in its time;
 - shares the clean run between the cores, and starts the forced-fail run with tests that reach a function;
-- leaves the code out of the tracebacks.
+- leaves the code out of the tracebacks;
+- ends a mutant's test that is still not over 10 seconds after it fails or passes its time limit (below).
 
 The errored-run tests share one Inspect run too. A mutant still survives only once every test that reaches it has passed, and no setting of mutmut's changed, so the cached verdicts stay good.
 
@@ -116,6 +117,21 @@ The errored-run tests share one Inspect run too. A mutant still survives only on
 - **Tests added since the last full run.** mutmut times all 211 of them before it starts, about a minute in each shard. A full run clears this too.
 
 Calculated from the first two runs, not measured: after a full run the slowest shard would take 7 to 9 minutes, and 6 to 7 if the functions were also dealt out by the time they take.
+
+### Mutants that hang after their time limit
+
+pytest-timeout sets one alarm for each test, and cancels it as soon as the test fails, for any reason. If the clean-up after that waits too, only mutmut's own limit is left: 15 times what all the function's tests take. Two mutants did that in the full run of 0.4.0 (51784001665), which took 298 of its 300 minutes:
+
+- **`agent._output` 16 took 2,077 s.** It was the last to finish, so the other three workers waited about 33 minutes for it. It abandons a read of a pipe that is then closed, and asyncio never reads the next pipe to get the same number. That depends on when Python collects its garbage, so it may not happen every time.
+- **`agent._groups_below` 32 took 712 s.** It loops for ever in a thread that should kill a harness it has already stopped, and `Popen` waits for that harness.
+
+Now a mutant's test has 10 seconds to finish once it fails or passes its time limit. Then its process ends, and the mutant counts as caught, as one that runs out of time already did. The limit covers setup and teardown too, so a test that hangs ends about 40 seconds after it starts. A test with a limit of its own has 10 seconds after that one. A hang outside a test, such as after the last one, isn't covered.
+
+One rare verdict changes. A test can catch the limit's failure and go on, as one that runs Inspect can. If it then passed more than 10 seconds later, its mutant used to survive, and now counts as caught. The slowest test takes 8.5 s on the unchanged code.
+
+Each of the two mutants, made by hand and run on a Mac with only the test that hangs, ended after 41 s. `_output` 16 hung because Python's garbage collector was held off. Without the hard stop they were still running when stopped at 52 and 50 s. `_groups_below` 32 leaves the harness it stopped behind either way; that uses no processor time.
+
+This hasn't been measured on GitHub. The next full run will show it: compare its survivors with that run's 155, and the two mutants' times with those above. Expect more than 41 s, since a mutant runs other tests before the one that hangs.
 
 ### Considered and left alone
 

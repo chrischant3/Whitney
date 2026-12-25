@@ -121,6 +121,80 @@ def test_a_traceback_drawn_in_mutmuts_runs_leaves_out_the_code(suite, run):
     assert code == 0, suite.printed
 
 
+# What ends a mutant's test that its time limit doesn't.
+
+
+@pytest.fixture
+def limits(suite):
+    """Give the suite's tests a time limit and a hard stop, both in seconds, for the 30 and 40 of a real run."""
+    def set_to(limit: float, stop: float) -> None:
+        (suite.folder / "conftest.py").write_text(CONFTEST + f"import mutmut_runs, time\nmutmut_runs.CLEAN_UP = {stop - limit}\n")
+        (suite.folder / "pytest.ini").write_text(f"[pytest]\naddopts = -p pytest_timeout --timeout={limit}\n")
+
+    return set_to
+
+
+WAITS = """
+import pytest, time
+from test_it import ran
+
+def waits():
+    ran("waits")
+    time.sleep(8)
+    ran("was_not_stopped")
+
+def test_that_cleans_up_after_its_time_limit():
+    try:
+        time.sleep(8)
+    finally:
+        waits()
+
+@pytest.fixture
+def waits_in_teardown():
+    yield
+    waits()
+
+def test_that_fails_before_its_teardown(waits_in_teardown):
+    assert False
+"""
+
+
+@pytest.mark.parametrize("test", ["test_that_cleans_up_after_its_time_limit", "test_that_fails_before_its_teardown"])
+def test_a_mutant_whose_test_waits_when_nothing_is_left_to_end_it_is_stopped_and_counts_as_caught(suite, limits, test):
+    """mutmut's own limit is 15 times what all the function's tests take, so one such mutant took 35 minutes of a full run."""
+    limits(1, stop=3)
+    (suite.folder / "test_waits.py").write_text(WAITS)
+
+    assert suite("whitney.agent.x__output__mutmut_16", files=[f"test_waits.py::{test}"]) == (1, "waits")
+
+
+def test_the_hard_stop_is_for_each_test_and_not_for_the_whole_run(suite, limits):
+    """Or a mutant that no test catches would count as caught."""
+    limits(9, stop=1.5)
+    (suite.folder / "test_slow.py").write_text("import time\n" + "".join(f"def test_{n}(): time.sleep(0.6)\n" for n in range(3)))
+    with (suite.folder / "conftest.py").open("a") as conftest:
+        conftest.write("def pytest_sessionfinish(): time.sleep(1.7)\n")  # after the last test
+
+    assert suite("whitney.cli.x_parser__mutmut_9", files=["test_slow.py"])[0] == 0
+
+
+def test_a_test_with_a_longer_time_limit_of_its_own_has_a_later_hard_stop(suite, limits):
+    limits(1, stop=1.5)
+    (suite.folder / "test_slow.py").write_text("import pytest, time\n@pytest.mark.timeout(9)\ndef test_slow(): time.sleep(2)\n")
+
+    assert suite("whitney.cli.x_parser__mutmut_9", files=["test_slow.py"])[0] == 0
+
+
+@pytest.mark.parametrize("run", [None, "stats", "", "fail"], ids=["plain", "stats", "clean", "forced fail"])
+def test_a_run_of_the_unchanged_code_has_no_hard_stop(suite, limits, run):
+    limits(9, stop=0.5)
+    names = [f"test_slow{n}.py" for n in range(CORES if run == "" else 1)]  # one for each process the clean run is shared between
+    for name in names:
+        (suite.folder / name).write_text("import time\ndef test_slow(): time.sleep(1)\n")
+
+    assert suite(run, files=names)[0] == 0
+
+
 # The clean run, which mutmut starts with MUTANT_UNDER_TEST empty.
 
 
