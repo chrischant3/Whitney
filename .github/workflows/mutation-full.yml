@@ -13,6 +13,7 @@
 # out by how long each function took in the last full run, which `times` hands
 # them; then the `check.py full` job merges their results and judges them. If
 # a job fails, "Re-run failed jobs" repeats only that job and what waits for it.
+# If it's the merge that fails, over a shard's results, run that shard again.
 #
 # Run it by hand from the Actions tab ("Run workflow"). Only a run on main
 # that gives every mutant a result saves them for checks.yml to start from.

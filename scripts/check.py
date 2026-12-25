@@ -203,9 +203,11 @@ def _shard_set_problem(records: list[dict]) -> str | None:
 
 
 def _mutant_list_problem(listed: dict[str, dict[str, set[str]]]) -> str | None:
-    """Why a full run's shards can't have listed every mutant there is, or None: a short list would only raise the score.
+    """Why a full run's shards don't agree on which mutants there are, or None: a mutant left out would only raise the score.
 
-    `listed` is each shard's mutants, by the source file they are in. mutmut has every shard list all of them.
+    `listed` is each shard's mutants, by the source file they are in. mutmut has every shard list all of them,
+    and writes a list for each file in src/ while pyproject.toml excludes none. A mutant that every shard leaves out
+    isn't seen here, and wouldn't be in one unsplit run either.
     """
     files = {(Path("src") / path.relative_to(SRC)).as_posix() for path in SRC.rglob("*.py")}
     first = min(listed, default=None)
@@ -530,9 +532,8 @@ class Checks:
         that ran it; the rest are the cache's, which every shard started from. False if a shard is missing its record.
 
         A full run's shards started from no cache, so there it is also False if they don't list the same mutants, or
-        have no list for a file in src/ (mutmut writes one for each), or if a mutant has no verdict. What else
-        a pull request starts from is kept too: one shard's stats, as each timed every test, and what caught each
-        function's mutants (tests/mutmut_runs.py)."""
+        have no list for a file in src/, or if a mutant has no verdict. What else a pull request starts from is kept
+        too: one shard's stats, as each timed every test, and what caught each function's mutants (tests/mutmut_runs.py)."""
         if not shard_dirs:
             self.record("mutation shards", ERROR, "no shard results to merge")
             return False

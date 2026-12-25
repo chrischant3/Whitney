@@ -317,8 +317,9 @@ that run, and GitHub emails the owner. Neither workflow edits this file: a
 person records a new ratchet value, in its own commit.
 That run is split across jobs too (#161): one runs everything but mutation, eight each test a share
 of every function's mutants (`check.py full-shard`), and `mutation-merge` judges them together, with an
-error if any mutant has no result. Each shard starts with no results. The last full run's say only how
-long each function took, so that the shares come out even, and none of its verdicts is reused.
+error if the shards list different mutants or any mutant has no result. Each shard starts with no
+results. The last full run's say only how long each function took, so that the shares come out even,
+and none of its verdicts is reused.
 Pull requests start from the newest full run on main that gave every mutant a
 result: one that is cut off, or stops part way, doesn't save its results.
 
