@@ -2,7 +2,7 @@
 
 The cache holds the verifiers and Dockerfiles that the Harbor eval builds and
 runs, and anything that can write to the folder (a local-mode agent among
-them) could change them between runs.
+them) could change them between runs, or during one.
 """
 
 import hashlib
@@ -31,6 +31,24 @@ def file_digests(root: Path) -> dict[str, str]:
         if path.is_file() and relative != MANIFEST_NAME:
             digests[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
     return digests
+
+
+def check_unchanged(dataset_dir: Path, digests: dict[str, str]) -> None:
+    """Refuse to go on if a file of `dataset_dir` isn't the one that file_digests gave `digests` for when the eval loaded.
+
+    It doesn't go by the manifest, which whoever changes a verifier can change too.
+
+    Raises:
+        CacheIntegrityError: a symlink, or a file added, removed or changed since then.
+    """
+    current = file_digests(dataset_dir)
+    changed = sorted(name for name in current.keys() | digests.keys() if current.get(name) != digests.get(name))
+    if changed:
+        raise CacheIntegrityError(
+            f"{dataset_dir} changed while this eval ran: {', '.join(changed[:5])} ({len(changed)} in all). These files score the answers, and an "
+            "agent on this machine can write there, so don't use this run's scores. Move the folder away, sync it again "
+            "(python scripts/cache_and_audit_bigcodebench_hard.py), and run the eval again."
+        )
 
 
 def check_cache(dataset_dir: Path) -> str:

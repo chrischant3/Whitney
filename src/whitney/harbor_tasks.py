@@ -1,5 +1,6 @@
 """Local Harbor BigCodeBench-Hard task with the Kilo template and verifier."""
 
+import functools
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -9,7 +10,7 @@ from inspect_ai.dataset import MemoryDataset
 
 from whitney import targets
 from whitney.benchmark_project import benchmark_project
-from whitney.harbor_cache import check_cache
+from whitney.harbor_cache import check_cache, check_unchanged, file_digests
 
 DEFAULT_HARBOR_DATASET = Path(__file__).resolve().parents[2] / "dataset/harbor/bigcodebench-hard-complete"
 HARBOR_OUTPUT_PATH = "/workspace/solution.py"
@@ -81,7 +82,7 @@ def bigcodebench_hard_complete(
     with shell execution denied; only ``solution.py`` is copied into Harbor's
     Docker sandbox. The Harbor verifier runs there with runtime networking off.
     The cache is checked against its manifest's digests first (see
-    whitney.harbor_cache), and a task whose sandbox asks for anything that
+    whitney.harbor_cache) and again around each score, and a task whose sandbox asks for anything that
     could reach the host, such as privileged mode or a bind mount, is refused
     (_host_access).
     target picks the harness and template, project_path a project to read
@@ -96,6 +97,7 @@ def bigcodebench_hard_complete(
     local_dataset = Path(dataset_path).expanduser() if dataset_path else DEFAULT_HARBOR_DATASET
     if not local_dataset.is_dir():
         raise FileNotFoundError(f"Local Harbor dataset directory not found: {local_dataset}")
+    digests = file_digests(local_dataset)
     cache_integrity = check_cache(local_dataset)
 
     try:
@@ -175,7 +177,7 @@ def bigcodebench_hard_complete(
             api_key_env=api_key_env,
             base_url=base_url,
         ),
-        scorer=harbor_scorer(),
+        scorer=_with_the_cache_checked(harbor_scorer(), local_dataset, digests),
         metadata={
             "variant": variant,
             "target": target,
@@ -192,6 +194,24 @@ def bigcodebench_hard_complete(
             "cache_integrity": cache_integrity,
         },
     )
+
+
+def _with_the_cache_checked(scorer, dataset: Path, digests: dict[str, str]):
+    """`scorer`, by its own name in the log, but an error if the cache isn't as it was loaded when an answer is scored.
+
+    Harbor's scorer copies a task's tests from the cache for every answer, and
+    an agent on this machine can write there. A file that is changed and put
+    back while one answer is scored goes unseen.
+    """
+
+    @functools.wraps(scorer)  # with what Inspect's log says of it: its name, its options and its metrics
+    async def score(state, target):
+        check_unchanged(dataset, digests)
+        scored = await scorer(state, target)
+        check_unchanged(dataset, digests)
+        return scored
+
+    return score
 
 
 def contain(config) -> None:

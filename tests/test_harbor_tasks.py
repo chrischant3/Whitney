@@ -612,3 +612,99 @@ def test_no_container_of_a_task_can_lift_its_limits(tmp_path):
     assert {name: (s.pids_limit, s.security_opt, s.environment) for name, s in services.items()} == {
         name: (2048, ["no-new-privileges:true"], BLANK_PROXIES) for name in ("main", "helper")
     }
+
+
+# The cache while the eval runs: its verifiers score each answer, and an agent on this machine can write there
+
+
+def score_answers(monkeypatch, dataset: Path, tamper=lambda: None):
+    """Inspect's log of one answer scored by the task's own scorer. Harbor's, which needs Docker, is a stand-in that passes it, and calls `tamper` first."""
+    from inspect_ai import Task, eval
+    from inspect_ai.scorer import Score, accuracy, scorer, stderr
+    from inspect_harbor._harbor import scorer as harbors
+
+    @scorer(metrics=[accuracy(), stderr()], name="harbor_scorer")
+    def passes(default_verifier_timeout_sec: int = 600):
+        async def score(state, target):
+            tamper()
+            return Score(value=1.0)
+
+        return score
+
+    monkeypatch.setattr(harbors, "harbor_scorer", passes)
+    task = load(dataset)
+    yield task
+    [log] = eval(Task(scorer=task.scorer), model="mockllm/model", log_dir=str(dataset.parent / "logs"), display="none")
+    yield log
+
+
+@pytest.mark.parametrize("synced", [True, False])
+def test_answers_are_scored_by_harbors_scorer_under_its_own_name(tmp_path, monkeypatch, synced):
+    dataset = tmp_path / "dataset"
+    write_task(dataset)
+    if synced:
+        sync(dataset)
+    _, log = score_answers(monkeypatch, dataset)
+
+    assert log.status == "success"
+    [score] = log.results.scores
+    assert score.name == "harbor_scorer" and score.metrics["accuracy"].value == 1.0 and set(score.metrics) == {"accuracy", "stderr"}
+
+
+def test_the_scorer_is_logged_as_harbors_own(tmp_path):
+    from inspect_ai._util.registry import registry_info, registry_params
+    from inspect_harbor._harbor.scorer import harbor_scorer
+
+    write_task(tmp_path)
+    [ours], harbors = load(tmp_path).scorer, harbor_scorer()
+
+    assert registry_info(ours) == registry_info(harbors)
+    assert registry_params(ours) == registry_params(harbors)
+
+
+def tampered(kind: str, dataset: Path) -> None:
+    tests = dataset / "sample-task" / "tests"
+    if kind == "changed":
+        (tests / "test.sh").write_text("#!/bin/sh\necho 1 > /logs/verifier/reward.txt\n")
+    elif kind == "added":
+        (tests / "test.sh.bak").write_text("x")
+    elif kind == "removed":
+        (tests / "test.sh").unlink()
+    else:  # a manifest that says the change is right, or none
+        (tests / "test.sh").write_text("#!/bin/sh\necho 1 > /logs/verifier/reward.txt\n")
+        (dataset / "inspect-harbor-manifest.json").unlink()
+        if kind == "synced again":
+            sync(dataset)
+
+
+@pytest.mark.parametrize("when", ["before an answer is scored", "while it is"])
+@pytest.mark.parametrize("kind, file", [
+    ("changed", "test.sh"), ("added", "test.sh.bak"), ("removed", "test.sh"), ("synced again", "test.sh"), ("manifest removed", "test.sh"),
+])  # fmt: skip
+def test_no_answer_is_scored_once_a_file_of_the_cache_has_changed(tmp_path, monkeypatch, when, kind, file):
+    dataset = tmp_path / "dataset"
+    write_task(dataset)
+    sync(dataset)
+    during = when == "while it is"
+    steps = score_answers(monkeypatch, dataset, tamper=(lambda: tampered(kind, dataset)) if during else lambda: None)
+    next(steps)
+    if not during:
+        tampered(kind, dataset)
+    log = next(steps)
+
+    assert log.status == "error" and log.results is None
+    assert (
+        f"{dataset} changed while this eval ran: sample-task/tests/{file} (1 in all). These files score the answers, and an agent on this machine "
+        "can write there, so don't use this run's scores. Move the folder away, sync it again "
+        "(python scripts/cache_and_audit_bigcodebench_hard.py), and run the eval again."
+    ) in log.error.message
+
+
+def test_only_the_first_five_changed_files_are_named(tmp_path):
+    from whitney.harbor_cache import CacheIntegrityError, check_unchanged
+
+    digests = file_digests(tmp_path)
+    for number in range(6):
+        (tmp_path / f"file-{number}").write_text("x")
+    with pytest.raises(CacheIntegrityError, match=r": file-0, file-1, file-2, file-3, file-4 \(6 in all\)\. These"):
+        check_unchanged(tmp_path, digests)
