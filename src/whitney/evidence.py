@@ -44,7 +44,6 @@ from whitney.agent import (
     provider_secrets,
     proxy_secrets,
     redact,
-    url_credentials,
 )
 from whitney.checks import CheckSpec, Evidence, FileSnapshot, FolderSnapshot
 from whitney.scoring import (
@@ -422,10 +421,9 @@ def run_secrets(
     (those in the global Kilo config's provider settings, and api_key_env),
     the values in the copy of the user's Kilo login, the literal secrets in
     the provider settings it copies and those in the files they name as
-    {file:...} (agent.provider_secrets) and the proxy
-    credentials it passes on (agent.proxy_secrets), and the user and
-    password in base_url, the `--base-url` its overlay gives the provider
-    (agent.url_credentials). A Docker kilo run is
+    {file:...} (agent.provider_secrets), base_url, the `--base-url` its
+    overlay gives the provider, read in the same way, and the proxy
+    credentials it passes on (agent.proxy_secrets). A Docker kilo run is
     given none: Inspect's bridge answers it, its global config is written
     fresh and its environment holds no host variable. The keys Inspect may
     use for it are redacted all the same (agent.docker_secrets).
@@ -434,9 +432,9 @@ def run_secrets(
         return _set_values([api_key_env or "ANTHROPIC_API_KEY"], environ) + (address_secrets(environ) if execution == "docker" else [])
     if execution != "local":
         return docker_secrets(environ, api_key_env)
-    providers = global_provider_settings(environ)
+    providers = {**global_provider_settings(environ), "--base-url": {"baseURL": base_url}}
     referenced = ENV_REFERENCE.findall(json.dumps(providers))
-    copied = provider_secrets({"provider": providers}, environ) + proxy_secrets(environ) + (url_credentials(base_url) if base_url else [])
+    copied = provider_secrets({"provider": providers}, environ) + proxy_secrets(environ)
     return _set_values([*referenced, *filter(None, [api_key_env])], environ) + login_secrets(environ) + copied
 
 

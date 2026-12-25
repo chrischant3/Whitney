@@ -752,7 +752,7 @@ def _strings(value: object) -> list[str]:
 
 
 def url_credentials(url: str) -> list[str]:
-    """The pieces of `url` that hide its `user:pass@` part: that part, the part with its host, and the whole URL; [] without one.
+    """The pieces of `url` that hide its `user:pass@` part: that part, the part with its host, and the whole URL; and the keys after its path (_query_keys).
 
     A password alone can be shorter than MIN_SECRET_LENGTH, which redact
     skips; these longer pieces hide it wherever it is printed with its user,
@@ -765,7 +765,27 @@ def url_credentials(url: str) -> list[str]:
     """
     authority = URL_AUTHORITY.match(url).group(1)
     userinfo = authority.rpartition("@")[0]
-    return list(dict.fromkeys([f"{userinfo}@", authority, url])) if userinfo else []
+    return (list(dict.fromkeys([f"{userinfo}@", authority, url])) if userinfo else []) + _query_keys(url)
+
+
+def _query_keys(url: str) -> list[str]:
+    """The value of each parameter in the query or fragment of `url` whose name marks a secret, such as `api_key`, as written and decoded.
+
+    Not a few plain words, or a whole {env:NAME}. A key in the path can't be told from the rest of it, and isn't found.
+    """
+    parameters = [parameter.partition("=") for parameter in re.split("[?#&;]", url)[1:]]
+    return [
+        text
+        for name, _, value in parameters
+        if _secret_name(unquote(name)) or f"_{name}".lower().endswith(SECRET_VARIABLE_ENDINGS)
+        for text in dict.fromkeys([value, unquote(value)])
+        if text and not plain_words(text) and not ENV_REFERENCE.fullmatch(text)
+    ]
+
+
+def may_hold_key_or_login(url: str) -> bool:
+    """Whether `url` has a login in it (may_hold_login) or a key after its path, and so can't be logged."""
+    return may_hold_login(url) or bool(_query_keys(url))
 
 
 def may_hold_login(url: str) -> bool:

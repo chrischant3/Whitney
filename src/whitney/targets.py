@@ -8,6 +8,7 @@
 Either target can run in Docker, where Inspect's bridge answers for the model.
 """
 
+import os
 from pathlib import Path
 
 from inspect_ai.agent import Agent
@@ -15,6 +16,7 @@ from inspect_ai.agent import Agent
 from whitney import docker_model as inspects
 from whitney.agent import kilo
 from whitney.claude_code import claude_code, key_variable
+from whitney.credentials import VARIABLE_NAME, not_set
 from whitney.target_names import TARGETS
 TEMPLATE_ROOT = Path(__file__).resolve().parents[2] / "template"
 
@@ -75,9 +77,12 @@ def build_agent(
         Other arguments are passed through to the kilo or claude_code agent.
 
     Raises:
-        ValueError: as check_target, or kilo_agent or kilo_command given for another target.
+        ValueError: as check_target, or kilo_agent or kilo_command given for another target;
+            or api_key_env could be the key itself, which Inspect would log with the agent's arguments.
     """
     check_target(target, execution, base_url)
+    if api_key_env and not os.environ.get(api_key_env) and not VARIABLE_NAME.fullmatch(api_key_env):
+        raise ValueError(not_set(api_key_env))
     if target != "kilo" and (kilo_agent or kilo_command):
         raise ValueError(f"only the kilo target runs a named agent or command; got them for {target}")
     given = (("capture_prompt", capture_prompt), ("thinking", thinking), ("capture_texts", capture_texts), ("timeout", timeout))

@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from inspect_ai._util.registry import RegistryInfo, set_registry_info
 from inspect_ai.model import GenerateConfig, Model, ModelAPI, get_model
 
-from whitney.credentials import CredentialsError, resolve_gateway_credentials
+from whitney.credentials import CredentialsError, not_set, resolve_gateway_credentials
 
 # The variable each provider's key is in, unless --api-key-env names another.
 KEY_VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "kilo": "KILO_API_KEY"}
@@ -136,7 +136,8 @@ def answering_model(
             the provider.
     """
     from whitney.agent import (
-        CUSTOM_HEADERS, ENV_REFERENCE, _secret_name, address_logins, docker_secrets, may_hold_key, may_hold_login, may_hold_secret,
+        CUSTOM_HEADERS, ENV_REFERENCE, _secret_name, address_logins, docker_secrets, may_hold_key, may_hold_key_or_login, may_hold_login,
+        may_hold_secret,
     )  # fmt: skip
 
     provider = model.partition("/")[0]
@@ -179,7 +180,7 @@ def answering_model(
         raise ValueError(f"{ANTHROPIC_TOKEN} is set, and Inspect would use it instead of the key in {instead_of}; unset it{remedy}")
     given_as = "--base-url" if base_url else f"{provider}'s address in your global Kilo config"
     if own and own.address and not base_url:
-        if may_hold_login(address) or any(map(_secret_name, ENV_REFERENCE.findall(own.address))):
+        if may_hold_key_or_login(address) or any(map(_secret_name, ENV_REFERENCE.findall(own.address))):
             raise ValueError(f"{given_as} has a user, password or key in it, which an error could put in the log. Run it locally.")
     if anthropic and address:
         address = address.rstrip("/")
@@ -497,7 +498,7 @@ def filled(text: str | None, environ: Mapping[str, str] = os.environ) -> str | N
         raise ValueError(f"Docker mode can't read {in_a_file[0]}; name a variable with {{env:NAME}} in your global Kilo config, or run it locally")
     for name in ENV_REFERENCE.findall(text):
         if not environ.get(name):
-            raise ValueError(f"{name} is not set; put it in .env or the environment")
+            raise ValueError(not_set(name))
         if not _sendable(environ[name].strip()):
             raise ValueError(f"{name} has a line break in it, or another character that a request can't carry")
     whole = ENV_REFERENCE.sub(lambda reference: environ[reference[1]], text).strip()

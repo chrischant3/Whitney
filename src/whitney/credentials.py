@@ -13,6 +13,7 @@ the sandbox only ever talks to Inspect's bridge.
 
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Mapping, MutableMapping
@@ -23,6 +24,8 @@ from urllib.parse import urlsplit
 DEFAULT_GATEWAY_URL = "https://api.kilo.ai/api/gateway"
 GATEWAY_MODEL_PREFIX = "openai-api/kilo/"
 KILO_HOST = "kilo.ai"  # the Kilo login is only sent here or to a subdomain
+# What is taken for a variable's name when none of that name is set. A key is a long run of characters, or has small letters and digits.
+VARIABLE_NAME = re.compile(r"(?!.*[A-Za-z0-9]{16})([A-Za-z_]+|[A-Z_][A-Z0-9_]*)")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}  # plain http is allowed to a local proxy
 
 
@@ -38,6 +41,17 @@ class GatewayCredentials:
 
     def __repr__(self) -> str:  # never show the key in logs or tracebacks
         return f"GatewayCredentials(base_url={shown(self.base_url)!r}, source={self.source!r})"
+
+
+def not_set(name: str) -> str:
+    """What to tell someone whose variable for a key, called `name`, isn't set. It leaves out a name that could be the key itself (VARIABLE_NAME)."""
+    if VARIABLE_NAME.fullmatch(name):
+        return f"{name} is not set; put it in .env or the environment"
+    return (
+        "the name given for a key's variable could be the key itself, so it isn't shown here, and no variable of that name is set. "
+        "--api-key-env, and {env:NAME} in a Kilo config, take the name of a variable, such as ANTHROPIC_API_KEY: "
+        "put the key in .env or the environment under one"
+    )
 
 
 def kilo_auth_path(environ: Mapping[str, str] = os.environ) -> Path:

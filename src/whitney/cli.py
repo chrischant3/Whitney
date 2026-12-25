@@ -59,12 +59,12 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 from inspect_ai._util.dotenv import init_dotenv
 
 from whitney import claude_code, kilo_models, targets, watch
-from whitney.agent import redact, may_hold_login
+from whitney.agent import redact, may_hold_key_or_login, may_hold_login
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
-from whitney.credentials import CredentialsError, resolve_gateway_credentials
+from whitney.credentials import CredentialsError, not_set, resolve_gateway_credentials
 from whitney.docker_model import ANTHROPIC, ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
@@ -945,12 +945,12 @@ def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str |
 
     Raises:
         CannotRun: scenario_eval's ValueError, such as an option the harness
-            can't use, or a base URL with a user or password in it: the log
+            can't use, or a base URL with a user, password or key in it: the log
             holds each task's arguments, and the report names the URL.
     """
-    if args.base_url and may_hold_login(args.base_url):
+    if args.base_url and may_hold_key_or_login(args.base_url):
         raise CannotRun(
-            "--base-url can't have a user or password in it, because every run's log and the report name it. "
+            f"--base-url can't have a {'user or password' if may_hold_login(args.base_url) else 'key'} in it, because every run's log and the report name it. "
             "Put the address in your global Kilo config's provider settings instead"
         )
     try:
@@ -1078,7 +1078,7 @@ def missing_credential(
         name = None if own and own.brings_a_key else KEY_VARIABLES.get(model.partition("/")[0])
     if name is None:
         return None
-    return None if environ.get(name) else f"{name} is not set; put it in .env or the environment"
+    return None if environ.get(name) else not_set(name)
 
 
 def refused_credential(
