@@ -163,6 +163,15 @@ def test_one_run_left_unmade_is_named_in_the_singular(root):
     assert _problems(_report()) == ["- the cost cap (--max-cost-usd 0.4) stopped the run, so 1 agent run wasn't made"]
 
 
+def test_a_run_stopped_at_the_cap_still_reports_on_the_runs_it_made(root):
+    _write(root, {"evals/team-rules.json": _eval(variants={}, scenarios=("a", "b"))})
+
+    assert _run("--max-cost-usd", "0.4") == 1
+
+    report = _report()
+    assert "| a | 1/1 |" in report and "\nThis agent run cost $0.40, by the harness's own figures.\n" in report
+
+
 def test_the_cap_covers_every_eval_file_and_the_report_names_a_file_it_never_reached(root):
     _two_eval_files(root)
 
