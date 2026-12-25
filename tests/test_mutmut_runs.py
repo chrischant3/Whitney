@@ -17,12 +17,7 @@ TESTS = Path(__file__).resolve().parent
 # The small suites use none of pytest's add-ons, and start in half the time without them.
 ENV = os.environ | {"PYTHONPATH": str(TESTS), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHON_CPU_COUNT": "4"}
 CORES = 4 if sys.version_info >= (3, 13) else os.cpu_count()  # older versions of Python ignore PYTHON_CPU_COUNT
-CONFTEST = """
-import mutmut_runs
-
-def pytest_configure(config):  # as tests/conftest.py does
-    config.pluginmanager.register(mutmut_runs, "mutmut_runs")
-"""
+CONFTEST = 'pytest_plugins = ["mutmut_runs"]\n'  # as in tests/conftest.py
 # Each test notes that it ran, takes its time, and fails if it is one of those that catch the mutant.
 SUITE = """
 import os, time
