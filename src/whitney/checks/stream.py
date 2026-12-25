@@ -63,7 +63,6 @@ from whitney.checks import _listed
 from whitney.checks.skills import (
     CLAUDE_BLOCK_TYPES,
     CLAUDE_EVENT_TYPES,
-    EVENT_TYPES,
     _blocks,
     _caller,
     _claude_doubt,
@@ -362,7 +361,7 @@ def _kilo_reply(events: str) -> str | None:
     """final_reply for Kilo's stream."""
     reply, step_texts, step_unreadable = None, [], False
     for line in events.splitlines():
-        event = _event(line, EVENT_TYPES)
+        event = _event(line)
         if event is None and line.strip():
             return None
         if event is None:

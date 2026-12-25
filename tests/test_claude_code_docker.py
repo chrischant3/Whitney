@@ -20,7 +20,7 @@ from whitney import claude_code as claude_module
 from whitney import cli, targets, tasks
 from whitney.agent import PROJECT_DIR, RUN_STORE_KEY
 from whitney.checks import Evidence, registry
-from whitney.claude_code import claude_code
+from whitney.claude_code import DOCKER_NEEDS_A_KEY, SUBSCRIPTION_TOKEN, claude_code
 from whitney.scoring import run_completed
 
 EVENTS = Path(__file__).parent / "data" / "claude-code-events"
@@ -354,6 +354,7 @@ def test_a_claude_code_docker_task_records_no_kilo_model_name():
     ("TEAM_KEY", {"TEAM_KEY": "k"}, None),
     (None, {"ANTHROPIC_AUTH_TOKEN": "t"}, None),  # Inspect uses it in place of a key
     ("ANTHROPIC_AUTH_TOKEN", {"ANTHROPIC_AUTH_TOKEN": "t"}, None),
+    (SUBSCRIPTION_TOKEN, {}, DOCKER_NEEDS_A_KEY),  # and not that it isn't set, which would send the user to set it
 ])
 def test_a_claude_code_docker_run_needs_the_named_key_or_anthropics_own(api_key_env, environ, expected):
     assert cli.missing_credential("claude-code", "docker", api_key_env, environ, model=MODEL) == expected

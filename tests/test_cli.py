@@ -1726,15 +1726,21 @@ def test_a_docker_run_without_docker_installed_exits_2_and_says_so(docker_that, 
 def test_a_docker_run_with_docker_stopped_exits_2_and_says_to_start_it(docker_that, capsys):
     stopped = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
 
-    assert docker_that(f"echo 'a warning' >&2; echo '{stopped}' >&2; exit 1") == 2
+    assert docker_that(f"printf 'a warning\\nand a second, not in UTF-8: \\377\\n{stopped}\\n' >&2; exit 1") == 2
 
     assert capsys.readouterr().err.splitlines()[-1] == f"whitney: error: Docker isn't answering; start it and run this again. `docker version` said: {stopped}"
+
+
+def test_a_docker_that_fails_without_a_word_exits_2_and_says_that(docker_that, capsys):
+    assert docker_that("exit 1") == 2
+
+    assert capsys.readouterr().err.splitlines()[-1].endswith("`docker version` said: nothing")
 
 
 def test_a_docker_that_hangs_as_one_does_while_it_starts_exits_2(docker_that, monkeypatch, capsys):
     monkeypatch.setattr(cli, "VERSION_TIMEOUT", 0.2)
 
-    assert docker_that("exec /bin/sleep 30") == 2
+    assert docker_that("exec /bin/sleep 3") == 2
 
     assert capsys.readouterr().err.splitlines()[-1] == "whitney: error: Docker isn't answering; start it and run this again. `docker version` took over 0.2s"
 
@@ -1766,8 +1772,8 @@ def test_a_rule_at_a_web_address_is_named_when_the_container_cant_load_it(consum
     assert warned == ([
         f"warning: kilo.jsonc: https://rules.example.com/team.md in `instructions` {reason}",
         f"warning: kilo.jsonc: http://rules.example.com/old.md in `instructions` {reason}",
-    ] if execution == "docker" else [])
-    assert "eve" not in err and "token=abc" not in err
         f"warning: kilo.jsonc: https://rules.example.com/new.md in `instructions` {reason}",
         f"warning: kilo.jsonc: https://cdn.example.com:8443/@team/rules.md in `instructions` {reason}",
         f"warning: kilo.jsonc: https://rules.example.com/?[2K ::error::forged in `instructions` {reason}",
+    ] if execution == "docker" else [])
+    assert "eve" not in err and "token=abc" not in err

@@ -65,7 +65,7 @@ from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
 from whitney.credentials import CredentialsError, resolve_gateway_credentials
-from whitney.docker_model import ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
+from whitney.docker_model import ANTHROPIC, ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
@@ -855,6 +855,8 @@ def _web_instructions_warnings(args: argparse.Namespace) -> list[str]:
         if name not in CONFIG_PATHS:
             continue
         for address in filter(None, map(WEB_ADDRESS.match, instructions_in(json.loads(text)))):
+            # Without a password or a query, which can hold a token.
+            public = address[2].rpartition("@")[2] if may_hold_login(address[0]) else address[2]
             warnings.append(
                 f"{name}: {address[1]}{one_line(re.split('[?#]', public)[0])} in `instructions` can't be loaded in Docker, "
                 "where the agent has no network; the rules there aren't part of this run"
@@ -1026,7 +1028,7 @@ def missing_credential(
             return str(e)
         return None
     elif model.startswith("anthropic/") and environ.get(ANTHROPIC_TOKEN):
-        name = ANTHROPIC_TOKEN
+        return None
     else:
         try:
             own = own_provider(model, environ) if target == "kilo" else None
@@ -1055,7 +1057,7 @@ def refused_credential(
     name = claude_code.key_variable(api_key_env)
     if target != "claude-code" or name == claude_code.SUBSCRIPTION_TOKEN:
         return None
-    if execution == "docker" and (address_variable("anthropic", environ) or environ.get(ANTHROPIC_TOKEN)):
+    if execution == "docker" and (address_variable(FORMATS[ANTHROPIC], environ) or environ.get(ANTHROPIC_TOKEN)):
         return None
     if not claude_code.key_refused(environ[name]):
         return None
@@ -1068,10 +1070,7 @@ def missing_docker(execution: str) -> str | None:
         return None
     wont_answer = "Docker isn't answering; start it and run this again. `docker version`"
     try:  # unlike `docker --version`, this asks the program that runs the containers
-        asked = subprocess.run(
-            ["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, encoding="utf-8", errors="replace",
-            stdin=subprocess.DEVNULL, timeout=VERSION_TIMEOUT,
-        )  # fmt: skip
+        asked = subprocess.run(["docker", "version"], capture_output=True, errors="replace", timeout=VERSION_TIMEOUT)
     except OSError:
         return "Docker mode needs Docker, and `docker` isn't on PATH; install it (https://docs.docker.com/engine/install/) or run locally"
     except subprocess.TimeoutExpired:
