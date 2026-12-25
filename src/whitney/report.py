@@ -1180,7 +1180,8 @@ def _key_and_address(access: dict) -> list[str]:
     """The variable the key came from and the address called, as far as the log names them."""
     labels = {"api_key_env": "key from", "base_url": "base URL"}
     named = [f"{label} `{access[name]}`" for name, label in labels.items() if access.get(name)]
-    return [*named, f"address from the {access['source']}"] if "source" in access else named
+    in_the_config = "source" in access and "base_url" in access  # Whitney 0.3.0 gave a Docker run a source, and nothing else
+    return [*named, f"address from the {access['source']}"] if in_the_config else named
 
 
 def _row(label: str, cells: dict[str, Cell], variants: tuple[str, ...], others: list[str], neither: str) -> str:
