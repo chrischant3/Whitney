@@ -190,8 +190,8 @@ def container_list(models: dict, wanted: Iterable[str]) -> dict:
     part = {name: copy.deepcopy(models[name]) for name in BRIDGE_PROVIDERS if name in models}
     for model in wanted:
         if not described(model):
-            entry = listed(models, model)
-            part[bridge_kilo_model(model).partition("/")[0]]["models"][entry["id"]] = entry
+            vendor, told = bridge_kilo_model(model).split("/")
+            part[vendor]["models"][told] = listed(models, model)
     return part
 
 

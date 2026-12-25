@@ -65,14 +65,14 @@ from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
 from whitney.credentials import CredentialsError, resolve_gateway_credentials
-from whitney.docker_model import ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
+from whitney.docker_model import ANTHROPIC, ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
 from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
 from whitney.pace import Pace
-from whitney.project_files import CONFIG_PATHS, instructions_in, load_project_files_for
+from whitney.project_files import CONFIG_PATHS, instructions_in, load_project_files_for, one_line
 from whitney.report import (
     ROLE_ORDER,
     check_thresholds,
@@ -110,7 +110,7 @@ AUTO = "auto"  # --max-samples: run every task together, at the pace whitney.pac
 # The CLI each target runs, checked with `<name> --version` before a run.
 HARNESS_COMMANDS = {"kilo": "kilo", "claude-code": "claude"}
 MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something else, kept out of every report
-WEB_ADDRESS = re.compile(r"(https?://)(?:[^/]*@)?([^?#]*)")  # its groups leave out a password and a query, which can hold a token
+WEB_ADDRESS = re.compile(r"(https?://)(.*)", re.DOTALL)
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
@@ -551,8 +551,9 @@ def estimate(args: argparse.Namespace) -> str:
 
     _check_paths(args.project_path, args.evals_path, args.constraints)
     selected, _, _ = _validated(args, found)
-    # A Docker task is built with the model, its key and its address, none of which a count needs. A local one has as many samples.
-    counted = argparse.Namespace(**vars(args) | {"execution": "local", "api_key_env": None, "base_url": None})
+    # A Docker task is built with the model's key, which a count doesn't need. A local one has as many samples, and
+    # doesn't look for a key, but refuses --capture-prompt beside an address, which Docker takes.
+    counted = argparse.Namespace(**vars(args) | {"execution": "local", "capture_prompt": False}) if args.execution == "docker" else args
     runs = sum(_runs_made(task, args) for task in _tasks(selected, counted, version=None))
     return render_estimate(runs, _earlier_logs(args), target=args.target, model=args.model, log_dir=str(args.log_dir))
 
@@ -880,8 +881,10 @@ def _web_instructions_warnings(args: argparse.Namespace) -> list[str]:
         if name not in CONFIG_PATHS:
             continue
         for address in filter(None, map(WEB_ADDRESS.match, instructions_in(json.loads(text)))):
+            # Without a password or a query, which can hold a token.
+            public = address[2].rpartition("@")[2] if may_hold_login(address[0]) else address[2]
             warnings.append(
-                f"{name}: {address[1]}{address[2]} in `instructions` can't be loaded in Docker, "
+                f"{name}: {address[1]}{one_line(re.split('[?#]', public)[0])} in `instructions` can't be loaded in Docker, "
                 "where the agent has no network; the rules there aren't part of this run"
             )
     return warnings
@@ -1051,7 +1054,7 @@ def missing_credential(
             return str(e)
         return None
     elif model.startswith("anthropic/") and environ.get(ANTHROPIC_TOKEN):
-        name = ANTHROPIC_TOKEN
+        return None
     else:
         try:
             own = own_provider(model, environ) if target == "kilo" else None
@@ -1080,7 +1083,7 @@ def refused_credential(
     name = claude_code.key_variable(api_key_env)
     if target != "claude-code" or name == claude_code.SUBSCRIPTION_TOKEN:
         return None
-    if execution == "docker" and (address_variable("anthropic", environ) or environ.get(ANTHROPIC_TOKEN)):
+    if execution == "docker" and (address_variable(FORMATS[ANTHROPIC], environ) or environ.get(ANTHROPIC_TOKEN)):
         return None
     if not claude_code.key_refused(environ[name]):
         return None
@@ -1093,10 +1096,7 @@ def missing_docker(execution: str) -> str | None:
         return None
     wont_answer = "Docker isn't answering; start it and run this again. `docker version`"
     try:  # unlike `docker --version`, this asks the program that runs the containers
-        asked = subprocess.run(
-            ["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, encoding="utf-8", errors="replace",
-            stdin=subprocess.DEVNULL, timeout=VERSION_TIMEOUT,
-        )  # fmt: skip
+        asked = subprocess.run(["docker", "version"], capture_output=True, errors="replace", timeout=VERSION_TIMEOUT)
     except OSError:
         return "Docker mode needs Docker, and `docker` isn't on PATH; install it (https://docs.docker.com/engine/install/) or run locally"
     except subprocess.TimeoutExpired:

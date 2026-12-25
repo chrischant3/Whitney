@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from whitney import docker_model
+from whitney import cli, docker_model
 
 HAIKU, OPUS = "anthropic/claude-haiku-4-5", "anthropic/claude-opus-5-6"
 GATEWAY = "kilo/openai/gpt-5.1"
@@ -20,6 +20,14 @@ def no_keys_of_the_developers(monkeypatch, tmp_path):
 
 def test_without_a_key_or_address_of_its_own_a_run_leaves_the_model_to_inspect():
     assert docker_model.answering_model(HAIKU, HAIKU, None, None) == HAIKU
+
+
+def test_a_key_whose_calls_go_elsewhere_isnt_checked_with_anthropic(monkeypatch):
+    monkeypatch.setattr(cli.claude_code, "key_refused", lambda key: True)
+    environ = {"ANTHROPIC_API_KEY": "sk-ant"}
+
+    assert "refused the key in ANTHROPIC_API_KEY" in cli.refused_credential("claude-code", "docker", None, environ)
+    assert cli.refused_credential("claude-code", "docker", None, environ | {"ANTHROPIC_BASE_URL": "https://p.example.com"}) is None
 
 
 def test_the_key_named_for_the_run_is_the_one_its_calls_use(monkeypatch):

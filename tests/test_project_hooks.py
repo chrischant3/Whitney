@@ -145,8 +145,9 @@ def test_validate_warns_that_results_exclude_the_projects_hooks_and_exits_0(root
     ({"PostToolUse": [{"matcher": " ", "hooks": [COMMAND]}]}, "`PostToolUse`"),
     ({"PreToolUse": [{"matcher": "a`b\n\nc"}]}, "`PreToolUse` with matcher `a'b c`"),
     ({"PreToolUse": [{"matcher": "Bash\ud800"}]}, "`PreToolUse` with matcher `Bash?`"),  # half a character: JSON can hold it, UTF-8 can't
+    ({"PreToolUse": [{"matcher": "Bash\x1b[2K\x07"}]}, "`PreToolUse` with matcher `Bash?[2K?`"),  # which would wipe a line of the terminal
     ({"": [{"matcher": "Bash"}]}, "`(empty)` with matcher `Bash`"),
-], ids=["matches-no-tool", "two-matchers", "same-matcher-twice", "empty-matcher", "blank-matcher", "markdown-in-a-matcher", "half-a-character", "no-event-name"])
+], ids=["matches-no-tool", "two-matchers", "same-matcher-twice", "empty-matcher", "blank-matcher", "markdown-in-a-matcher", "half-a-character", "terminal-codes", "no-event-name"])
 def test_each_event_and_matcher_is_named_once(root, capsys, hooks, named):
     _settings(root, hooks=hooks)
 

@@ -792,6 +792,30 @@ def test_an_estimate_for_docker_needs_neither_the_key_nor_the_address_it_would_u
     assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of anthropic/claude-haiku-4-5 on kilo")
 
 
+@pytest.mark.parametrize("claude_code, options, says", [
+    (True, ["--base-url", "https://proxy.example.com/v1"], "base_url applies to the kilo target only"),
+    (True, ["--base-url", "https://proxy.example.com/v1", "--execution", "docker"], "base_url applies to the kilo target only"),
+    (False, ["--base-url", "https://proxy.example.com/v1", "--capture-prompt"], "capture_prompt"),
+])  # fmt: skip
+def test_an_estimate_refuses_what_the_run_would(consumer, monkeypatch, capsys, claude_code, options, says):
+    _no_model_calls(monkeypatch)
+    args = _run_args(consumer, *options)
+
+    assert cli.main([*(_for_claude_code(args) if claude_code else args), "--estimate"]) == 2
+
+    assert says in capsys.readouterr().err
+
+
+def test_an_estimate_for_docker_takes_an_address_beside_capture_prompt_as_the_run_does(consumer, monkeypatch, capsys):
+    _no_model_calls(monkeypatch)
+    args = _run_args(consumer, "--execution", "docker", "--base-url", "https://proxy.example.com/v1", "--capture-prompt")
+    args[args.index("test-provider/test-model")] = "anthropic/claude-haiku-4-5"
+
+    assert cli.main([*args, "--estimate"]) == 0
+
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: ")
+
+
 def test_an_estimate_for_docker_needs_no_key_of_the_companys(consumer, tmp_path, monkeypatch, capsys):
     _no_model_calls(monkeypatch)
     _company_in_the_kilo_config(tmp_path, monkeypatch)
@@ -1716,15 +1740,21 @@ def test_a_docker_run_without_docker_installed_exits_2_and_says_so(docker_that, 
 def test_a_docker_run_with_docker_stopped_exits_2_and_says_to_start_it(docker_that, capsys):
     stopped = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
 
-    assert docker_that(f"echo 'a warning' >&2; echo '{stopped}' >&2; exit 1") == 2
+    assert docker_that(f"printf 'a warning\\nand a second, not in UTF-8: \\377\\n{stopped}\\n' >&2; exit 1") == 2
 
     assert capsys.readouterr().err.splitlines()[-1] == f"whitney: error: Docker isn't answering; start it and run this again. `docker version` said: {stopped}"
+
+
+def test_a_docker_that_fails_without_a_word_exits_2_and_says_that(docker_that, capsys):
+    assert docker_that("exit 1") == 2
+
+    assert capsys.readouterr().err.splitlines()[-1].endswith("`docker version` said: nothing")
 
 
 def test_a_docker_that_hangs_as_one_does_while_it_starts_exits_2(docker_that, monkeypatch, capsys):
     monkeypatch.setattr(cli, "VERSION_TIMEOUT", 0.2)
 
-    assert docker_that("exec /bin/sleep 30") == 2
+    assert docker_that("exec /bin/sleep 3") == 2
 
     assert capsys.readouterr().err.splitlines()[-1] == "whitney: error: Docker isn't answering; start it and run this again. `docker version` took over 0.2s"
 
@@ -1740,16 +1770,24 @@ def test_docker_is_asked_for_only_by_a_docker_run_and_no_reason_is_given_when_it
 
 @pytest.mark.parametrize("execution", ["docker", "local"])
 def test_a_rule_at_a_web_address_is_named_when_the_container_cant_load_it(consumer, monkeypatch, capsys, recorded, execution):
-    addresses = ["https://eve:pw@rules.example.com/team.md?token=abc", "docs/*.md", "http://rules.example.com/old.md"]
+    addresses = [
+        "https://eve:pw@rules.example.com/team.md?token=abc", "docs/*.md", "http://rules.example.com/old.md", "https://eve:p@/w?@rules.example.com/new.md",
+        "https://cdn.example.com:8443/@team/rules.md", "https://rules.example.com/\x1b[2K\n::error::forged",
+    ]
     (consumer.project / "kilo.jsonc").write_text(json.dumps({"instructions": addresses}))
     args = _in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)
     args[args.index("docker")] = execution
 
     assert cli.main(args) == 0
 
-    warned = [line for line in capsys.readouterr().err.splitlines() if "rules.example.com" in line]
+    err = capsys.readouterr().err
+    warned = [line for line in err.splitlines() if line.startswith("warning: kilo.jsonc: ")]
     reason = "can't be loaded in Docker, where the agent has no network; the rules there aren't part of this run"
     assert warned == ([
         f"warning: kilo.jsonc: https://rules.example.com/team.md in `instructions` {reason}",
         f"warning: kilo.jsonc: http://rules.example.com/old.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: https://rules.example.com/new.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: https://cdn.example.com:8443/@team/rules.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: https://rules.example.com/?[2K ::error::forged in `instructions` {reason}",
     ] if execution == "docker" else [])
+    assert "eve:" not in err and "token=abc" not in err

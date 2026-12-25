@@ -16,13 +16,12 @@ from inspect_ai.util._sandbox.limits import SandboxEnvironmentLimits
 from whitney.container import MARK, harness_version, run_harness
 
 AGENT = ["claude", "-p", "--", "tidy up"]
-AN_HOUR = 3600
 
 
-async def never_ends(timeout: int | None) -> None:
+def never_ends(timeout: int | None) -> None:
     """What comes of a command that doesn't end: it's stopped at its time limit, if it was given one."""
     if timeout is None:
-        await asyncio.sleep(AN_HOUR)
+        pytest.fail("it was given no time limit, so it would never end")
     raise TimeoutError
 
 
@@ -48,9 +47,9 @@ class Sandbox:
     async def exec(self, cmd, cwd=None, env=None, timeout=None, timeout_retry=True, concurrency=True):
         if cmd != AGENT:
             if self.busy and concurrency:
-                await asyncio.sleep(AN_HOUR)
+                pytest.fail("it would wait until another agent finishes")
             if self.clean_up is None:
-                await never_ends(timeout)
+                never_ends(timeout)
             if self.clean_up == 0:
                 self.stopped = [mark for mark in self.still_running if mark in cmd]
                 self.still_running = [mark for mark in self.still_running if mark not in cmd]
@@ -59,7 +58,7 @@ class Sandbox:
         self.started += [env] * (3 if self.slow and timeout_retry else 1)
         self.still_running += [f"{name}={value}" for name, value in env.items() if name == MARK]
         if self.slow:
-            await never_ends(timeout)
+            never_ends(timeout)
         return SimpleNamespace(returncode=3, stdout=self.stdout[-SandboxEnvironmentLimits.MAX_EXEC_OUTPUT_SIZE :], stderr="oops")
 
 

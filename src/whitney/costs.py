@@ -123,7 +123,7 @@ class CostCap:
     run. With `--max-samples auto`, whitney.pace asks it instead. It can count only what the harness reports, and only when a run
     ends, so the runs in progress when it is reached go over it. If none of
     the first UNPRICED_RUNS to finish recorded a cost it would never be
-    reached, so it stops the run then too.
+    reached, so it stops the run then too, and when a run's cost can't be read.
     """
 
     stopped = False
@@ -147,7 +147,10 @@ class CostCap:
     def _count(self, run: dict | None) -> None:
         if run is None:  # it errored before its agent ran
             return
-        self._costs.append(run_cost(run["events"]))
+        try:
+            self._costs.append(run_cost(run["events"]))
+        except (ValueError, OverflowError, RecursionError):  # it printed what no harness does, so what it cost can't be known
+            self.stopped = True
         priced = _priced(self._costs)
         unpriced = not priced and len(self._costs) >= UNPRICED_RUNS
         if unpriced or math.fsum(priced) >= self._usd:

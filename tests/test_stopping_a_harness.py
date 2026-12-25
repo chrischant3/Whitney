@@ -128,6 +128,15 @@ def test_a_harness_that_closes_its_output_first_still_runs_to_its_end(tmp_path):
     assert ended == {"exit_code": 3, "events": "done\n", "stderr": ""}
 
 
+def test_a_harness_that_closes_its_output_just_before_it_ends_doesnt_hold_the_run_up(tmp_path):
+    def takes() -> float:
+        started = time.monotonic()
+        asyncio.run(_run(tmp_path, HANGS_FOR, "exec >&- 2>&-; sleep 0.1"))
+        return time.monotonic() - started
+
+    assert any(takes() < 1 for _ in range(5))  # one is enough: a busy machine can slow any of them
+
+
 def test_a_harness_that_closes_its_output_first_can_still_time_out(tmp_path):
     ended = asyncio.run(_run(tmp_path, 1, f"echo $$ > harness; exec >&- 2>&-; sleep {HANGS_FOR}"))
 

@@ -126,6 +126,7 @@ def test_the_empty_message_inspect_sends_with_a_tool_call_isnt_recorded_as_the_a
     '["(no content)"]',
     "<think>x</think>",
     "",
+    '{"type":"text","part":' * 100_000,  # not read as JSON
 ])  # fmt: skip
 def test_every_other_line_is_kept_as_it_was_printed(line):
     for events in (line, f"{line}\n", f"{line}\r\n{line}\n"):
@@ -198,6 +199,21 @@ def test_a_model_kilo_asks_in_another_format_keeps_its_count():
     usage = ModelUsage(input_tokens=1200, input_tokens_cache_read=8000, output_tokens=150)
 
     assert _told_kilo({"gpt-5.5"}, "anthropic/claude-haiku-4-5", usage).input_tokens == 1200
+
+
+def test_a_reply_after_a_thought_keeps_the_spaces_the_agent_gave_it():
+    said = "  X marks the spot: X"
+
+    assert _recorded([ContentReasoning(reasoning="I could push."), ContentText(text=f"\n{said}\n")], _in_chat)[-1] == _event("text", text=said)
+
+
+def test_only_what_the_bridge_adds_to_a_reply_is_taken_out_of_it():
+    added: docker_bridge.Added = {}
+    output = ModelOutput.from_message(ChatMessageAssistant(content=[ContentText(text="Done."), ContentText(text="Pushed.")]))
+
+    asyncio.run(docker_bridge.replies_to_kilo(added, set())(get_model("mockllm/model"), output, None))
+
+    assert added == {}
 
 
 def test_an_answer_with_no_reply_in_it_is_passed_on():

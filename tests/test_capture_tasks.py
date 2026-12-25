@@ -79,6 +79,13 @@ def test_the_texts_the_agent_is_given_are_redacted_since_inspect_logs_its_argume
     assert built[0]["capture_texts"] == {"AGENTS.md": f"{RULES}- The key [redacted] is never printed.\n"}
 
 
+def test_the_two_core_evals_ask_for_neither(built):
+    for core in (tasks_module.agents_md, tasks_module.kilo_jsonc):
+        core(target="kilo", model="kilo/anthropic/claude-haiku-4.5")
+
+    assert [{"capture_prompt", "thinking"} & set(call) for call in built] == [set(), set()]
+
+
 def test_thinking_reaches_the_agent_and_in_docker_too_its_level_is_the_harnesss_own(evals, built):
     local = task(evals, thinking=True)
     docker = task(evals, project_path=None, execution="docker", model="anthropic/claude-haiku-4-5", thinking=True)

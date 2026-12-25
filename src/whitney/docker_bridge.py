@@ -40,8 +40,7 @@ def replies_to_kilo(added: Added, in_responses: Collection[str]) -> ModelRespons
     """
 
     async def reply(model: Model, output: ModelOutput, _: GenerateInput) -> ModelOutput | None:
-        content = "" if output.empty else output.message.content
-        for part in content if isinstance(content, list) else []:
+        for part in [] if output.empty else output.message.content_list:
             if isinstance(part, ContentReasoning):  # what a provider withholds is unreadable, but can come with a summary
                 thought = part.summary or ("" if part.redacted else part.reasoning)
                 added.update({reasoning_to_think_tag(part): thought, part.text: thought})  # as it is in OpenAI's formats, and in Anthropic's
@@ -86,7 +85,7 @@ def _said(line: str) -> tuple[dict, str] | None:
     """The `text` event in `line` and its text, or None if it holds something else."""
     try:
         event = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     part = event.get("part") if isinstance(event, dict) and event.get("type") == "text" else None
     text = part.get("text") if isinstance(part, dict) else None
