@@ -171,16 +171,22 @@ CLAUDE_PLUGIN_DIR = ".claude-plugin"
 # Names a file holding a key or login usually has, beyond the .env files _is_safe_file keeps out; one ending
 # in "/" is a folder, anywhere in the path. Real Claude Code would send such an import, but a staged file is
 # copied into the run's log, so it's left out; so is such a file in a harness folder, or one a Kilo
-# `instructions` pattern matches (see _is_secret_asset). It is a backstop, not a guarantee: a secret under
-# any other name is still staged, so keep secrets out of those files.
+# `instructions` pattern matches (see _is_secret_asset). A backup copy of any of them (BACKUP) counts as the
+# file it copies. An import has no exemption for Markdown, so no name here may match a document about secrets
+# (docs/secrets-policy.md). It is a backstop, not a guarantee: a secret under any other name is still staged,
+# so keep secrets out of those files.
 SECRET_NAMES = (
     "*.pem", "*.key", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".envrc",
     "*.env", "credentials*", "*.p12", "*.pfx", "*.keystore", "*.jks", ".htpasswd", ".dockercfg", "kubeconfig",
     "*.kubeconfig", "*.tfvars", "*.tfstate", "*.tfstate.*", "service-account*.json", "secrets.*", "secret.*",
     "*.secret", ".git-credentials", ".pgpass", "*.gpg", "*.asc", "token.txt", "*.token",
     "token.json", "client_secret*.json", "api_key.txt", "passwords.txt",
-    ".ssh/", ".docker/", ".aws/", ".gnupg/", ".kube/",
+    "*_credentials.json", "*-credentials.json", "service_account*.json", "serviceaccountkey.json", ".secrets", ".dev.vars",
+    ".vault-token", ".s3cfg", ".my.cnf", ".terraformrc", "_netrc", "*.p8", "*.ppk", "*.ovpn", "password.txt", "apikey.txt",
+    "api-key.txt", "access_token.txt",
+    ".ssh/", ".docker/", ".aws/", ".azure/", ".gnupg/", ".kube/",
 )
+BACKUP = re.compile(r"(?:~|\.bak|\.old|\.orig)+$")  # the end of a copy's name, as an editor or a careful person leaves it
 # What a skill or agent folder may hold under such a name all the same: its documents, its scripts and examples.
 NOT_SECRET_ASSETS = (".md", ".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".example", ".sample", ".template")
 # Why files_not_staged_reasons says an import, named "<file>: @<path>", was left out.
@@ -801,10 +807,10 @@ def _is_claude_code_config(parts: list[str]) -> bool:
 
 
 def _looks_secret(parts: list[str]) -> bool:
-    """True for a casefolded path whose name, or one of whose folders, is in SECRET_NAMES."""
-    folders, name = parts[:-1], parts[-1]
+    """True for a casefolded path whose name, with or without its BACKUP ending, or one of whose folders, is in SECRET_NAMES."""
+    folders, names = parts[:-1], (parts[-1], BACKUP.sub("", parts[-1]))
     return any(
-        pattern[:-1] in folders if pattern.endswith("/") else fnmatch.fnmatchcase(name, pattern)
+        pattern[:-1] in folders if pattern.endswith("/") else any(fnmatch.fnmatchcase(name, pattern) for name in names)
         for pattern in SECRET_NAMES
     )
 
@@ -1609,14 +1615,14 @@ def _is_project_file(root: Path, relative: str) -> bool:
 
 
 def _is_safe_file(path: Path) -> bool:
-    """False for a .env file, except SAFE_ENV_FILES.
+    """False for a .env file or a backup copy of one, except SAFE_ENV_FILES.
 
     The excluded folders are kept out where the project is walked (_folder_entries) and in
     not_staged_reason, by their names inside the project only: the folders above it, which may
     be called node_modules or .venv, say nothing about its files.
     """
     name = path.name.lower()
-    return not (name == ".env" or name.startswith(".env.")) or name in SAFE_ENV_FILES
+    return not (BACKUP.sub("", name) == ".env" or name.startswith(".env.")) or name in SAFE_ENV_FILES
 
 
 def _read_text(path: Path) -> str:
