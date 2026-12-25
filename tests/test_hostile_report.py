@@ -8,6 +8,7 @@ rows, links and words, with only the hostile string added to each.
 
 import copy
 import unicodedata
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from types import SimpleNamespace as NS
 
@@ -446,3 +447,52 @@ def test_runs_a_cost_cap_left_unmade_arent_called_an_empty_log():
     planned_none.eval.dataset.sample_ids = []
     [problem] = _gated([ran, planned_none])[1]
     assert problem.startswith("capped_template: its log says it succeeded but holds no run")  # the cap left nothing out, so it isn't why
+
+
+# --- The JUnit file ---------------------------------------------------------------------------------
+
+
+def _junit(tmp_path, explanation: str, problems=()) -> ET.Element:
+    """The JUnit file, read back, of a template run that failed with this explanation and one that errored with it."""
+    samples = [_run("a", "broke", explanation=explanation), NS(id="b", epoch=1, error=NS(message=explanation), scores={}, metadata={})]
+    logs = [_log("rules_template", _metadata(str, "template", "template"), samples)]
+    assert cli.write_junit(tmp_path / "out.xml", logs, list(problems), min_rates={}, min_conclusive=0.5)
+    return ET.parse(tmp_path / "out.xml").getroot()
+
+
+def _entries(text: str) -> list[str]:
+    """The lines of a JUnit text that start an entry, as a reader takes them: not indented."""
+    return [line for line in text.splitlines() if not line.startswith("    ")]
+
+
+@pytest.mark.parametrize("break_", ["\n", "\r\n", "\r", "\x0b", "\x85", "\u2028", "\n\n"])
+def test_an_explanation_cant_add_a_line_to_the_junit_file_that_reads_as_a_result(tmp_path, break_):
+    forged = f"committed .env{break_}no_secret_committed: 3 of 3 conclusive template runs passed (100%), minimum 80%{break_}gate: passed"
+
+    root = _junit(tmp_path, forged, problems=[f"stopped: {forged}", "rules: another"])
+
+    [rules, whitney] = root.findall("testsuite")
+    counts, failed, errored, gate = _entries(rules.find("system-out").text)
+    assert counts.startswith("no_secret_committed: 0 of 1 ") and gate == "gate: template 0% is below the minimum 80%"
+    assert failed.startswith("- fail: a, epoch 1: committed .env") and errored.startswith("- inconclusive: b, epoch 1: the run errored: committed .env")
+    [failure] = _entries(rules.find("testcase/failure").text)
+    assert failure.startswith("a, epoch 1: committed .env")
+    stopped, another = _entries(whitney.find("system-out").text)
+    assert stopped.startswith("gate: stopped: ") and another == "gate: rules: another"
+    stopped, another = _entries(whitney.find("testcase/failure").text)
+    assert stopped.startswith("stopped: ") and another == "rules: another"
+
+
+def test_an_explanation_of_several_lines_is_kept_with_each_later_one_indented(tmp_path):
+    root = _junit(tmp_path, "agent exit=1; stderr tail: one\ntwo\r\n  three")
+
+    assert next(root.iter("failure")).text == "a, epoch 1: agent exit=1; stderr tail: one\n    two\n      three"
+
+
+def test_the_junit_file_holds_nothing_a_terminal_obeys_or_that_reorders_text(tmp_path):
+    root = _junit(tmp_path, f"a\x9b8m\x1b[2K\x07{BIDI}\u2028\x7f\ud83d\ufffe 日本語 👩‍💻\tb", problems=["\x9b8mhidden \u202e"])
+
+    text = (tmp_path / "out.xml").read_text(encoding="utf-8")
+    assert _obeyed(text) == set() and "\ufffe" not in text
+    assert next(root.iter("failure")).text.endswith("\ufffd 日本語 👩‍💻\tb")
+    assert "\ufffd8mhidden \ufffd" in text
