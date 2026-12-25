@@ -467,6 +467,7 @@ def test_the_docker_sandbox_runs_kilo_unprivileged_and_offline():
     assert service["network_mode"] == "none"
     assert service["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in service["security_opt"]
+    assert set(service["environment"].values()) == {""}
     dockerfile = (docker / "Dockerfile").read_text()
     assert re.search(r"^FROM \S+@sha256:[0-9a-f]{64}$", dockerfile, re.M)  # the base image is pinned by digest
     assert re.findall(r"^USER (\S+)$", dockerfile, re.M)[-1] == "node"
