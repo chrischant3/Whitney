@@ -105,12 +105,12 @@ from rich.console import Console
 from rich.traceback import Traceback
 
 def test_it():
-    console = Console(width=200)
+    console = Console(width=1000)  # so a long folder name doesn't break "in test_it" over two lines
     with console.capture() as drawn:
         try:
             1 / 0
         except ZeroDivisionError:
-            console.print(Traceback(suppress=["/elsewhere"]))
+            console.print(Traceback(width=None, suppress=["/elsewhere"]))
     assert "in test_it" in drawn.get() and "ZeroDivisionError" in drawn.get()
     assert ("1 / 0" in drawn.get()) == (os.environ.get("MUTANT_UNDER_TEST") is None)
 """
