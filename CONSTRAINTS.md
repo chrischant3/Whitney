@@ -275,6 +275,15 @@ one to two minutes on one. pytest-cov combines the workers' coverage, and the
 figure matches a serial run. mutmut's pytest runs get no `-n`, since mutmut
 runs its own workers; a plain `pytest` stays on one process too.
 
+`tests/mutmut_runs.py`, a pytest plugin that `tests/conftest.py` registers, makes mutmut's runs
+quicker and does nothing outside them (#161). A mutant's run starts with the tests that caught
+that function's other mutants. Only the order changes: a mutant still survives only once every test
+that reaches it has passed. The clean run, of unchanged code, is shared between the cores, and the
+forced-fail run starts with tests that reach a function. mutmut is also told how long a test's
+setup takes, and every test that uses a shared fixture, not only the first. What it saves, and what
+limits a shard now, is in docs/mutation-testing-options.md. A fixture shared by a file or a session
+counts towards the 30-second limit of whichever test asks for it first, so keep it well under that.
+
 CI runs on GitHub's hosted runners, which cost nothing for a public
 repository. Every pull request into main gets `check.py task`
 (`.github/workflows/checks.yml`), starting warm from the last weekly full

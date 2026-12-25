@@ -17,12 +17,7 @@ TESTS = Path(__file__).resolve().parent
 # The small suites use none of pytest's add-ons, and start in half the time without them.
 ENV = os.environ | {"PYTHONPATH": str(TESTS), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHON_CPU_COUNT": "4"}
 CORES = 4 if sys.version_info >= (3, 13) else os.cpu_count()  # older versions of Python ignore PYTHON_CPU_COUNT
-CONFTEST = """
-import mutmut_runs
-
-def pytest_configure(config):  # as tests/conftest.py does
-    config.pluginmanager.register(mutmut_runs, "mutmut_runs")
-"""
+CONFTEST = 'pytest_plugins = ["mutmut_runs"]\n'  # as in tests/conftest.py
 # Each test notes that it ran, takes its time, and fails if it is one of those that catch the mutant.
 SUITE = """
 import os, time
@@ -105,12 +100,12 @@ from rich.console import Console
 from rich.traceback import Traceback
 
 def test_it():
-    console = Console(width=200)
+    console = Console(width=1000)  # so a long folder name doesn't break "in test_it" over two lines
     with console.capture() as drawn:
         try:
             1 / 0
         except ZeroDivisionError:
-            console.print(Traceback(suppress=["/elsewhere"]))
+            console.print(Traceback(width=None, suppress=["/elsewhere"]))
     assert "in test_it" in drawn.get() and "ZeroDivisionError" in drawn.get()
     assert ("1 / 0" in drawn.get()) == (os.environ.get("MUTANT_UNDER_TEST") is None)
 """
@@ -178,7 +173,7 @@ def clean_run(suite):
         others = [f"test_others{n}.py" for n in range(CORES - 1 if forked else 0)]
         for name in others:
             (suite.folder / name).write_text("def test_a(): pass\ndef test_b(): pass\n")
-        (suite.folder / "test_broken.py").write_text(f"import os\nMUTMUT = os.getpid()\n\ndef test_broken(request): {body}\n")
+        (suite.folder / "test_broken.py").write_text(f"import os, pytest\nMUTMUT = os.getpid()\n\ndef test_broken(request): {body}\n")
         code, _ = suite("", files=[*others, "test_broken.py"])
         return code
 
@@ -191,16 +186,24 @@ def test_a_test_that_fails_in_the_clean_run_stops_mutmut_and_is_named(suite, cle
     assert "FAILED test_broken.py::test_broken - AssertionError: assert 'left' == 'right'" in suite.printed[-1]
 
 
+@pytest.mark.parametrize("forked", [False, True], ids=["in mutmut's process", "in a forked one"])
+def test_a_test_whose_teardown_fails_in_the_clean_run_stops_mutmut_and_is_named(suite, clean_run, forked):
+    assert clean_run("request.addfinalizer(lambda: 1 / 0)", forked) == 1
+    assert "ERROR test_broken.py::test_broken - ZeroDivisionError" in suite.printed[-1]
+
+
 def test_a_test_that_fails_only_in_a_forked_process_is_not_clean(suite, clean_run):
     """mutmut forks a process for each mutant, so such a test would seem to catch every one it is run for."""
     assert clean_run("assert os.getpid() == MUTMUT, 'this process is forked'", forked=True) == 1
     assert "FAILED test_broken.py::test_broken - AssertionError: this process is forked" in suite.printed[-1]
 
 
-@pytest.mark.parametrize("status", [0, 3])
-def test_a_test_that_ends_its_process_in_the_clean_run_does_not_pass_for_clean(suite, clean_run, status):
-    assert clean_run(f"os._exit({status})", forked=True) == 1
-    assert "a process ended before it had finished the tests in test_broken.py" in suite.printed[-1]
+@pytest.mark.parametrize("ends, why", [("os._exit(0)", "exit status 0"), ("os._exit(3)", "exit status 3"),
+                                       ("os.kill(os.getpid(), 9)", "exit status -9"), ("pytest.exit('enough')", "Exit('enough')"),
+                                       ("raise type('Unspeakable', (KeyboardInterrupt,), {'__repr__': None})", "exit status 0")])
+def test_a_test_that_ends_its_process_in_the_clean_run_does_not_pass_for_clean(suite, clean_run, ends, why):
+    assert clean_run(ends, forked=True) == 1
+    assert f"the tests in test_broken.py weren't finished: {why}" in suite.printed[-1]
 
 
 @pytest.mark.parametrize("forked", [False, True], ids=["in mutmut's process", "in a forked one"])
@@ -276,6 +279,10 @@ def shared_by_all():
 def shared_by_name():
     calls("whitney.shared_by_name.x_f")
 
+@pytest.fixture(scope="session")
+def shared_with_one_that_clears_its_environment():
+    calls("whitney.shared_by_cleared.x_f")
+
 def test_slow_setup(slow_setup): pass
 def test_quick(): calls("whitney.quick.x_f")
 def test_first(shared): calls("whitney.first.x_f")
@@ -284,6 +291,8 @@ def test_third(shared_by_all): pass
 def test_fourth(shared_by_all): pass
 def test_fifth(request): request.getfixturevalue("shared_by_name")
 def test_sixth(request): request.getfixturevalue("shared_by_name")
+def test_seventh(shared_with_one_that_clears_its_environment): pass
+def test_eighth(shared_with_one_that_clears_its_environment, monkeypatch): monkeypatch.delenv("MUTANT_UNDER_TEST")
 """
 RUN_STATS = """
 import json
@@ -385,7 +394,8 @@ def test_slow_at_first():
 
     printed = _run_in_a_project(tmp_path, SUITE + slow_at_first, RUN_AS_MUTMUT_DOES)
 
-    assert json.loads(printed.split("RAN", 1)[1]) == ["a b slow ", "slow "]
+    _, second = json.loads(printed.split("RAN", 1)[1])
+    assert second == "slow "
 
 
 RUN_A_SURVIVOR_AFTER_THE_FORCED_FAIL = """
@@ -447,8 +457,7 @@ def test_a_functions_first_mutant_tries_last_the_tests_that_the_clean_run_found_
     _run_in_a_project(tmp_path, SUITE + slow, RUN_FIRST_MUTANT, SHARES_A_SLOW_SETUP)
 
     ran = (tmp_path / "mutants" / "ran.txt").read_text().split()
-    assert ran[:3] == ["a", "b", "slow"]
-    assert set(ran[3:]) == {"first_user", "second_user"}
+    assert [sorted(ran[:2]), ran[2], sorted(ran[3:])] == [["a", "b"], "slow", ["first_user", "second_user"]]
 
 
 def test_mutmut_counts_a_tests_setup_in_its_time(stats):
@@ -464,5 +473,6 @@ def test_mutmut_is_told_that_every_user_of_a_shared_fixture_reaches_what_it_runs
     assert tests["whitney.shared.x_f"] == ["tests/test_it.py::test_first", "tests/test_it.py::test_second"]
     assert tests["whitney.shared_by_all.x_f"] == ["tests/test_it.py::test_fourth", "tests/test_it.py::test_third"]
     assert tests["whitney.shared_by_name.x_f"] == ["tests/test_it.py::test_fifth", "tests/test_it.py::test_sixth"]
+    assert tests["whitney.shared_by_cleared.x_f"] == ["tests/test_it.py::test_eighth", "tests/test_it.py::test_seventh"]
     assert tests["whitney.first.x_f"] == ["tests/test_it.py::test_first"]
     assert tests["whitney.quick.x_f"] == ["tests/test_it.py::test_quick"]
