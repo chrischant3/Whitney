@@ -391,7 +391,8 @@ def _report(args: argparse.Namespace) -> int:
     It applies a run's gate to the logs it reads, and knows no more than they
     hold: not which eval files a run expected and never logged, nor whether
     it was interrupted, nor the minimums it was given, which must be given
-    again. Logs of several runs in one folder are counted together.
+    again. A log that holds no run fails it (_empty). Logs of several runs in
+    one folder are counted together.
 
     Raises:
         CannotRun: the folder holds no Inspect log, or one that can't be read.
@@ -1236,8 +1237,9 @@ def render_report(
     The gate fails on an Inspect log that isn't `success`, on any eval file
     whose template falls short (report.check_thresholds), on any `expected`
     eval file no log was read for, so a run that left no logs never passes,
-    on agent runs a cost cap left unmade (costs.render_cap_markdown), and on
-    `stopped`. The report is the header (target, model, the hooks
+    on agent runs a cost cap left unmade (costs.render_cap_markdown), on a log
+    that says it succeeded and holds no run (_empty), and on `stopped`. The
+    report is the header (target, model, the hooks
     left out, versions, eval files, any replaced minimum and a changed
     min_conclusive), one table per eval file, the runs that errored
     (report.render_errored_markdown), what the runs cost
@@ -1275,6 +1277,7 @@ def render_report(
     problems += [f"{name}: no conclusive runs: no log of its runs was read" for name in expected if name not in read]
     unmade, cap_problems = render_cap_markdown(core_logs)
     problems += cap_problems
+    problems += [f"{log.eval.task}: its log says it succeeded but holds no run, so nothing was tested; run it again" for log in core_logs if _empty(log)]
     problems += [stopped] if stopped else []
 
     report = render_markdown(summary)
@@ -1320,6 +1323,16 @@ def report_file(report: str, results_dir: str | Path, model: str, target: str) -
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report, encoding="utf-8")
     return out
+
+
+def _empty(log: object) -> bool:
+    """Whether an eval file's log says it succeeded and holds no run, though no cost cap left its runs unmade.
+
+    Inspect writes no such log, so its runs were taken out or it isn't a
+    whole one. A log that only lost some of them isn't noticed. Nor is an empty one
+    from before logs named their eval file, which holds nothing to gate.
+    """
+    return "eval_file" in (log.eval.metadata or {}) and log.status == "success" and not log.samples and not unmade_runs(log)
 
 
 def _benchmark(task: str) -> bool:

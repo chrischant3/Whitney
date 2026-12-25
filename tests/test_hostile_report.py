@@ -6,6 +6,7 @@ is rendered, so the comparison is of what a reader sees: the same headings,
 rows, links and words, with only the hostile string added to each.
 """
 
+import copy
 import unicodedata
 from html.parser import HTMLParser
 from types import SimpleNamespace as NS
@@ -397,3 +398,51 @@ def test_the_reason_a_run_stopped_is_redacted_for_a_caller_from_python_too(consu
 
     assert result.error == "stopped after 0 of 1 tasks: CannotRun: 401 for [redacted]"
     assert result.gate_failures[-1] == result.error
+
+
+# --- A log that says it succeeded and holds no runs --------------------------------------------------
+
+
+@pytest.mark.parametrize("samples", [[], None])
+def test_a_successful_log_that_holds_no_runs_fails_the_report(consumer, monkeypatch, capsys, samples):
+    log = _log("rules_template", _metadata(str, "template", "template"), samples)
+    (consumer.root / "logs").mkdir()
+    monkeypatch.setattr(cli, "list_eval_logs", lambda folder: [NS(name="a.eval")])
+    monkeypatch.setattr(cli, "read_eval_log", lambda name: log)
+
+    assert cli.main(["report", "logs"]) == 1
+
+    said = "- rules_template: its log says it succeeded but holds no run, so nothing was tested; run it again\n"
+    assert _report(consumer).endswith(f"\n## Problems\n\n{said}")
+
+
+def test_an_empty_log_fails_the_report_whatever_ran_beside_it():
+    ran = _log("rules_template", _metadata(str, "template", "template"), [_run("a", "held")])
+    assert _gated([ran])[1] == []
+
+    [problem] = _gated([ran, _log("rules_no_rules", _metadata(str, "no_rules", "baseline"), [])])[1]
+    assert problem.startswith("rules_no_rules: its log says it succeeded but holds no run")
+
+
+def test_an_empty_log_from_before_eval_files_were_named_is_read_as_before():
+    ran = _log("rules_template", _metadata(str, "template", "template"), [_run("a", "held")])
+
+    assert _gated([ran, _log("agents_md_template", None, []), _log("ifevalcode_template", {}, [])])[1] == []
+
+
+def test_a_log_that_failed_is_not_also_called_empty():
+    log = _log("rules_template", _metadata(str, "template", "template"), [], "error", error=None)
+
+    assert _gated([log])[1] == ["rules_template: error"]
+
+
+def test_runs_a_cost_cap_left_unmade_arent_called_an_empty_log():
+    [capped] = [log for log in _logs(str) if log.eval.task == "capped_template"]
+    ran = _log("rules_template", _metadata(str, "template", "template"), [_run("a", "held")])
+
+    assert _gated([ran, capped])[1] == ["the cost cap (--max-cost-usd 5) stopped the run, so 2 agent runs weren't made"]
+
+    planned_none = copy.deepcopy(capped)
+    planned_none.eval.dataset.sample_ids = []
+    [problem] = _gated([ran, planned_none])[1]
+    assert problem.startswith("capped_template: its log says it succeeded but holds no run")  # the cap left nothing out, so it isn't why
