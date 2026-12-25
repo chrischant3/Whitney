@@ -17,6 +17,7 @@ import atexit
 import base64
 import contextlib
 import functools
+import html
 import importlib.resources
 import json
 import os
@@ -41,6 +42,7 @@ from whitney.checks.stream import final_reply
 from whitney.container import STARTED, harness_version, run_harness
 from whitney.credentials import kilo_auth_path
 from whitney.docker_bridge import as_a_local_run_records, asking_to_think, replies_to_kilo
+from whitney.docker_model import ENTITIES, ORDINARY, however_written
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
@@ -133,6 +135,16 @@ PLAIN_HEADERS = {"accept", "anthropic-beta", "anthropic-version", "content-type"
 PLAIN_WORDS = re.compile(r"[A-Za-z]+(?:[ -][A-Za-z]+)*")
 MAX_PLAIN_WORDS_LENGTH = 15
 AFTER_A_SCHEME = re.compile(r"(?i:Bearer|Basic|Token) +(.+)")
+AFTER_ANOTHER_SCHEME = re.compile(r"[A-Za-z][\w-]* +(.+)")  # ApiKey, or the first word of a team's name
+# A character written as its number, in an address, JSON or a page, and the number's base (docker_model.however_written).
+# Only as far as U+00FF, which a key never goes past: the others would double the time it takes to look through a long text.
+WRITTEN_AS_A_NUMBER = (
+    (re.compile(r"%([0-9A-Fa-f]{2})"), 16),
+    (re.compile(r"\\u00([0-9A-Fa-f]{2})"), 16),
+    (re.compile(r"&#0*([0-9]{2,3});"), 10),
+    (re.compile(r"&#[xX]0*([0-9A-Fa-f]{2});"), 16),
+)
+WRITTEN_BY_NAME = re.compile(f"&(?:{'|'.join(ENTITIES.values())});", re.IGNORECASE)  # as a page does with a few
 # Settings whose keys are ids (a model's, a variant's), which the secret-word rule doesn't judge: a provider or
 # model called my-key keeps its settings. The provider ids at the top are treated the same way.
 ID_KEYED_SETTINGS = ("models", "variants")
@@ -617,8 +629,8 @@ def url_credentials(url: str) -> list[str]:
     pattern, not a parser, so a malformed one (`http://[::1`) raises nothing
     and its user is still found. Up to the last `@` before the first `/`,
     `?` or `#`: an unencoded `@` in a password is covered, but an unencoded
-    `/`, `?` or `#` cuts it short, and a password printed percent-decoded or
-    on its own isn't matched.
+    `/`, `?` or `#` cuts it short. From these pieces redact makes the login
+    as programs print it without the URL (_login_forms).
     """
     authority = URL_AUTHORITY.match(url).group(1)
     userinfo = authority.rpartition("@")[0]
@@ -665,7 +677,7 @@ def login_pieces(user: str, password: str) -> list[str]:
 
 def _basic(user: str, password: str) -> str:
     """What a Basic Authorization header holds of a login."""
-    return base64.b64encode(f"{user}:{password}".encode()).decode()
+    return base64.b64encode(os.fsencode(f"{user}:{password}")).decode()
 
 
 def basic_login(value: str) -> tuple[str, str] | None:
@@ -762,14 +774,20 @@ COLOUR = re.compile(
 )
 
 
-def redact(text: str, secrets: list[str]) -> str:
-    """`text` with each secret of at least MIN_SECRET_LENGTH characters replaced by REDACTED, as written or JSON-escaped.
+def redact(text: str, secrets: Iterable[str]) -> str:
+    """`text` with each secret of at least MIN_SECRET_LENGTH characters replaced by REDACTED, however it is written there.
 
     An event is JSON text, so a line break, quote or backslash in a secret is
-    escaped in it: once, or twice where the tool printed a JSON file. Each
-    long line of a secret of several is replaced on its own too, since a
-    tool such as `cat -n` or `sort` prints the lines apart. So is what follows
-    a scheme such as `Bearer`, which an error can quote without it.
+    escaped in it: once, or twice where the tool printed a JSON file. A
+    program can also write any character of one as an address, JSON or a page
+    does (%2B, \\u002b, &#43;). Each long line of a secret of several is
+    replaced on its own too, since a tool such as `cat -n` or `sort` prints
+    the lines apart. So is what follows a scheme such as `Bearer`, which an
+    error can quote without it, and the login in a URL as a request sends it
+    (_login_forms).
+
+    A secret that the agent itself put in another form, such as `base64` of a
+    key, encoded twice, reversed or in two pieces, isn't found.
 
     The report takes colour codes out of what it quotes, which would join up
     a secret with one in it. So a text that holds such a secret loses its
@@ -781,15 +799,59 @@ def redact(text: str, secrets: list[str]) -> str:
     return text if redacted == without_colours else redacted
 
 
-def _replaced(text: str, secrets: list[str]) -> str:
-    """`text` with each secret, as it stands there, replaced by REDACTED."""
-    secrets = [*secrets, *(match[1] for match in map(AFTER_A_SCHEME.fullmatch, secrets) if match and not plain_words(match[1]))]
-    lines = {line.strip() for s in secrets for line in s.splitlines()}
-    written = {s for s in secrets if len(s) >= MIN_SECRET_LENGTH} | {line for line in lines if len(line) >= MIN_SECRET_LINE}
-    escaped = {_json_escaped(s) for s in written}
-    for secret in sorted(written | escaped | {_json_escaped(s) for s in escaped}, key=len, reverse=True):
-        text = text.replace(secret, REDACTED)
+def _replaced(text: str, secrets: Iterable[str]) -> str:
+    """`text` with each secret, however it is written there, replaced by REDACTED."""
+    decoded = _decoded(text)  # only to look in: finding every spelling in `text` itself takes far longer
+    for secret, looks_like, escaped in _to_hide(tuple(secrets)):
+        if looks_like in decoded and decoded.count(looks_like) > text.count(secret):  # more of them than are written as they are
+            text = re.sub(rf"(?<!\\)\\*{however_written(secret)}", REDACTED, text)  # with all the backslashes before it, or one left could spoil the JSON
+        for form in escaped:
+            text = text.replace(form, REDACTED)
     return text
+
+
+@functools.lru_cache
+def _to_hide(secrets: tuple[str, ...]) -> list[tuple[str, str, list[str]]]:
+    """What redact looks for, the longest first: each text to hide, how _decoded gives it, and it JSON-escaped twice, once and not at all."""
+    secrets += tuple(form for secret in secrets for form in _login_forms(secret))
+    texts = {part for secret in secrets for part in (secret, _after_a_scheme(secret)) if len(part) >= MIN_SECRET_LENGTH}
+    texts |= {line.strip() for text in texts for line in text.splitlines() if len(line.strip()) >= MIN_SECRET_LINE}
+    return [
+        (text, _decoded(text), list(dict.fromkeys([_json_escaped(_json_escaped(text)), _json_escaped(text), text])))
+        for text in sorted(texts, key=len, reverse=True)
+    ]
+
+
+def _after_a_scheme(secret: str) -> str:
+    """What follows a scheme in `secret`, such as the key in `Bearer <key>` or `ApiKey <key>`; "" if nothing does that could be a key."""
+    if match := AFTER_A_SCHEME.fullmatch(secret):
+        return "" if plain_words(match[1]) else match[1]
+    match = AFTER_ANOTHER_SCHEME.fullmatch(secret)
+    return "" if match is None or plain_words(match[1]) or ORDINARY.fullmatch(match[1]) else match[1]
+
+
+def _login_forms(secret: str) -> list[str]:
+    """If `secret` is the `user:pass@` that url_credentials takes from a URL: that login as programs print it on its own. Else [].
+
+    That is the `Basic` header a request sends it in, which `curl -v` prints
+    for a proxy, the user and password as they are and percent-decoded, and
+    the password alone, or the token that stands in the place of a user,
+    unless it is a few plain words. redact skips what is too short.
+    """
+    if not secret.endswith("@"):
+        return []
+    forms = []
+    for login in dict.fromkeys([secret[:-1], unquote(secret[:-1])]):
+        user, colon, password = login.partition(":")
+        forms += [f"Basic {_basic(user, password)}", *(alone for alone in (login, password if colon else user) if not plain_words(alone))]
+    return forms
+
+
+def _decoded(text: str) -> str:
+    """`text` with each character written as %2B, \\u002b, &#43;, &#x2B; or &amp; as itself, and without its backslashes."""
+    for pattern, base in WRITTEN_AS_A_NUMBER:
+        text = pattern.sub(lambda number: chr(int(number[1], base)), text)
+    return WRITTEN_BY_NAME.sub(lambda name: html.unescape(name[0].lower()), text).replace("\\", "")
 
 
 def _json_escaped(text: str) -> str:

@@ -406,20 +406,26 @@ def _parts(secrets: Iterable[str | None]) -> list[str]:
 
 
 def _without(secrets: Iterable[str | None]) -> Callable[[bytes], bytes]:
-    """What takes `secrets` out of a reply, however each character is written there: JSON may escape it, and JSON
-    in a string of its own does so again, and an address or a page has ways of its own (%2B; &#43;, &#x2B; and &amp;)."""
+    """What takes `secrets` out of a reply, however each character is written there (however_written)."""
     from whitney.agent import MIN_SECRET_LENGTH, REDACTED
+
+    long_enough = {secret for secret in secrets if secret and len(secret) >= MIN_SECRET_LENGTH}
+    if not long_enough:
+        return bytes  # which leaves it as it is
+    found = "|".join(map(however_written, sorted(long_enough, reverse=True)))  # one before another that starts it
+    return functools.partial(re.compile(found.encode()).sub, REDACTED.encode())
+
+
+def however_written(secret: str) -> str:
+    """A pattern for `secret` however each of its characters is written: JSON may escape it, and JSON in a string of
+    its own does so again, and an address or a page has ways of its own (%2B; &#43;, &#x2B; and &amp;)."""
 
     def written(character: str) -> str:
         code = ord(character)
         entities = [rf"\#0*{code}", rf"\#x0*{code:x}", *filter(None, [ENTITIES.get(character)])]
         return rf"\\{{0,7}}(?:{re.escape(character)}|(?i:u{code:04x}|%{code:02x}|&(?:{'|'.join(entities)});))"
 
-    long_enough = {secret for secret in secrets if secret and len(secret) >= MIN_SECRET_LENGTH}
-    if not long_enough:
-        return bytes  # which leaves it as it is
-    found = "|".join("".join(map(written, secret)) for secret in sorted(long_enough, reverse=True))  # one before another that starts it
-    return functools.partial(re.compile(found.encode()).sub, REDACTED.encode())
+    return "".join(map(written, secret))
 
 
 class _AsConfigured:
