@@ -1,6 +1,6 @@
 [project]
 name = "whitney"
-version = "0.3.0"
+version = "0.4.0"
 description = "AI-Assisted Development Instruction Eval Framework"
 requires-python = ">=3.11"
 license = "MIT"
@@ -58,10 +58,11 @@ testpaths = ["tests"]
 # End-to-end smoke tests call real models and cost money, so the default run
 # (and check.py and mutmut, which run it) leaves them out. Run them on purpose
 # with `pytest -m e2e tests/e2e`; see tests/e2e/test_core_scenarios.py.
-addopts = ["-m", "not e2e and not packaging"]
+addopts = ["-m", "not e2e and not packaging and not containers"]
 markers = [
     "e2e: end-to-end smoke test against a real harness and model (opt-in, costs money)",
     "packaging: installs the built wheel in a temporary venv (check.py full only)",
+    "containers: runs each harness in its real container against a scripted model (opt-in, needs Docker, costs nothing)",
 ]
 
 # Mutation testing (CONSTRAINTS.md). mutmut copies the project into mutants/,

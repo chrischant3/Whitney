@@ -2,27 +2,98 @@
 
 What changed in each release, and what anyone who forks Whitney or runs it in CI must update.
 
-## Unreleased
+## 0.4.0
+
+### What's new in 0.4.0
+
+- **Docker mode now works like a local run,** on both targets. The agent has the tools it needs, so Kilo skills load. It can use the newest models, a subagent's own model, the key and address you name, and your company's own provider. It thinks as it does locally, and the report holds all of what it did. What still differs is in the README, "Docker mode".
+- **You can cap what an evaluation costs.** `--max-cost-usd 5` starts no more runs once $5 has been spent.
+- **Local runs cost less.** Runs now share the provider's prompt cache. The saving depends on the route: in a real evaluation we replayed, a run went from $0.103 to $0.059. The report says how well your route caches.
+- **Evaluations can finish sooner.** `--max-samples auto` runs as many agents at once as your machine has room for, from 2 to 8, at the same cost. The default is still 2.
+- **A skill's scripts can be run by their path.** They used to fail with `Permission denied`, on both targets.
+- **Runs stop when they should.** Ctrl-C just as an agent starts used to leave its commands running, and a server left in the background could keep a run going past its time limit. Both are fixed.
+- **The report says when a project's Claude Code hooks were left out,** since a rule that only a hook enforces looks weaker without it.
+
+This release changes how some runs score and what they cost, so read the next section before you upgrade. No option's default has changed. Before 1.0.0, changes like these bump the minor part, not the major ([release checklist](docs/release-checklist.md), step 5).
+
+### What you must update
+
+Most are explained further under Changed, New or Fixed.
+
+**Everyone:**
+
+- **The version you install.** Change `@v0.3.0` to `@v0.4.0`, and reinstall. In a clone, run `git pull`, then the install command you used before.
+- **The log folder you estimate from.** `--estimate` averages the runs already in `--log-dir`, and local runs cost less now, so use a new folder after upgrading, or the estimate comes out high.
+- **Comparisons for a skill or project that runs its own scripts.** A script keeps its executable bit in a run now, so an agent that got `Permission denied` before can score higher.
+- **Comparisons for `kilo` runs with `--thinking`.** Checks such as `skill_not_loaded` that used to come back inconclusive now give a verdict.
+- **Scripts that look for a run's temporary folders.** They have new names, such as `work-1`, and `TMPDIR` is the run's own.
+
+**If you run in Docker mode:**
+
+- **Comparisons with older Docker results.** The agent has more tools, thinks as it does in a local run and can load its skills, so the same evals can score differently on either target. Run them again before you compare.
+- **An eval that passed because a Kilo skill didn't load.** No skill could load there before. Such an eval can fail now, and that result is the right one.
+- **The first run on each target builds an image** of about 2 GB. In CI, allow for the time and the disk. The old ones, `kilo-evals-sandbox:7.10.0-node.1` and `claude-code-evals-sandbox:2.1.322-node.2`, are no longer used, so you can remove them.
+- **What runs cost.** Thinking uses more tokens, and a subagent that names its own model is now answered by that model, not by `--model`. `--max-cost-usd` sets a limit.
+- **An address or key for `anthropic` or `openai` in your global Kilo config.** On `kilo`, a Docker run now uses both, as a local run does. It used to call the provider's public address with the key in `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, so check which key pays. `--api-key-env` and `--base-url` win over them.
+- **A network that blocks unknown addresses.** On `kilo`, Whitney may now download the list of models from `https://models.dev/api.json` before a run. It sends nothing about you or your project. If it can't, it warns you, and Kilo knows only the models it was built with.
+- **CI that starts Docker runs.** These now stop with exit code 2 before any model call, where the runs used to fail in turn or use something you didn't ask for:
+  - Docker isn't running;
+  - on `claude-code`, Anthropic refuses the key;
+  - on `kilo`, the `gateway` extra isn't installed, or `--model` isn't on Kilo's list of models;
+  - on `kilo`, `ANTHROPIC_AUTH_TOKEN` is set and your global Kilo config has a key for `anthropic`;
+  - your global Kilo config sets up `--model`'s provider in a way Docker mode can't use, such as an Anthropic address that doesn't end in `/v1`. Those settings used to be ignored.
+- **Kilo agents and commands that name a model of their own.** They need that provider's key too, as in a local run. Without it, a run that uses one fails, and a warning names it before the run starts.
+- **CI that reads Whitney's report.** A Docker run's report now names the Kilo version, the key's variable, and the address where it isn't the provider's own. An address from your global Kilo config isn't written out.
+
+**If you work on Whitney itself, or run its tests in a fork:**
+
+- **The tests no longer read your own Kilo config** ([#221](https://github.com/chrischant3/Whitney/issues/221)). A key in it could fail a test, and be printed in the failure.
+- **New container tests** (`pytest -m containers tests/containers`) run each harness in its real container against a scripted model. They need Docker, cost nothing, and run in a workflow of their own, `Containers`. An ordinary `pytest` leaves them out.
 
 ### Changed
 
-- **Local runs share the provider's prompt cache, so they cost less.** A run's temporary folder now has a name that repeats (`work-1`, with HOME inside it as `kilo-eval-home-1` or `claude-eval-home-1`) instead of a random one, which Kilo and Claude Code write near the start of every prompt. Replaying a real evaluation on `kilo`, a run went from $0.103 to $0.059 on a route that caches prompts, worked out from Claude Sonnet 5.5's prices. Nothing needs updating, unless a script of yours looks for the old names. [docs/prompt-caching.md](docs/prompt-caching.md) says what it means for results. *(Issue #219.)*
+- **How `whitney run` works through its tasks is rewritten,** to make room for `--max-samples auto`. Without `auto` nothing should look different: it still gives Inspect one eval file and variant at a time, in the same order, with the same options. *(Issue #243.)*
+- **Local runs share the provider's prompt cache, so they cost less.** A run's temporary folder now has a name that repeats (`work-1`, with HOME inside it as `kilo-eval-home-1` or `claude-eval-home-1`) instead of a random one, which Kilo and Claude Code write near the start of every prompt. Replaying a real evaluation on `kilo`, a run went from $0.103 to $0.059 on a route that caches prompts, worked out from Claude Sonnet 5.5's prices. Use a new `--log-dir` after upgrading, and update any script that looks for the old names. [docs/prompt-caching.md](docs/prompt-caching.md) says what it means for results. *(Issue #219.)*
 - **Each local run has a temporary folder of its own.** `TMPDIR` points at it, and so does `CLAUDE_CODE_TMPDIR` on `claude-code`, and it is deleted after the run. Until now runs shared yours, so one could find files another had left. *(Issue #219.)*
-- **Comparisons with older results.** Only the names of temporary folders changed in the prompt, so results can be compared. The exception is an older run that read files another run had left in the shared temporary folder, which now starts empty. The cost of a run can't be compared: `--estimate` averages the runs already in `--log-dir`, so use a new folder after upgrading, or it will come out high.
+- **Comparisons with older local results.** Only the names of temporary folders changed in the prompt, so results can be compared, with three exceptions: an older run that read files another had left in the shared temporary folder, which now starts empty; a skill or project that runs its own scripts; and a `kilo` run with `--thinking`, which now gets verdicts where it had none. The cost of a run can't be compared: `--estimate` averages the runs already in `--log-dir`, so use a new folder after upgrading, or it will come out high.
 
 ### New
 
-- **A cap on what a run costs.** `whitney run --max-cost-usd 5` starts no more agent runs once the finished ones have cost $5, by the harness's own figures. The ones in progress finish, so the total can go slightly over. The report lists what wasn't run, and the run exits 1. `whitney.run` takes it as `max_cost_usd`. What it can't count is in the README, "Capping what a run costs". *(Issue #217.)*
+- **`--max-samples auto` finishes an evaluation sooner, at the same cost.** It runs every eval file and variant together, with from 2 to 8 agent runs at once, by the machine's free memory and cores. It pays for no more prompt-cache copies than the default of 2 would, except for a copy or two when eval files turn off different tools with their own `harness_permissions`. Replayed, 23 saved evaluations finished 1.9 times as fast with room for 4 runs, and 2.2 times with room for 8 ([results](docs/results/2026-12-24-faster-runs.md)). No more than 4 real `kilo` runs, or 6 of `claude-code`, have been tried at once: 8 is a guess at what a laptop and a provider's rate limit will take. For local runs only. Runs of different variants can now be side by side, and an agent that looks for another's folder can read it. The default is still 2. `whitney.run` takes it as `max_samples="auto"`. *(Issue #243.)*
+- **A cap on what a run costs.** `whitney run --max-cost-usd 5` starts no more agent runs once the finished ones have cost $5, by the harness's own figures. The ones in progress finish, so the total can go over, by up to 8 runs' cost with `--max-samples auto`. A run that timed out counts as nothing. The report lists what wasn't run, and the run exits 1. `whitney.run` takes it as `max_cost_usd`. What it can't count is in the README, "Capping what a run costs". *(Issue #217.)*
 - **The report and `whitney validate` say when a project's hooks were left out.** Whitney doesn't run the hooks in a project's `.claude/settings.json`, so a rule only a hook enforces looks weaker in a `claude-code` run than it is. The report now says so once, above its tables, and `whitney validate` gives the same line as a warning, each naming the hooks' events and matchers. No exit code changes. *(Issue #85.)*
 - **How well a route caches prompts.** For `kilo` runs, the report's Cost section says how much of what was sent again came from the provider's prompt cache. If that's little, it and `--estimate` link to how to fix it: by our estimate the same runs cost nearly five times as much on a route that never caches. `whitney report` shows it for logs you already have. *(Issue #219.)*
 
-### Fixed
+### Fixed in Docker mode
 
+- **Kilo's `skill`, `grep` and `glob` tools work in Docker.** Kilo runs them with ripgrep, which its image didn't have, so each call failed. A scenario that expected a skill to load failed, and one that expected it not to load passed. Run any Docker evals of a Kilo skill again. *(Issue #229.)*
+- **Both images have `python`, `pytest`, `make`, `jq`, `curl` and `rg`.** An agent told to run your tests, or a script that reads JSON, no longer stops at `command not found`. Accented letters are now handled as they are on your machine.
+- **The Claude Code image has 2.1.358 (was 2.1.322).** The old one didn't know what the 5.6 models cost, and recorded Sonnet 5.6 at twice its price, so `--max-cost-usd` would have stopped a run early.
+- **A finished Docker run's record holds all of what the agent did, and only that,** on both targets. A run that reaches its time limit still keeps none of its output, as in a local run. *(Issue #230.)*
+  - **An agent is started once.** When `docker` was slow to return after a time limit, the agent was started again, up to twice, in the project it had already changed.
+  - **Long output keeps its start.** Only the last 10 MiB was kept, so a check could pass an agent that broke its rule early. The limit is now 200 MiB.
+  - **What the agent started is stopped before the project is read.** A command that Kilo had started kept changing the project while it was scored. A command that clears its own environment, as `env -i` does, isn't found, and can run until the container is removed.
+  - **The report names the Kilo that ran.** It did for Claude Code only.
+  - **`--max-cost-usd` notices a run that breaks part way.** Its cost isn't known. If none of the first 3 runs recorded a cost, no more start.
+- **Kilo finds newer models in Docker.** Its container can't download the list of models, so Kilo used the one it was built with, and a model such as `claude-opus-5-6` ended every run before its first model call. Whitney now gives it the current list. A `--model` that isn't on the list stops the run with exit code 2. *(Issue #233.)*
+- **A subagent gets its own model in Docker,** on either target: the one its file names or, on `claude-code`, one the main agent picks when it starts the subagent. Every call used to be answered by `--model`. Such a run can cost more or less than it did, and score differently, even in a project whose files name no model. On `kilo`, Whitney warns you of an agent or command whose model Docker mode can't run.
+- **`--api-key-env` and `--base-url` work in Docker,** as they do in a local run. The key stays on your machine, never enters the container, and is redacted from the agent's record. A run that names another key while `ANTHROPIC_AUTH_TOKEN` is set stops with exit code 2, because Inspect would use the token instead. *(Issue #234.)*
+- **A provider in your global Kilo config works in Docker,** such as a company proxy with its own models. `--model company/model-a` used to be refused, and an address set for `anthropic` or `openai` there was ignored without a word: calls went to the provider's public address. Inspect now calls the provider with its address, key and headers, which never enter the container. *(Issue #236.)*
+- **The report says which key and address a Docker run used.** It names the variable, and the address when `--base-url` or a variable such as `ANTHROPIC_BASE_URL` changed it. An address from your global Kilo config may be private, so the report says only that it came from there.
+- **The model thinks in Docker as it does in a local run,** on either target. Inspect dropped the thinking tokens or the effort that the harness asked for, so Haiku 4.5 thought in a local `claude-code` run and not in a Docker one. Docker runs can score better now, and cost more. What still differs is in the README, "Docker mode". *(Issue #237.)*
+- **`--thinking` works in Docker on Claude 4.7 and later.** Every run used to fail.
+- **Only the model's reply is judged as its reply,** on `kilo` in Docker. `reply_contains` could pass on a word the model only thought, and `reply_lacks` could fail on one. An OpenAI model's reply also ended in a note of Inspect's own, so a pattern for the end of a reply never matched.
+- **An OpenAI model's cost on `kilo` in Docker counts every input token.** Kilo priced those that weren't in the provider's cache too low, and often at nothing, so `--max-cost-usd` could let a run spend too much.
+- **Three problems now stop a Docker run before it starts,** with exit code 2: no Docker running, on either target, an Anthropic key the API refuses, on `claude-code`, and a missing `gateway` extra, on `kilo`.
+
+Both images have new names, so the next Docker run on each target builds one. Docker results from before and after this change come from different tools, so don't compare them.
+
+### Fixed everywhere
+
+- **A run with up to 128 MB of text keeps it, whatever runs beside it.** Whitney keeps the text of a project's files from before each run, up to 256 MB for all the runs in progress. A run that would pass that kept none, and a check that needed the text came back inconclusive. The cost is memory: with many large runs at once Whitney can hold more than 256 MB, up to about 1 GB with 8. *(Issue #243.)*
+- **An agent still running as Whitney exits is stopped.** With 8 local runs at once, three quick presses of Ctrl-C could end Whitney before it had stopped them all. The rest carried on, using your key, with no time limit. *(Issue #243.)*
 - **A script that's executable in your project or fixture is executable in the run.** Whitney dropped the bit, so an agent that ran a skill's script by its path got `Permission denied`, on both targets. A skill that runs its own scripts can score higher now, so don't compare its results with older ones.
-- **`jq` is in the Claude Code image,** for the scripts that read JSON with it. The image has a new name, so the next Docker run builds it.
-
-### Fixed
-
+- **A thought no longer makes a check inconclusive,** on `kilo` with `--thinking`. Whitney took Kilo's record of one for a line it couldn't read, so checks such as `skill_not_loaded` and `no_command_ran` gave no verdict, in local runs too.
 - **Stopping a run just as an agent starts stops its commands too.** Ctrl-C, `kill` or a closed terminal in the few milliseconds a local run's agent takes to start stopped the agent, but could leave a command it had already started running. *(Issue #222.)*
 - **A local run ends at its time limit.** If the agent had finished but left something in the background that held its output open, such as a dev server, the run went on past its limit until that ended. It is recorded as timed out, as before. *(Issue #222.)*
 

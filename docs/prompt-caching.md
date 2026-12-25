@@ -4,7 +4,7 @@ An agent run sends the whole conversation again with every step: the harness's t
 
 So the same evaluation can cost several times as much on a route that doesn't cache. These are 20 runs of a real evaluation, replayed for free. The prices are worked out from their token counts, not billed ([how it was measured](results/2026-12-24-shared-prompt-cache.md)):
 
-| Route | Whitney 0.3.0 | Now |
+| Route | Whitney 0.3.0 | 0.4.0 |
 |---|---|---|
 | Caches prompts | $0.103 a run | $0.059 a run |
 | Loses Kilo's cache marks on the way | $0.286 a run | $0.281 a run |
@@ -56,7 +56,7 @@ What Kilo sends with each package was checked against a stand-in, not against a 
 
 ## What Whitney does
 
-A cached prompt is reused only up to its first changed character. Kilo and Claude Code both write the paths of HOME and of the project near the start of the prompt, so Whitney gives each local run's temporary folder a name that repeats, `work-1`, and puts the project and the run's HOME in it. The folder is still made new and empty for every run and deleted after it. Runs at the same time get a number each, and each number pays once for its own copy of the prompt, so a higher `--max-samples` costs slightly more. Anthropic keeps a cached prompt for five minutes from its last use, and OpenAI keeps one for at least 30 with its newer models.
+A cached prompt is reused only up to its first changed character. Kilo and Claude Code both write the paths of HOME and of the project near the start of the prompt, so Whitney gives each local run's temporary folder a name that repeats, `work-1`, and puts the project and the run's HOME in it. The folder is still made new and empty for every run and deleted after it. Runs at the same time get a number each, and each number pays once for its own copy of the prompt, so a higher `--max-samples` costs slightly more. `--max-samples auto` is the exception. It gives each prompt numbers of its own, and pays for no more copies in all than two runs at once would, [with one rare exception](results/2026-12-24-faster-runs.md#what-this-doesnt-show). Anthropic keeps a cached prompt for five minutes from its last use, and OpenAI keeps one for at least 30 with its newer models.
 
 ## Keeping runs apart
 
@@ -68,6 +68,7 @@ A path that repeats must not let one run reach the next, so Whitney does two thi
 What that doesn't cover:
 
 - A command left running that has moved to another folder and works out the old path for itself. On macOS that includes a shell command that moved and still writes to `$HOME` or `$TMPDIR`, because macOS hides the environment of its own programs, such as `/bin/sh`.
+- Runs at the same time, which can read each other's folders if an agent looks for them. With `--max-samples auto` the run beside a `baseline` one may be a `template` one, whose folder holds the rules.
 - Work handed to something that was running already, such as a cron job, or a Docker container with the project mounted that restarts later.
 - Anything kept outside HOME and `TMPDIR` under the project's path, because the next run's project is at the same path. After `npm link` or `pip install -e .` into a Node or Python that all runs share, for example, a later run could load its own project without installing it. Before, a run's path was never used again.
 - Files an agent puts in a shared place by name, such as `/tmp/notes`, and tools it installs with your version manager. This is the same as before.

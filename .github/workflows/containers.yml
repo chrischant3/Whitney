@@ -1,0 +1,54 @@
+# Builds the container of each target and runs the real Kilo and Claude Code in
+# them, on every pull request into main (#229). The rest of the suite stands in
+# for the container, so nothing else can see that an image lacks a tool.
+#
+# No model is called: tests/containers/scripted_model.py answers for it, so the
+# job needs no key. Like checks.yml it runs the pull request's own code, on
+# `pull_request` with a read-only token and no secrets.
+name: Containers
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: containers-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  containers:
+    name: "containers: ${{ matrix.target }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Split by name so that each test runs in one of the two, whatever it is called.
+        include:
+          - target: kilo
+            tests: kilo
+          - target: claude-code
+            tests: not kilo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Whitney with every extra
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --require-hashes -r requirements.lock
+          .venv/bin/pip install --quiet --no-deps -e .
+
+      - name: Run the harness in its container
+        run: .venv/bin/python -m pytest -m containers tests/containers -k "$TESTS"
+        env:
+          TESTS: ${{ matrix.tests }}

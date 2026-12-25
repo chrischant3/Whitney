@@ -13,7 +13,9 @@ Modelled on inspect_swe's opencode() agent, with deliberate differences:
 """
 
 import asyncio
+import atexit
 import contextlib
+import functools
 import importlib.resources
 import json
 import os
@@ -28,14 +30,17 @@ from pathlib import Path
 
 from inspect_ai.agent import Agent, AgentState, agent, sandbox_agent_bridge
 from inspect_ai.log import transcript
-from inspect_ai.model import ChatMessageAssistant, ChatMessageUser
-from inspect_ai.util import sandbox, store
+from inspect_ai.model import ChatMessageAssistant, ChatMessageUser, Model
+from inspect_ai.util import SandboxEnvironment, sandbox, store
 
-from whitney import capture, capture_proxy
+from whitney import capture, capture_proxy, kilo_models
 from whitney.checks.reply import NO_REPLY
 from whitney.checks.stream import final_reply
+from whitney.container import STARTED, harness_version, run_harness
 from whitney.credentials import kilo_auth_path
+from whitney.docker_bridge import as_a_local_run_records, asking_to_think, replies_to_kilo
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
+from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
 from whitney.steady_folders import SteadyFolder, own_temp, settle
@@ -47,13 +52,15 @@ PROJECT_DIR = "project"
 COMPOSE_FILE = Path(str(importlib.resources.files("whitney") / "sandbox" / "compose.yaml"))
 RUN_STORE_KEY = "kilo_run"
 DOCKER_HOME = "/home/node"  # the sandbox image's unprivileged user (sandbox/Dockerfile)
+CONFIG_TIMEOUT = 60  # seconds; `kilo debug config` took under 4 on Kilo 7.10.0
 
 # What a local Kilo run keeps of the caller's environment: enough to find
 # programs, set the locale and reach the network through a proxy. The agent's
 # shell inherits Kilo's environment, and its tool output is stored in the eval
 # log, so provider keys, cloud and CI tokens and GIT_* variables stay out.
 # The host's keys Inspect may answer a bridged Docker call with, which a Docker Kilo run's record is redacted of.
-DOCKER_HOST_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "KILO_API_KEY")
+DOCKER_HOST_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "KILO_API_KEY")
+CUSTOM_HEADERS = ("ANTHROPIC_CUSTOM_HEADERS", "OPENAI_CUSTOM_HEADERS")  # headers, one a line, that the vendors' clients add to Inspect's calls
 # Variables the run's config names as {env:NAME} are added to these.
 LOCAL_ENV_PASSTHROUGH = (
     "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "USER", "LOGNAME",
@@ -103,6 +110,12 @@ SECRET_OPTION_WORDS = {
 # The end of a name written in one case with no word breaks (apikey, ACCESSTOKEN), which is one word; not
 # anywhere in it, so tokenizer is kept.
 SECRET_IN_A_NAME = ("apikey", "token", "secret", "password", "passphrase")
+# And of a setting that a container isn't given: several secrets, or where something is.
+NOT_FOR_A_CONTAINER = (
+    "headers", "keys", "tokens", "secrets", "passwords", "cookies",
+    "url", "uri", "host", "hostname", "endpoint", "domain", "server", "proxy", "address",
+    "urls", "uris", "hosts", "hostnames", "endpoints", "domains", "servers", "proxies", "addresses",
+)  # fmt: skip
 # Request headers that hold no secret, in lower case. A proxy can take its key in a header of any name (x-bf-vk),
 # so any other header's value is a secret, unless it is a few plain words: redacting "Platform" from an
 # `X-Team: Platform` would take that word out of the whole record.
@@ -115,18 +128,9 @@ ID_KEYED_SETTINGS = ("models", "variants")
 # A URL's user, password and host, after a scheme that a proxy variable may leave out, up to its path.
 URL_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?([^/?#]*)")
 URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+OF_THE_HOSTS = re.compile(rf"{URL_SCHEME.pattern}|\{{(env|file):")  # an address, or a value Kilo reads from a variable or a file
 # The variables in LOCAL_ENV_PASSTHROUGH that can hold a proxy's user and password.
 PROXY_VARIABLES = tuple(name for name in LOCAL_ENV_PASSTHROUGH if name.lower() in ("http_proxy", "https_proxy", "all_proxy"))
-
-# Kilo providers whose request format Inspect's bridge serves, each with how a
-# model id becomes the id in that provider's Kilo catalog: the Kilo Gateway
-# writes Anthropic versions with dots (claude-haiku-4.5), Kilo's Anthropic
-# catalog with dashes (claude-haiku-4-5). Kilo's own `kilo` provider can't be
-# used: it appends a Gateway path the bridge doesn't serve (tasks/plan.md T16).
-BRIDGE_PROVIDERS = {
-    "anthropic": lambda model_id: model_id.replace(".", "-"),
-    "openai": lambda model_id: model_id,
-}
 
 
 @agent
@@ -164,10 +168,13 @@ def kilo(
         auto: pass --auto, which approves every permission not explicitly
             denied, so `ask` behaves like `allow`.
         timeout: seconds before the Kilo run is killed.
-        api_key_env: local mode only. Name of the environment variable (e.g.
+        api_key_env: name of the environment variable (e.g.
             ANTHROPIC_API_KEY, from the shell or .env) holding the API key for
-            model's provider. Unset, the global Kilo config supplies it.
-        base_url: local mode only. Overrides the provider's base URL.
+            model's provider. Unset, the global Kilo config supplies it
+            locally, and Inspect's own choice in Docker. In Docker the task
+            gives Inspect the model with the key (docker_model.answering_model);
+            here it is for the models of the project's agents.
+        base_url: overrides the provider's base URL, in the same way.
         agent_name: run with `--agent NAME`, so that agent is the primary
             agent. Kilo falls back to its default agent, exiting 0, if the
             name isn't a primary agent's (docs/spike-findings.md, "Case 4").
@@ -178,66 +185,80 @@ def kilo(
             provider's baseURL, the proxy's origin alone; in Docker from
             Inspect's own log of the bridged calls.
         thinking: run with `--variant high --thinking` (capture.KILO_THINKING),
-            so the model thinks and its text is in the stream. The task asks
-            Inspect for a budget in Docker, where the bridge drops the variant.
+            so the model thinks and its text is in the stream.
         capture_texts: what to look for in the requests (capture.texts_to_find), redacted.
 
     Side effects: stores the exit code, JSON event stream and stderr under
-    RUN_STORE_KEY, with the values of any keys the run was given redacted.
+    RUN_STORE_KEY, with the values of any keys the run was given redacted
+    (in Docker mode, which gives it none, the host's: docker_secrets), and
+    in Docker mode `harness_version`, the container's Kilo.
     Docker mode writes a temporary Kilo global config in the sandbox; local
     mode runs Kilo in a temporary HOME (see kilo_home) with a temporary
     KILO_CONFIG overlay (see local_config_overlay), only the environment
     variables in LOCAL_ENV_PASSTHROUGH plus those the overlay references,
     and git without the user's git config (whitney.git_env). With
     capture_prompt or thinking it also stores `sent` (capture only) and
-    `thinking` (capture.run_entries), and in Docker redacts the whole
-    record of the host's keys (docker_secrets), as claude_code does; with
-    neither, a run records only the fields above and starts no proxy.
+    `thinking` (capture.run_entries); with neither, a run records only the
+    fields above and starts no proxy.
 
     Raises:
-        ValueError: api_key_env or base_url given in Docker mode, where
-            Inspect serves --model through the bridge instead; or, in Docker
-            mode, a model bridge_kilo_model can't map; or, with
+        ValueError: in Docker mode, a model bridge_kilo_model can't map; or, with
             capture_prompt locally, a base_url, which capture sets, or a
             provider whose address capture_proxy.kilo_upstream doesn't know.
     """
-    if execution == "docker" and (api_key_env or base_url):
-        raise ValueError(
-            "api_key_env and base_url apply to local execution; in Docker mode Inspect serves --model "
-            "through the bridge with its own credentials"
-        )
-    if capture_prompt and base_url:
+    if capture_prompt and base_url and execution == "local":
         raise ValueError("base_url and capture_prompt can't be used together: capture sets the base URL, to its proxy")
     kilo_cli_model = bridge_kilo_model(model) if execution == "docker" else model
     upstream = capture_proxy.kilo_upstream(model, global_provider_settings()) if capture_prompt and execution == "local" else ""
     # The `kilo run` options (_kilo_command's), passed on only when given, so a run without them calls the runners as it always did.
     options = {key: value for key, value in (("agent_name", agent_name), ("command_name", command_name), ("thinking", thinking)) if value}
     named = {"named": options} if options else {}
-    told = capture.told_harness(f"kilo run {' '.join(capture.KILO_THINKING)}", execution == "docker")
+    told = f"kilo run {' '.join(capture.KILO_THINKING)}"
     watch = capture.watch_for(capture_prompt, thinking, capture_texts, told, model)
 
     async def execute(state: AgentState) -> AgentState:
         if execution == "docker":
-            async with sandbox_agent_bridge(state, model="inspect") as bridge:
+            answers: dict[str, Model | str] = {}  # what answers each name Kilo asks for, when it isn't --model
+            added: dict[str, str | None] = {}  # what the bridge adds to the replies
+            in_responses = kilo_models.asked_in_responses([model])
+            async with sandbox_agent_bridge(
+                state, model="inspect", model_resolver=answers.get,
+                forward_generation_config=True, filter=asking_to_think,  # the thinking Kilo asks for, as in a local run
+                response_filter=replies_to_kilo(added, in_responses),
+            ) as bridge:  # fmt: skip
                 sbox = sandbox()
-                bridge_url = f"http://localhost:{bridge.port}/v1"
-                provider = kilo_cli_model.split("/", 1)[0]
-                global_config: dict = {
-                    "provider": {provider: {"options": {"baseURL": bridge_url, "apiKey": "sk-none"}}}
-                }
+                reached = {"baseURL": f"http://localhost:{bridge.port}/v1", "apiKey": "sk-none"}
+                global_config: dict = {"provider": kilo_models.container_provider(model, reached)}
                 if harness_permissions:
                     global_config["permission"] = harness_permissions
                 await sbox.exec(["mkdir", "-p", f"{DOCKER_HOME}/.config/kilo"])
                 await sbox.write_file(f"{DOCKER_HOME}/.config/kilo/kilo.json", json.dumps(global_config))
+                version = await harness_version(sbox, "kilo")
+                env = {"HOME": DOCKER_HOME}
+                models = kilo_models.public_list()
+                answer = functools.partial(kilo_models.answer_too, answers, model, api_key_env, base_url)
+                own = kilo_models.own_models(await _containers_config(sbox, env), models, answer)
+                in_responses |= kilo_models.asked_in_responses(own.names.values())
+                if own.config:
+                    providers = {}
+                    for own_model in own.names.values():
+                        providers |= kilo_models.container_provider(own_model, reached)
+                    env["KILO_CONFIG_CONTENT"] = json.dumps({"provider": providers} | own.config)
+                if models:
+                    listed = kilo_models.container_list(models, [model, *own.names.values()])
+                    await sbox.write_file(f"{DOCKER_HOME}/{kilo_models.CONTAINERS_COPY}", json.dumps(listed))
                 start = len(transcript().events) if watch else 0
-                run = await _run_kilo(sbox, state, kilo_cli_model, auto, {"HOME": DOCKER_HOME}, timeout, **named)
-                if watch:  # the run is given no secret, but the record goes into the eval log, so it is redacted as Claude Code's is
-                    secrets = docker_secrets()
+                run = await _run_kilo(sbox, state, kilo_cli_model, auto, env, timeout, **named)
+                run["events"] = as_a_local_run_records(run["events"], added)
+                run |= {"harness_version": version} if version else {}
+                secrets = docker_secrets(os.environ, api_key_env)
+                if watch:
                     sent = capture.from_inspect_log(
                         list(transcript().events)[start:], transcript().attachments, watch.texts, lambda text: redact(text, secrets)
                     )
-                    run = redact_run(run | capture.run_entries(watch, sent, run["events"], docker=True), secrets)
-                store().set(RUN_STORE_KEY, run)
+                    run |= capture.run_entries(watch, sent, run["events"], docker=True)
+                # The run was given no secret, but the record goes into the eval log, so it is redacted as Claude Code's is.
+                store().set(RUN_STORE_KEY, redact_run(run, secrets))
             return bridge.state
 
         if execution != "local":
@@ -263,6 +284,15 @@ def kilo(
     return execute
 
 
+async def _containers_config(sbox: SandboxEnvironment, env: dict[str, str]) -> dict:
+    """The config the container's Kilo makes of the project, or {} if it can't: its run then says why. As in the run, no plugin is loaded."""
+    try:
+        shown = await sbox.exec(["kilo", "debug", "config", "--pure"], cwd=PROJECT_DIR, env=env, timeout=CONFIG_TIMEOUT)
+    except TimeoutError:
+        return {}
+    return kilo_models.parsed(shown.stdout.encode()) or {}
+
+
 async def _run_with_overlay(
     sbox, state: AgentState, model: str, auto: bool, overlay: dict | None, timeout: int,
     local_project_files: dict[str, str] | None, local_output_targets: dict[str, str] | None,
@@ -286,29 +316,6 @@ async def _run_with_overlay(
         config.write_text(json.dumps(overlay), encoding="utf-8")
         env = {"KILO_CONFIG": str(config), **referenced_env(overlay)}
         return await _run_local(sbox, state, model, auto, env, timeout, local_project_files, local_output_targets, **passed)
-
-
-def bridge_kilo_model(model: str) -> str:
-    """The provider/model Kilo is told to use in Docker mode, where the bridge answers with `model`.
-
-    kilo/anthropic/claude-haiku-4.5 -> anthropic/claude-haiku-4-5, and
-    kilo/openai/gpt-5.1 -> openai/gpt-5.1; Inspect's own anthropic/... and
-    openai/... models map to themselves. Kilo picks its system prompt from
-    this name, so it matches the answering model's family.
-
-    Raises:
-        ValueError: the model isn't Anthropic or OpenAI, whose formats are the ones the bridge serves.
-    """
-    parts = model.split("/")
-    if parts[0] == "kilo":  # a Kilo Gateway model: kilo/<vendor>/<id>
-        parts = parts[1:]
-    if len(parts) != 2 or parts[0] not in BRIDGE_PROVIDERS or not parts[1]:
-        raise ValueError(
-            "Docker mode needs an Anthropic or OpenAI model, e.g. kilo/anthropic/claude-haiku-4.5 or "
-            f"anthropic/claude-haiku-4-5; got {model!r}. Run other models locally."
-        )
-    vendor, model_id = parts
-    return f"{vendor}/{BRIDGE_PROVIDERS[vendor](model_id)}"
 
 
 def local_config_overlay(
@@ -436,13 +443,21 @@ def kilo_home(environ: Mapping[str, str] = os.environ, inside: Path | None = Non
         )
 
 
-def docker_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
-    """The host's credentials a Docker Kilo run's record is redacted of: the keys in DOCKER_HOST_KEYS and the Kilo login.
+def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | None = None) -> list[str]:
+    """The host's credentials a Docker Kilo run's record is redacted of.
+
+    They are the keys in DOCKER_HOST_KEYS and api_key_env, those in
+    CUSTOM_HEADERS and the user's global provider settings, and the Kilo login.
 
     The container is given none of them (Inspect's bridge answers it), so
     this should find nothing; the record goes into the eval log all the same.
     """
-    return [*(environ[name] for name in DOCKER_HOST_KEYS if environ.get(name)), *login_secrets(environ)]
+    settings = {"provider": global_provider_settings(environ)}
+    names = [*DOCKER_HOST_KEYS, *filter(None, [api_key_env])]
+    keys = [environ[name] for name in names if environ.get(name)]
+    lines = [line.partition(":") for name in CUSTOM_HEADERS if name in environ for line in environ[name].splitlines()]
+    headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()})]
+    return [*keys, *headers, *referenced_env(settings, environ).values(), *provider_secrets(settings), *login_secrets(environ)]
 
 
 def login_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
@@ -519,8 +534,18 @@ def _header_secrets(headers: dict) -> list[str]:
         for name, value in headers.items()
         if name.lower() not in PLAIN_HEADERS and not _secret_name(name)
         for text in _strings(value)
-        if not (len(text) <= MAX_PLAIN_WORDS_LENGTH and PLAIN_WORDS.fullmatch(text)) and not URL_SCHEME.match(text)
+        if not plain_words(text) and not URL_SCHEME.match(text)
     ]
+
+
+def plain_words(text: str) -> bool:
+    """Whether `text` is a few plain words, such as a team's name or the `not-needed` that stands in for a key, and so no secret."""
+    return len(text) <= MAX_PLAIN_WORDS_LENGTH and PLAIN_WORDS.fullmatch(text) is not None
+
+
+def may_hold_key(headers: dict) -> bool:
+    """Whether one of `headers` could be a key, by its name or its value."""
+    return any(_secret_name(name) for name in headers) or bool(_header_secrets(headers))
 
 
 def _secret_name(name: str) -> bool:
@@ -563,6 +588,32 @@ def may_hold_login(url: str) -> bool:
     """Whether `url` has a `user:pass@` part, or one that an unencoded `/`, `?` or `#` in the password cuts short."""
     authority = URL_AUTHORITY.match(url).group(1)
     return "@" in authority or ("@" in url and re.search(r":(?!\d*$)[^:\]]*$", authority) is not None)
+
+
+def without_secrets(value: object, keyed_by_id: bool = False) -> object:
+    """Provider settings less all that a container shouldn't have: each secret (as provider_secrets finds them), header and
+    address, and anything that Kilo would fill in from the host's environment or files. `keyed_by_id` is as there."""
+    if isinstance(value, list):
+        return [without_secrets(item) for item in value if not _of_the_hosts(item)]
+    if not isinstance(value, dict):
+        return value
+    return {
+        name: without_secrets(item, not keyed_by_id and name in ID_KEYED_SETTINGS)
+        for name, item in value.items()
+        if keyed_by_id or not _kept_from_a_container(name, item)
+    }
+
+
+def _kept_from_a_container(name: str, item: object) -> bool:
+    if isinstance(item, bool):  # setCacheKey
+        return False
+    if isinstance(item, (int, float)):  # maxTokens, which counts
+        return _secret_name(name)
+    return _secret_name(name) or name.lower().endswith(NOT_FOR_A_CONTAINER) or _of_the_hosts(item)
+
+
+def _of_the_hosts(value: object) -> bool:
+    return isinstance(value, str) and OF_THE_HOSTS.search(value) is not None
 
 
 def proxy_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
@@ -618,13 +669,9 @@ def _redacted(value, secrets: list[str]):
 async def _run_kilo(
     sbox, state: AgentState, model: str, auto: bool, env: dict | None, timeout: int, named: dict[str, str] | None = None
 ) -> dict:
-    try:
-        cwd = (await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip()
-        env = {**(env or {}), "PWD": cwd}
-        result = await sbox.exec(_kilo_command(state, model, auto, **(named or {})), cwd=PROJECT_DIR, env=env, timeout=timeout)
-        return {"exit_code": result.returncode, "events": result.stdout, "stderr": result.stderr}
-    except TimeoutError:
-        return {"exit_code": 124, "events": "", "stderr": f"kilo run timed out after {timeout}s"}
+    cwd = (await sbox.exec(["pwd"], cwd=PROJECT_DIR)).stdout.strip()
+    store().set(RUN_STORE_KEY, STARTED)  # only now: a run that breaks before Kilo starts has spent nothing
+    return await run_harness(sbox, _kilo_command(state, model, auto, **(named or {})), PROJECT_DIR, {**(env or {}), "PWD": cwd}, timeout)
 
 
 async def sandbox_project(sbox) -> Path:
@@ -804,6 +851,8 @@ async def run_process(
         stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so a timeout can stop the tools it started too
     ) as process:
+        # Pressed again and again, Ctrl-C can end Whitney before it has stopped every agent (issue #243).
+        last_resort = atexit.register(functools.partial(_kill_with_its_commands, process))
         try:
             stdout, stderr = await asyncio.wait_for(_output(process), timeout=timeout)
         except TimeoutError:
@@ -815,6 +864,8 @@ async def run_process(
             # alone it would keep running tools and calling the model.
             _kill_with_its_commands(process)
             raise
+        finally:
+            atexit.unregister(last_resort)
     # A tool the agent started can outlive it, such as a build still writing
     # into the run's temporary HOME, which then can't be removed (issue #125).
     _kill_process_group(process.pid)

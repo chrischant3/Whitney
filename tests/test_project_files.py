@@ -95,6 +95,12 @@ def test_the_staged_config_is_the_projects_config_without_connections_written_as
     assert load_project_files(tmp_path)["kilo.jsonc"] == '{\n  "permission": {\n    "bash": "ask"\n  }\n}'
 
 
+def test_a_single_web_address_in_instructions_is_found_as_one_in_a_list_is():
+    address = "https://rules.example.com/team.md"
+
+    assert project_files.instructions_in({"instructions": address}) == project_files.instructions_in({"instructions": [address]}) == [address]
+
+
 def test_instructions_can_be_a_single_pattern_or_absent(tmp_path):
     (tmp_path / "rules.md").write_text("one rule\n")
     (tmp_path / "kilo.jsonc").write_text('{"instructions": "rules.md"}')

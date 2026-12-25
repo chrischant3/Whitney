@@ -10,9 +10,11 @@ You need Whitney installed (README, "Setup"), git, and Claude Code. Use a projec
 
 ```bash
 cd your-project
-whitney watch install          # writes .claude/settings.local.json hooks and .whitney/watch.json
-whitney watch                  # leave this running in its own terminal
+whitney watch install
+whitney watch
 ```
+
+The first writes hooks to `.claude/settings.local.json`, and `.whitney/watch.json`. Leave the second running in its own terminal.
 
 Then start Claude Code in the project, in another terminal. When the session starts, the watcher's hook replies:
 

@@ -48,14 +48,15 @@ fi
 """
 
 ESCAPE = f"""#!{sys.executable}
-import os, pathlib, sys, time
+import contextlib, os, pathlib, sys, time
 os.setsid()
 pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
 build, i, end = pathlib.Path(sys.argv[2]) / "build", 0, time.monotonic() + 30
 while time.monotonic() < end:
-    i += 1
-    (build / str(i)).mkdir(parents=True)
-    (build / str(i) / "out").touch()
+    i = (i + 1) % 3000  # a folder that's gone is made again, so there are always more to delete but never a great many
+    with contextlib.suppress(OSError):  # deleted in between, which mkdir and touch can meet as more than one error
+        (build / str(i)).mkdir(parents=True, exist_ok=True)
+        (build / str(i) / "out").touch()
 """
 
 
@@ -72,7 +73,7 @@ def gone(bin_dir: Path, within: float = 2.0) -> bool:
     """True once the stray no longer runs; a killed one can take a moment to be reaped."""
     deadline = time.monotonic() + within
     while time.monotonic() < deadline:
-        if not _running(pid(bin_dir)):
+        if not _running(bin_dir):
             return True
         time.sleep(0.02)
     return False
@@ -80,12 +81,13 @@ def gone(bin_dir: Path, within: float = 2.0) -> bool:
 
 def stop(bin_dir: Path) -> None:
     """Kill the stray if it still runs; a pid that now names another process is left alone."""
-    if (bin_dir / "stray.pid").exists() and _running(pid(bin_dir)):
+    if (bin_dir / "stray.pid").exists() and _running(bin_dir):
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid(bin_dir), signal.SIGKILL)
 
 
-def _running(number: int) -> bool:
-    command = subprocess.run(["ps", "-o", "stat=,command=", "-p", str(number)], capture_output=True, text=True).stdout
-    # A zombie ("Z") has stopped writing; a reused pid wouldn't run one of these strays.
-    return bool(command) and not command.lstrip().startswith("Z") and ("stray" in command or "escape" in command)
+def _running(bin_dir: Path) -> bool:
+    look = ["ps", "-ww", "-o", "stat=,command=", "-p", str(pid(bin_dir))]  # -ww: Linux may cut the line before the folder
+    command = subprocess.run(look, capture_output=True, text=True).stdout
+    # A zombie ("Z") has stopped writing; a process that has reused the pid wouldn't name this test's folder.
+    return str(bin_dir) in command and not command.lstrip().startswith("Z")

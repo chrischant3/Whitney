@@ -259,11 +259,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
         config = parse_jsonc(files[relative])
         if not isinstance(config, dict):
             raise ValueError(f"{relative} holds {_json_kind(config)}, not a JSON object, so Kilo can't read it as a config")
-        instructions = config.get("instructions")
-        if isinstance(instructions, str):
-            instruction_patterns.add(instructions)
-        elif isinstance(instructions, list):
-            instruction_patterns.update(item for item in instructions if isinstance(item, str))
+        instruction_patterns.update(instructions_in(config))
         for key in CONNECTION_CONFIG_KEYS:
             config.pop(key, None)
         skills = config.get(SKILLS_KEY)
@@ -288,6 +284,13 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
                 files[relative] = _read_text(match)
 
     return files, sorted(set(left_out))
+
+
+def instructions_in(config: dict) -> list[str]:
+    """The patterns, paths and web addresses in the `instructions` of a Kilo config."""
+    instructions = config.get("instructions")
+    listed = [instructions] if isinstance(instructions, str) else instructions if isinstance(instructions, list) else []
+    return [item for item in listed if isinstance(item, str)]
 
 
 def _strip_commands(config: dict, key: str) -> list[str]:
@@ -875,9 +878,13 @@ def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
 
 
 def code_span(text: str) -> str:
-    """`text` as a Markdown code span: on one line, with no backtick to close it early and nothing UTF-8 can't write."""
-    line = " ".join(text.split()).replace("`", "'").encode(errors="replace").decode()
-    return f"`{line or '(empty)'}`"
+    """`text` as a Markdown code span: on one line, with no backtick to close it early."""
+    return f"`{one_line(text).replace('`', "'") or '(empty)'}`"
+
+
+def one_line(text: str) -> str:
+    """`text` on one line, with a ? for each character that can't be printed, such as one that moves a terminal's cursor."""
+    return "".join(character if character.isprintable() else "?" for character in " ".join(text.split()))
 
 
 def not_staged_reason(

@@ -34,7 +34,7 @@ from pathlib import Path
 from inspect_ai import Task, task
 from inspect_ai.agent import Agent, as_solver
 from inspect_ai.dataset import MemoryDataset, Sample
-from inspect_ai.model import GenerateConfig
+from inspect_ai.model import Model
 from inspect_ai.scorer import Score, Target, mean, scorer
 from inspect_ai.solver import Solver, TaskState, solver
 from inspect_ai.util import sandbox, store
@@ -45,6 +45,7 @@ from whitney.agent import COMPOSE_FILE, PROJECT_DIR, RUN_STORE_KEY, bridge_kilo_
 from whitney.checks import OUTCOMES, CheckSpec, Evidence, FolderSnapshot, Verdict, combine, registry
 from whitney.checks.skills import was_used
 from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
+from whitney.docker_model import answering_model, own_provider
 from whitney.evalfile import DEFAULT_SETUP, FIXTURES_FOLDER, V1_COMMIT_SETUP, EvalFile, EvalFileError, Variant
 from whitney.project_files import (
     CONFIG_PATHS,
@@ -125,8 +126,9 @@ def _default_overlays(left_out: tuple[str, ...]) -> dict[str, dict]:
 # Held here because Inspect logs a sample's store and metadata, and a snapshot can hold whatever the
 # setup wrote. The scorer takes each one out, and the task's cleanup drops one a sample never scored.
 _BEFORE_SNAPSHOTS: dict[str, dict[str, FolderSnapshot]] = {}
-# The most text the held snapshots may hold at once, with several samples running. A snapshot that
-# would pass it keeps its hashes and sizes only, so a check can still see what changed but can't read it.
+# A snapshot of over half this much text keeps only its hashes and sizes if its text would take the total held
+# past it, so a check can still see what changed but can't read it. A smaller one always keeps its text, so that
+# its verdict doesn't depend on what else is running. The total can therefore pass this: 1 GB with eight at once.
 MAX_HELD_BYTES = 256 * 1024**2
 
 
@@ -214,19 +216,17 @@ def scenario_eval(
         project_path: the project supplying config and instruction files, read
             by the target's loader (whitney.project_files); unset, Whitney's
             own template for the target.
-        api_key_env: local mode only; env var holding the API key for model's
+        api_key_env: env var holding the API key for model's
             provider. For kilo, unset means the global Kilo config;
             claude-code defaults to ANTHROPIC_API_KEY.
-        base_url: kilo local mode only; overrides the provider's base URL.
+        base_url: kilo only; overrides the provider's base URL.
         harness_version: what the harness's `--version` printed, recorded in
             the metadata for the report's header; `whitney run` checks it
             before the first sample. None when nobody checked.
         capture_prompt: record what was sent to the model in each run
             (whitney.capture), looking for the text of the template's
             `source` (capture.texts_to_find), in every variant.
-        thinking: tell the harness to think and show it (whitney.capture);
-            in Docker the task also asks Inspect for
-            capture.DOCKER_THINKING_TOKENS of reasoning, which the bridge applies.
+        thinking: tell the harness to think and show it (whitney.capture).
         timeout: seconds each agent run may take, in place of the eval file's
             own `timeout`; with neither, the agents' own default (DEFAULT_TIMEOUT).
 
@@ -303,10 +303,10 @@ def agents_md(
         project_path: optional local project supplying config and instruction
             assets, read by the target's loader (whitney.project_files).
             Nothing under EVALS_DIR is staged, even if it is inside the project.
-        api_key_env: local mode only; env var holding the API key for model's
+        api_key_env: env var holding the API key for model's
             provider (e.g. ANTHROPIC_API_KEY). For kilo, unset means the global
             Kilo config; claude-code defaults to ANTHROPIC_API_KEY.
-        base_url: kilo local mode only; overrides the provider's base URL.
+        base_url: kilo only; overrides the provider's base URL.
     """
     plan = _wrapper_plan(
         EVALS_DIR / AGENTS_MD_EVALS,
@@ -347,9 +347,9 @@ def kilo_jsonc(
         execution: "local" uses the user's Kilo config; "docker" uses Inspect's model bridge.
         project_path: optional local project supplying Kilo config and instruction
             assets. Nothing under EVALS_DIR is staged, even if it is inside the project.
-        api_key_env: local mode only; env var holding the API key for model's
+        api_key_env: env var holding the API key for model's
             provider (e.g. ANTHROPIC_API_KEY). Unset, the global Kilo config is used.
-        base_url: local mode only; overrides the provider's base URL.
+        base_url: overrides the provider's base URL.
     """
     targets.check_target(target, execution, base_url)
     if target != "kilo":
@@ -501,6 +501,14 @@ def _as_written(variant: Variant, files: dict[str, str], source: str) -> Variant
     return variant
 
 
+def _answered_by(model: str, target: str, execution: str, api_key_env: str | None, base_url: str | None) -> dict[str, Model | str]:
+    """The task's own model in Docker, where Inspect calls it, with the run's key and address. {} if --model needs neither."""
+    if execution != "docker":
+        return {}
+    answers = answering_model(model, model, api_key_env, base_url, own_provider(model) if target == "kilo" else None)
+    return {} if answers == model else {"model": answers}
+
+
 def _scenario_task(
     plan: _EvalPlan,
     variant: str,
@@ -610,14 +618,13 @@ def _scenario_task(
         sandbox=_sandbox_config(execution, target),
         # One run that errors doesn't stop the variant's others; the task still ends as an error (#125).
         continue_on_fail=True,
-        # In Docker the bridge drops the harness's own thinking setting, and applies the eval's.
-        **({"config": GenerateConfig(reasoning_tokens=capture.DOCKER_THINKING_TOKENS)} if thinking and execution == "docker" else {}),
+        **_answered_by(model, target, execution, api_key_env, base_url),
         metadata={
             "variant": variant,
             "target": target,
             "execution": execution,
             "model": model,
-            "model_access": targets.model_access(target, api_key_env, base_url),
+            "model_access": targets.model_access(target, api_key_env, base_url, model if execution == "docker" else None),
             "asset_source": "local project" if project_path else "template",
             "evaluation_assets": {path: redact(text, secrets) for path, text in staged.items()},
             "renamed": files_renamed(target, project_path, staged) if project_path else {},
@@ -750,12 +757,13 @@ def _before_snapshots(
 async def _take_before(state: TaskState, folders: list[str], python: str, secrets: list[str]) -> None:
     """Snapshot `folders` in the sample's sandbox and keep them for its scorer, if its checks watch any.
 
-    If keeping their text would pass MAX_HELD_BYTES, only their hashes and sizes are kept.
+    If keeping their text would pass MAX_HELD_BYTES, and it is over half of that, only their hashes and sizes are kept.
     """
     if not folders:
         return
     taken = await evidence.snapshot(sandbox(), folders, python, secrets=secrets)
-    if _text_held(_BEFORE_SNAPSHOTS.values()) + _text_held([taken]) > MAX_HELD_BYTES:
+    size = _text_held([taken])
+    if 2 * size > MAX_HELD_BYTES and size + _text_held(_BEFORE_SNAPSHOTS.values()) > MAX_HELD_BYTES:
         taken = {folder: _without_texts(snap) for folder, snap in taken.items()}
     _BEFORE_SNAPSHOTS[state.uuid] = taken
 
@@ -869,7 +877,7 @@ def _scenario_score(
         metadata={
             "checks": [_check_record(spec, verdict, secrets) for spec, verdict in verdicts],
             **used,
-            # A Docker run's harness is the image's, so its version comes from the run, not the host (claude_code).
+            # A Docker run's harness is the image's, so its version comes from the run, not the host.
             **({"harness_version": redact(run["harness_version"], secrets)} if run.get("harness_version") else {}),
             **({"refusals": [_redacted_refusal(item, secrets) for item in refused]} if refused is not None else {}),
             **capture.score_entries(run),

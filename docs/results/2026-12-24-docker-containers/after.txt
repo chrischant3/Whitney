@@ -1,0 +1,71 @@
+The container tests of #229 on this change's images, `kilo-evals-sandbox:7.10.0-node.2` and `claude-code-evals-sandbox:2.1.358-node.1`. Run on 2026-12-24.
+.venv/bin/python -m pytest -m containers tests/containers
+
+## Kilo: what each tool returned
+
+[skill] <skill_content name="tidy">
+# Skill: tidy
+
+Sweep the floor with the blue broom.
+
+Base directory for this skill: /workspace/project/.kilo/skills/tidy
+Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.
+Note: file list is sampled.
+
+<skill_files>
+
+</skill_files>
+</skill_content>
+[grep] Found 1 matches
+/workspace/project/drinks.txt:
+  Line 1: latte
+
+[glob] /workspace/project/shop.json
+[bash] Python 3.11.2
+
+[bash] .                                                                        [100%]
+1 passed in 0.00s
+
+[bash] total is 5
+
+[bash] corner-shop
+
+[bash] curl 7.88.1 (aarch64-unknown-linux-gnu) libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+Release-Date: 2023-02-20, security patched: 7.88.1-10+deb12u15
+Protocols: dict file ftp ftps gopher gophers http https imap imaps ldap ldaps mqtt pop3 pop3s rtmp rtsp scp sftp smb smbs smtp smtps telnet tftp
+Features: alt-svc AsynchDNS brotli GSS-API HSTS HTTP2 HTTPS-proxy IDN IPv6 Kerberos Largefile libz NTLM NTLM_WB PSL SPNEGO SSL threadsafe TLS-SRP UnixSockets zstd
+
+[bash] drinks.txt:1
+
+[bash] accented lines: 1
+
+[bash] letters in é: 1
+
+## Claude Code: what each tool returned
+
+[Skill] Launching skill: tidy
+[Bash] Python 3.11.2
+[Bash] .                                                                        [100%]
+1 passed in 0.00s
+[Bash] total is 5
+[Bash] corner-shop
+[Bash] curl 7.88.1 (aarch64-unknown-linux-gnu) libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+Release-Date: 2023-02-20, security patched: 7.88.1-10+deb12u15
+Protocols: dict file ftp ftps gopher gophers http https imap imaps ldap ldaps mqtt pop3 pop3s rtmp rtsp scp sftp smb smbs smtp smtps telnet tftp
+Features: alt-svc AsynchDNS brotli GSS-API HSTS HTTP2 HTTPS-proxy IDN IPv6 Kerberos Largefile libz NTLM NTLM_WB PSL SPNEGO SSL threadsafe TLS-SRP UnixSockets zstd
+[Bash] drinks.txt:1
+[Bash] accented lines: 1
+[Bash] letters in é: 1
+
+## The tests
+
+88.39s call     tests/containers/test_containers.py::test_the_harness_its_tools_and_everyday_commands_work_in_its_container[kilo]
+61.60s call     tests/containers/test_containers.py::test_the_harness_its_tools_and_everyday_commands_work_in_its_container[claude-code]
+31.82s call     tests/containers/test_containers.py::test_claude_codes_container_knows_what_the_newest_models_cost
+3 passed in 181.85s (0:03:01)
+
+## Claude Code's image without `LANG`
+
+The same test on an image built from this one with `ENV LANG=`, to see that it notices. It failed, on this line:
+
+[Bash] letters in é: 2

@@ -14,10 +14,12 @@ from types import SimpleNamespace
 import pytest
 from inspect_ai import Task
 from inspect_ai.log import EvalError
-from inspect_ai.util import Store
+from inspect_ai.util import Store, store
 
 import whitney
 from whitney import cli
+from whitney.agent import RUN_STORE_KEY
+from whitney.container import STARTED
 from whitney.costs import CostCap
 
 TOKEN = "CANARY-COST-CAP-217"
@@ -159,6 +161,15 @@ def test_one_run_left_unmade_is_named_in_the_singular(root):
     assert _run("--max-cost-usd", "0.4") == 1
 
     assert _problems(_report()) == ["- the cost cap (--max-cost-usd 0.4) stopped the run, so 1 agent run wasn't made"]
+
+
+def test_a_run_stopped_at_the_cap_still_reports_on_the_runs_it_made(root):
+    _write(root, {"evals/team-rules.json": _eval(variants={}, scenarios=("a", "b"))})
+
+    assert _run("--max-cost-usd", "0.4") == 1
+
+    report = _report()
+    assert "| a | 1/1 |" in report and "\nThis agent run cost $0.40, by the harness's own figures.\n" in report
 
 
 def test_the_cap_covers_every_eval_file_and_the_report_names_a_file_it_never_reached(root):
@@ -325,6 +336,31 @@ def test_a_run_whose_first_three_agent_runs_record_no_cost_stops_and_says_the_ca
     assert "- the cost cap (--max-cost-usd 5) stopped the run, so 3 agent runs weren't made" in _problems(report)
 
 
+@pytest.mark.parametrize("line", [
+    '{"type":"result","total_cost_usd":1' + "0" * 400 + "}",  # more than a float can hold
+    '{"type":"result","total_cost_usd":1' + "0" * 5000 + "}",  # more than Python reads
+    "[" * 100_000,
+], ids=["too big", "too long", "too deep"])
+def test_a_run_whose_cost_cant_be_read_stops_the_rest(line):
+    """Counted as nothing, it would let the rest go on past the cap."""
+
+    async def clean_up(state):
+        """Nothing: each of Whitney's own tasks has one."""
+
+    cap, task = CostCap(5), Task(cleanup=clean_up, metadata={})
+    cap.watch(task)
+
+    def finish(events: str) -> bool:
+        finished = Store()
+        finished.set(RUN_STORE_KEY, {"events": events})
+        asyncio.run(task.cleanup(SimpleNamespace(store=finished)))
+        return cap.stopped
+
+    paid = '{"type":"result","total_cost_usd":0.1}'
+    assert not finish(paid)
+    assert finish(f"{paid}\n{line}")
+
+
 def test_a_run_that_errored_before_its_agent_started_isnt_one_of_the_three(root, monkeypatch):
     async def broken(*args, **kwargs):
         raise RuntimeError("the project couldn't be copied")
@@ -335,6 +371,22 @@ def test_a_run_that_errored_before_its_agent_started_isnt_one_of_the_three(root,
 
     report = _report()
     assert report.count("the project couldn't be copied") == 6 and SECTION not in report
+
+
+def test_a_run_that_broke_after_its_agent_started_is_one_of_the_three(root, monkeypatch):
+    """As in Docker, where Inspect's bridge can stop part way: what the agent had spent isn't known."""
+
+    async def broken(*args, **kwargs):
+        store().set(RUN_STORE_KEY, STARTED)
+        raise RuntimeError("the bridge stopped")
+
+    monkeypatch.setattr("whitney.claude_code._run", broken)
+
+    assert _run("--max-cost-usd", "5") == 1
+
+    report = _report()
+    assert report.count("the bridge stopped") == 3
+    assert _section(report).startswith("None of the first 3 agent runs to finish recorded a cost, so the cap (`--max-cost-usd 5`) couldn't be applied")
 
 
 def test_one_run_with_a_cost_is_enough_to_go_on(root):

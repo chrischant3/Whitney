@@ -5,9 +5,15 @@ FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6
 
 ARG KILO_VERSION=7.10.0
 
+# Kilo runs its skill, grep and glob tools with ripgrep, and downloads it if it's missing, which it
+# can't do here. The rest is what an agent is likely to run, or a project's scripts to call.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates python3 \
+ && apt-get install -y --no-install-recommends \
+      git ca-certificates python3 ripgrep curl jq make python-is-python3 python3-pytest \
  && rm -rf /var/lib/apt/lists/*
+
+# Without it, commands such as grep and sort see each byte of an accented letter as a character.
+ENV LANG=C.UTF-8
 
 RUN git config --system user.name "Eval Agent" \
  && git config --system user.email "agent@example.invalid" \
@@ -19,8 +25,9 @@ RUN git config --system user.name "Eval Agent" \
 # binary into place), so it runs as the unprivileged user, into a folder that
 # user owns for the install only. Root then takes the folder back, so an agent
 # can't change Kilo while it runs.
+# Kilo is a large download, so npm gets longer than its usual 5 minutes for a slow connection.
 USER node
-RUN npm install -g --prefix /opt/kilo "@kilocode/cli@${KILO_VERSION}" \
+RUN npm install -g --prefix /opt/kilo --fetch-timeout=900000 --fetch-retries=5 "@kilocode/cli@${KILO_VERSION}" \
  && npm cache clean --force
 USER root
 RUN chown -R root:root /opt/kilo \

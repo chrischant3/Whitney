@@ -9,11 +9,13 @@ import asyncio
 import os
 import signal
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
 
+from whitney import agent
 from whitney.agent import run_process
 
 HANGS_FOR = 30  # seconds, longer than any test here waits
@@ -124,6 +126,15 @@ def test_a_harness_that_closes_its_output_first_still_runs_to_its_end(tmp_path):
     ended = asyncio.run(_run(tmp_path, HANGS_FOR, "echo done; exec >&- 2>&-; sleep 0.5; exit 3"))
 
     assert ended == {"exit_code": 3, "events": "done\n", "stderr": ""}
+
+
+def test_a_harness_that_closes_its_output_just_before_it_ends_doesnt_hold_the_run_up(tmp_path):
+    def takes() -> float:
+        started = time.monotonic()
+        asyncio.run(_run(tmp_path, HANGS_FOR, "exec >&- 2>&-; sleep 0.1"))
+        return time.monotonic() - started
+
+    assert any(takes() < 1 for _ in range(5))  # one is enough: a busy machine can slow any of them
 
 
 def test_a_harness_that_closes_its_output_first_can_still_time_out(tmp_path):
@@ -341,3 +352,72 @@ def test_a_command_that_has_ended_but_not_been_collected_is_passed_over(tmp_path
         asyncio.run(_run_and_cancel(tmp_path))
 
     assert _left(tmp_path) == []
+
+
+EIGHT_AT_ONCE = """
+import asyncio, os, signal, sys
+from pathlib import Path
+from whitney.agent import run_process
+from whitney.steady_folders import SteadyFolder
+
+signal.signal(signal.SIGINT, signal.default_int_handler)  # a shell has a command it starts with & ignore Ctrl-C
+
+async def one():
+    with SteadyFolder("work-") as folder:
+        await run_process(["/bin/sh", "-c", "echo $$ >> ../pids; sleep 60 & echo $! >> ../pids; wait"], Path(folder), dict(os.environ), 60, "agent")
+
+async def main():
+    sys.runs = [asyncio.create_task(one()) for _ in range(8)]  # held, as Inspect holds its own
+    await asyncio.gather(*sys.runs)
+
+asyncio.run(main())
+"""
+
+
+def test_agents_are_stopped_though_ctrl_c_is_pressed_again_and_again(tmp_path):
+    """The third press can end Whitney while it is still stopping the first of several. This left some running every time it was tried."""
+    whitney = subprocess.Popen([sys.executable, "-c", EIGHT_AT_ONCE], env=os.environ | {"TMPDIR": str(tmp_path)}, stderr=subprocess.DEVNULL, start_new_session=True)
+    pids, limit = tmp_path / "pids", time.monotonic() + 60
+    while not (pids.exists() and len(pids.read_text().split()) == 16):
+        assert time.monotonic() < limit, "the eight agents didn't all start within a minute"
+        time.sleep(0.02)
+
+    for _ in range(3):
+        whitney.send_signal(signal.SIGINT)
+        time.sleep(0.05)
+    try:
+        whitney.wait(10)
+    except subprocess.TimeoutExpired:  # it can wait for one more press, however many agents there are
+        whitney.send_signal(signal.SIGINT)
+        whitney.wait(30)
+
+    assert [pid for pid in pids.read_text().split() if outlives(pid)] == []
+
+
+def test_what_is_left_to_stop_at_exit_stops_the_agent(tmp_path, monkeypatch):
+    def soon(stop):
+        asyncio.get_running_loop().call_later(0.2, stop)
+        return stop
+
+    monkeypatch.setattr(agent.atexit, "register", soon)
+    monkeypatch.setattr(agent.atexit, "unregister", lambda stop: None)
+
+    run = asyncio.run(agent.run_process(["/bin/sh", "-c", "sleep 30"], tmp_path, dict(os.environ), 10, "agent"))
+
+    assert run["exit_code"] == -signal.SIGKILL  # and not 124, its time limit
+
+
+def test_nothing_is_left_to_stop_at_exit_once_a_run_has_ended(tmp_path, monkeypatch):
+    # Its pid may be another program's by then.
+    at_exit = []
+    monkeypatch.setattr(agent.atexit, "register", lambda stop: at_exit.append(stop) or stop)
+    monkeypatch.setattr(agent.atexit, "unregister", at_exit.remove)
+    seen = []
+    kill = agent._kill_process_group
+    monkeypatch.setattr(agent, "_kill_process_group", lambda pid, *number: (seen.append(len(at_exit)), kill(pid, *number)))
+
+    asyncio.run(agent.run_process(["/bin/sh", "-c", "exit 3"], tmp_path, dict(os.environ), 30, "agent"))
+    assert at_exit == []
+
+    asyncio.run(agent.run_process(["/bin/sh", "-c", "sleep 30"], tmp_path, dict(os.environ), 0.2, "agent"))
+    assert at_exit == [] and seen[-1] == 1  # and it stayed until the agent had been stopped

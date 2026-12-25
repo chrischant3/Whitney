@@ -7,11 +7,13 @@ price for tens of thousands of tokens the run before has just paid for.
 """
 
 import contextlib
+import itertools
 import os
 import re
 import tempfile
 import time
 import weakref
+from contextvars import ContextVar
 from pathlib import Path
 
 import psutil
@@ -20,9 +22,12 @@ from inspect_ai.util._sandbox.local import LocalSandboxEnvironment
 # A look at a process fails if it's another user's or is ending, for which macOS has given a bare SystemError.
 CANT_LOOK = (psutil.Error, OSError, SystemError)
 
+# The numbers the folder of the run about to start may have: the first, and the step to the next. whitney.pace gives each prompt its own.
+NUMBERS: ContextVar[tuple[int, int]] = ContextVar("NUMBERS", default=(1, 1))
+
 
 class SteadyFolder(tempfile.TemporaryDirectory):
-    """A temporary folder with the lowest number nobody is using after `prefix`, removed as TemporaryDirectory does.
+    """A temporary folder with the lowest of its NUMBERS nobody is using after `prefix`, removed as TemporaryDirectory does.
 
     Runs at the same time get a number each. A command the agent left running
     could write into whatever run had the name next, so a folder one still
@@ -36,7 +41,7 @@ class SteadyFolder(tempfile.TemporaryDirectory):
     def __init__(self, prefix: str, inside: Path | None = None) -> None:
         parent = _short(inside) if inside else tempfile.gettempdir()
         super().__init__(dir=parent, ignore_cleanup_errors=True)
-        steady_name = _claim(os.path.join(parent, prefix))
+        steady_name = _claim(os.path.join(parent, prefix), *((1, 1) if inside else NUMBERS.get()))
         os.rename(self.name, steady_name)  # onto the empty folder just claimed
         self.name = steady_name
         self._unclean = weakref.finalize(self, self._rmtree, steady_name, ignore_errors=True)
@@ -52,22 +57,20 @@ class SteadyFolder(tempfile.TemporaryDirectory):
                 _claim_file(self.name).unlink(missing_ok=True)
 
 
-def _claim(prefix: str) -> str:
-    """Make and return the first free folder <prefix><number>, where `prefix` is a path.
+def _claim(prefix: str, first: int, step: int) -> str:
+    """Make and return the first free folder <prefix><number>, where `prefix` is a path, counting from `first` by `step`.
 
     The claim is a file beside the folder, so an agent that deletes its own
     HOME still holds the name. Making either one fails if anything is there
     already: two processes can't both have a name, and a link somebody left
     at it in a shared /tmp is never followed.
     """
-    number = 1
-    while True:
+    for number in itertools.count(first, step):
         path = f"{prefix}{number}"
         with contextlib.suppress(FileExistsError):
             _claim_file(path).touch(exist_ok=False)
             os.mkdir(path)
             return path
-        number += 1
 
 
 def _claim_file(folder: str) -> Path:

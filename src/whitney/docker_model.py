@@ -1,0 +1,354 @@
+"""How a Docker run's model calls reach the model: Inspect makes them, on the host, with the run's own key and address.
+
+A local run gives both to the harness. The container is given neither.
+
+whitney.agent imports this module, so a function here that needs something of its
+imports it itself.
+"""
+
+import functools
+import json
+import os
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from inspect_ai._util.registry import RegistryInfo, set_registry_info
+from inspect_ai.model import GenerateConfig, Model, ModelAPI, get_model
+
+from whitney.credentials import CredentialsError, resolve_gateway_credentials
+
+# The variable each provider's key is in, unless --api-key-env names another.
+KEY_VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "kilo": "KILO_API_KEY"}
+ANTHROPIC_TOKEN = "ANTHROPIC_AUTH_TOKEN"  # Inspect uses it in place of any key for an Anthropic model, even one it was given
+
+# A provider's request format, by the package Kilo calls it with (its `npm` setting), and the vendor whose format it is.
+CHAT, OPENAI, ANTHROPIC = "@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic"
+FORMATS = {CHAT: "openai", OPENAI: "openai", ANTHROPIC: "anthropic"}
+BUILT_IN = {"openai": OPENAI, "anthropic": ANTHROPIC}  # what Kilo calls these two with if `npm` isn't set
+ONLY_KILO_SENDS = ("authToken", "queryParams", "organization", "project")  # options that change its requests, and Inspect's aren't given
+FILE_REFERENCE = re.compile(r"\{file:[^}]*\}")
+# What a header can hold that a model may say too: a region, a date, a team's name. A key is longer, or mixes letters and digits.
+ORDINARY = re.compile(r"(?=.{1,19}$)([A-Za-z]+|\d+)([ ._/-]([A-Za-z]+|\d+))*")
+GLOBAL_CONFIG = "global Kilo config"  # what the log says of a key or address from there
+
+
+def address_variable(provider: str, environ: Mapping[str, str] = os.environ) -> str | None:
+    """The variable that sends Inspect's calls to `provider` somewhere other than its own address, or None. Inspect reads its own one last."""
+    names = [f"{provider.upper()}_BASE_URL", "INSPECT_EVAL_MODEL_BASE_URL"]
+    if provider == "kilo":  # whitney.gateway gives this one its address, so Inspect looks for no other
+        names.pop()
+    return next((name for name in names if environ.get(name)), None)
+
+
+@dataclass(frozen=True)
+class OwnProvider:
+    """A provider set up in the user's global Kilo config, as a Docker run on one of its models needs it.
+
+    Attributes:
+        name: what it's called there.
+        settings: all of them.
+        format: one of FORMATS.
+        model_id: what the provider calls the model, which can differ from the name Kilo knows it by.
+        key, address, headers: how it's reached, with each {env:NAME} as written.
+    """
+
+    name: str
+    settings: dict
+    format: str
+    model_id: str
+    key: str | None
+    address: str | None
+    headers: dict[str, str]
+
+    @property
+    def brings_a_key(self) -> bool:
+        """Whether its calls need no key from anywhere else. A provider of the user's own may need none at all."""
+        return self.holds_a_key or self.name not in BUILT_IN
+
+    @property
+    def holds_a_key(self) -> bool:
+        """Whether the config has a key for it, which may be in a header."""
+        from whitney.agent import may_hold_key
+
+        return bool(self.key) or may_hold_key(self.headers)
+
+
+def own_provider(model: str, environ: Mapping[str, str] = os.environ) -> OwnProvider | None:
+    """The provider of `model`, if the user's global Kilo config has settings for it. The Kilo Gateway's own aren't read.
+
+    Raises:
+        ValueError: it speaks a format that Inspect's bridge can't be asked in, or has a setting that Inspect's requests would leave out.
+    """
+    from whitney.agent import global_provider_settings
+
+    name, _, model_id = model.partition("/")
+    settings = global_provider_settings(environ).get(name)
+    if not settings or name == "kilo":
+        return None
+    called_with = settings.get("npm") or BUILT_IN.get(name, "not set")
+    if called_with not in FORMATS:
+        raise ValueError(f"Docker mode needs a provider that Kilo calls with {CHAT}, {OPENAI} or {ANTHROPIC}; {name}'s `npm` is {called_with}.")
+    options, described = settings.get("options", {}), settings.get("models", {}).get(model_id, {})
+    if unsent := [option for option in ONLY_KILO_SENDS if option in options]:
+        raise ValueError(f"Docker mode can't send {name}'s {', '.join(unsent)} from your global Kilo config. Run it locally.")
+    if "provider" in described:
+        raise ValueError(f"{model} has a provider setting of its own in your global Kilo config, which Docker mode can't use. Run it locally.")
+    address = options.get("baseURL") or settings.get("api")
+    headers = {header: str(value) for header, value in ((options.get("headers") or {}) | (described.get("headers") or {})).items()}
+    return OwnProvider(name, settings, called_with, described.get("id", model_id), options.get("apiKey"), address, headers)
+
+
+def answering_model(
+    model: str, run_model: str, api_key_env: str | None, base_url: str | None, own: OwnProvider | None = None
+) -> Model | str:
+    """What Inspect should answer calls for `model` with, in a run of `run_model` (--model).
+
+    The run's key and address are for --model's provider, as they are in a
+    local run, so a subagent's model of another provider goes without. They
+    win over those of `own`, which is own_provider(model) on the kilo target.
+
+    Raises:
+        ValueError: Inspect would use another key than the one named, because
+            its variable isn't set, or because ANTHROPIC_AUTH_TOKEN is; or
+            the address is an Anthropic one that Inspect can't call, or one
+            that the Kilo Gateway's key can't be sent to; or `own` has no
+            address, or one with a user, password or key in it.
+    """
+    from whitney.agent import ENV_REFERENCE, _secret_name, docker_secrets, may_hold_key, may_hold_login
+
+    provider = model.partition("/")[0]
+    if provider != run_model.partition("/")[0]:
+        return answering_model(model, model, None, None, own)
+    key = f"{{env:{api_key_env}}}" if api_key_env else own and own.key
+    address = base_url or (own and own.address)
+    headers = own.headers if own else {}
+    if not (key or address or headers):
+        return f"{provider}/{own.model_id}" if own else model
+    key, address = filled(key), filled(address)
+    anthropic = (own.format if own else BUILT_IN.get(provider)) == ANTHROPIC
+    token = anthropic and os.environ.get(ANTHROPIC_TOKEN)
+    if token and (key or may_hold_key(headers)) and api_key_env != ANTHROPIC_TOKEN:
+        instead_of, remedy = (api_key_env, ", or leave out --api-key-env") if api_key_env else ("your global Kilo config", "")
+        raise ValueError(f"{ANTHROPIC_TOKEN} is set, and Inspect would use it instead of the key in {instead_of}; unset it{remedy}")
+    given_as = "--base-url" if base_url else f"{provider}'s address in your global Kilo config"
+    if own and own.address and not base_url:
+        if may_hold_login(address) or any(map(_secret_name, ENV_REFERENCE.findall(own.address))):
+            raise ValueError(f"{given_as} has a user, password or key in it, which an error could put in the log. Run it locally.")
+    if anthropic and address:
+        address = address.rstrip("/")
+        if not address.endswith("/v1"):
+            raise ValueError(f"{given_as} must end in /v1 for an Anthropic model in Docker mode, where Inspect always calls an address below /v1")
+        address = address.removesuffix("/v1")  # which Inspect adds
+    if provider == "kilo":
+        key, address = _gateway(key, address)
+    secrets = [secret.strip() for secret in docker_secrets(os.environ, api_key_env)]  # as filled gives them
+    if own is None and not (anthropic and address):
+        inspects = get_model(model, api_key=key, base_url=address, memoize=False)  # or it would be cleaned again for each task
+        _leave_keys_out(inspects.api, key, {}, secrets)
+        return inspects
+    if not key:  # with none anywhere else, it's in a header, or the provider needs none
+        key = "unused" if own and own.brings_a_key else None if token else filled(f"{{env:{KEY_VARIABLES[provider]}}}")
+    sent = None if token and provider == "anthropic" else key  # with none, Inspect sends the token, as a bearer token
+    speaks, model_id = (own.format, own.model_id) if own else (ANTHROPIC, model.partition("/")[2])
+    headers = {name: filled(value) for name, value in headers.items()}
+    api = _api(speaks, provider, model_id, sent, address, headers)
+    _leave_keys_out(api, key, headers, secrets, None if base_url else address)
+    return Model(set_registry_info(api, RegistryInfo(type="modelapi", name=f"whitney/{provider}")), GenerateConfig())
+
+
+def _gateway(key: str | None, base_url: str | None) -> tuple[str, str]:
+    """The Kilo Gateway's key and address, given either. The rules are those of its own variables: a Kilo login only goes to Kilo.
+
+    Raises:
+        ValueError: there is no key, it can't be sent to that address, or the
+            address is from the environment and has a login in it, which
+            Inspect would log.
+    """
+    given = {"KILO_API_KEY": key, "KILO_BASE_URL": base_url}
+    try:
+        found = resolve_gateway_credentials({**os.environ, **{name: value for name, value in given.items() if value}})
+    except CredentialsError as e:
+        raise ValueError(str(e).replace("KILO_BASE_URL", "--base-url") if base_url else str(e)) from e
+    if not base_url and "@" in found.base_url:
+        raise ValueError(
+            "KILO_BASE_URL has a user or password in it, which the log would show in a run with --api-key-env; "
+            "put the key in KILO_API_KEY instead, and leave out --api-key-env"
+        )
+    return found.api_key, found.base_url
+
+
+def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], secrets: list[str], address: str | None = None) -> None:
+    """Have `api`, one of Inspect's clients, take the run's keys out of each reply, and the user's private `address` out of an error.
+
+    A proxy may quote the key it refuses, without the `Bearer` before it, and
+    Inspect logs the reply and gives it to the container. Some proxies send
+    their errors as a success, so every reply is read whole and cleaned, a
+    streamed one too. A secret that a stream sends in two pieces isn't found,
+    nor one in a reply in UTF-16.
+
+    Args:
+        key, headers: what its requests carry.
+        secrets: the run's others, some of which only could be a key (docker_secrets).
+    """
+    from whitney.agent import _secret_name, may_hold_key, plain_words
+
+    renew = api.initialize
+    keys = _parts([key, *(value for name, value in headers.items() if _secret_name(name))])
+    hidden = keys + _parts([*(value for name, value in headers.items() if may_hold_key({name: value})), *secrets])
+    where = []
+    if address:
+        url = urlsplit(address)
+        where = [url.hostname, url.path]
+        hidden += [part for part in url.path.split("/") if not plain_words(part)]  # as a key can be
+    in_an_error = _without([*hidden, *where])
+    in_an_answer = _without([secret for secret in hidden if not plain_words(secret) and (secret in keys or not ORDINARY.fullmatch(secret))])
+
+    async def clean(response) -> None:
+        cleaned = in_an_error if response.is_error else in_an_answer
+        response.headers = type(response.headers)([(name, cleaned(value)) for name, value in response.headers.raw])
+        response._content = cleaned(await response.aread())
+
+    def clean_first() -> None:
+        api.client._client.event_hooks["response"].insert(0, clean)  # before Inspect's own, which logs a header
+
+    def initialize() -> None:
+        renew()
+        clean_first()
+
+    api.initialize = initialize  # which Inspect calls again after some refusals
+    clean_first()
+
+
+def _parts(secrets: Iterable[str | None]) -> list[str]:
+    """Each of `secrets`, and what follows a scheme such as `Bearer` in it."""
+    return [part for secret in secrets if secret for part in (secret, secret.partition(" ")[2])]
+
+
+def _without(secrets: Iterable[str | None]) -> Callable[[bytes], bytes]:
+    """What takes `secrets` out of a reply, however each character is written there: JSON may escape it, and JSON
+    in a string of its own does so again, and an address or a page has a way of its own (%2B, &#43;)."""
+    from whitney.agent import MIN_SECRET_LENGTH, REDACTED
+
+    def written(character: str) -> str:
+        code = ord(character)
+        return rf"\\{{0,7}}(?:{re.escape(character)}|(?i:u{code:04x}|%{code:02x})|&\#{code};)"
+
+    long_enough = {secret for secret in secrets if secret and len(secret) >= MIN_SECRET_LENGTH}
+    if not long_enough:
+        return bytes  # which leaves it as it is
+    found = "|".join("".join(map(written, secret)) for secret in sorted(long_enough, reverse=True))  # one before another that starts it
+    return functools.partial(re.compile(found.encode()).sub, REDACTED.encode())
+
+
+class _AsConfigured:
+    """Mixed into one of Inspect's clients, for a provider's address that isn't its own.
+
+    The model's id is sent as it is, where Inspect takes what's before a slash
+    for a service such as Amazon's, with a login of its own. So are the
+    headers, where the vendors' clients add the user's own from variables
+    that a local Kilo run isn't given.
+    """
+
+    def service_model_name(self) -> str:
+        return self.model_name
+
+    def is_bedrock(self) -> bool:
+        return False
+
+    is_vertex = is_azure = is_bedrock
+
+    def initialize(self) -> None:
+        super().initialize()
+        headers = self.model_args["default_headers"]
+        if getattr(self.client, "auth_token", None) and "X-Api-Key" not in headers:  # Anthropic takes ANTHROPIC_AUTH_TOKEN with a header of its own
+            headers = self._oauth_default_headers(self.model_args.copy())
+        self.client._custom_headers = headers
+        self.client.organization = self.client.project = None
+
+
+def _api(speaks: str, name: str, model_id: str, key: str | None, address: str | None, headers: dict[str, str]) -> ModelAPI:
+    """Inspect's client for provider `name`, whose format is `speaks` (_AsConfigured).
+
+    Made here and not by get_model, whose arguments Inspect logs, `headers` among them.
+    """
+    if speaks == ANTHROPIC:
+        from anthropic import Omit
+        from inspect_ai.model._providers.anthropic import AnthropicAPI
+
+        # A key goes as Kilo sends it, and not as a bearer token, which a proxy may not read.
+        as_kilo_sends_it = {"X-Api-Key": key, "Authorization": Omit()} if key else {}
+        class Anthropic(_AsConfigured, AnthropicAPI):
+            pass
+
+        return Anthropic(model_id, base_url=address, api_key=key, default_headers=as_kilo_sends_it | headers)
+    from inspect_ai.model._providers.openai_compatible import OpenAICompatibleAPI
+
+    if speaks == CHAT and not address:
+        raise ValueError(f"{name} in your global Kilo config has no baseURL")
+    openais = {"responses_api": True, "service_base_url": "https://api.openai.com/v1"} if speaks == OPENAI else {}
+
+    class OpenAI(_AsConfigured, OpenAICompatibleAPI):
+        pass
+
+    return OpenAI(model_id, base_url=address, api_key=key, service=name, default_headers=headers, **openais)
+
+
+def filled(text: str | None, environ: Mapping[str, str] = os.environ) -> str | None:
+    """`text` with each {env:NAME} replaced by the variable's value, and no space around it, which a header can't have.
+
+    Raises:
+        ValueError: one isn't set, or it or `text` holds what no request can
+            carry, whose error would quote it; or `text` names a file, which
+            only Kilo reads.
+    """
+    from whitney.agent import ENV_REFERENCE
+
+    if not text:
+        return text
+    if in_a_file := FILE_REFERENCE.search(text):
+        raise ValueError(f"Docker mode can't read {in_a_file[0]}; name a variable with {{env:NAME}} in your global Kilo config, or run it locally")
+    for name in ENV_REFERENCE.findall(text):
+        if not environ.get(name):
+            raise ValueError(f"{name} is not set; put it in .env or the environment")
+        if not _sendable(environ[name].strip()):
+            raise ValueError(f"{name} has a line break in it, or another character that a request can't carry")
+    whole = ENV_REFERENCE.sub(lambda reference: environ[reference[1]], text).strip()
+    if not _sendable(whole):
+        raise ValueError("a key, header or address in your global Kilo config has a line break in it, or another character that a request can't carry")
+    return whole
+
+
+def _sendable(text: str) -> bool:
+    """Whether a request can carry `text`: the error for one that can't would quote it."""
+    return text.isascii() and text.isprintable()
+
+
+def access(model: str, api_key_env: str | None, base_url: str | None, own: OwnProvider | None, environ: Mapping[str, str] = os.environ) -> dict:
+    """The variable Inspect takes the key for `model` from and the address it calls, for the log. Never a key.
+
+    With no variable, the key is the user's Kilo login's, or written in their
+    Kilo config. With no address, it is the provider's own, or as `source`
+    says, the one in that config. A company may keep that private, or have a
+    key in its path. One from the environment with a login in it is given by
+    its variable.
+    """
+    from whitney.agent import ENV_REFERENCE, may_hold_login
+
+    provider = model.partition("/")[0]
+    variable = KEY_VARIABLES.get(provider)
+    if provider == "anthropic" and environ.get(ANTHROPIC_TOKEN):
+        variable = ANTHROPIC_TOKEN
+    if provider == "kilo" and not environ.get("KILO_API_KEY"):
+        variable = None
+    if own and own.brings_a_key:
+        variable = ", ".join(ENV_REFERENCE.findall(json.dumps([own.key, own.headers]))) or None
+    reached = {"api_key_env": api_key_env or variable, "base_url": base_url}
+    if base_url:
+        return reached
+    if own and own.address:
+        return reached | {"source": GLOBAL_CONFIG}
+    if redirect := address_variable(FORMATS[ANTHROPIC] if own and own.format == ANTHROPIC else provider, environ):
+        reached["base_url"] = f"${redirect}" if may_hold_login(environ[redirect]) else environ[redirect]
+    return reached
