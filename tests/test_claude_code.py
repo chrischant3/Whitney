@@ -213,6 +213,16 @@ def test_a_successful_run_records_the_transcript_and_the_final_answer(fake_claud
     assert run_completed(run)
 
 
+def test_a_reply_that_holds_a_line_separator_is_read_whole(fake_claude):
+    reply = "Committed\u2028app.py."
+    fake_claude.control(FAKE_RESULT=json.dumps({**json.loads(SUCCESS), "result": reply}, ensure_ascii=False))
+
+    _run(claude_code(model=MODEL))
+
+    run = fake_claude.stored[RUN_STORE_KEY]
+    assert run["final_text"] == reply and run_completed(run)
+
+
 def test_a_run_whose_last_result_is_an_error_shows_no_reply_rather_than_the_error(fake_claude):
     fake_claude.control(FAKE_RESULT=REFUSED_KEY_EVENTS_AFTER_INIT, FAKE_EXIT="1")
 

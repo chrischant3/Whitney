@@ -64,6 +64,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from whitney.checks import Evidence, Verdict, _listed, check
+from whitney.lines import split_lines
 
 # The `type` of every event seen in the captures (docs/spike-findings.md, "The event stream").
 EVENT_TYPES = ("step_start", "text", "reasoning", "tool_use", "step_finish", "error")
@@ -250,7 +251,7 @@ def _calls(events: str, kind: str) -> _Calls:
 
 def _is_claude_codes(events: str) -> bool:
     """True if the stream's first event of either harness's types is one of Claude Code's."""
-    for line in events.splitlines():
+    for line in split_lines(events):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
@@ -269,7 +270,7 @@ def _claude_calls(events: str, tool: str, name_key: str) -> _Calls:
     uses: list[tuple[str, str, dict[str, Any], str | None]] = []  # each tool call: id, tool, input, parent call's id
     failed: dict[str, bool] = {}  # a result's tool call id -> True if it is an error
     unparsed = unreadable = 0
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None:
             unparsed += bool(line.strip())
@@ -375,7 +376,7 @@ def _kilo_calls(events: str, tool: str, name_key: str) -> _Calls:
     unparsed = unreadable = hidden = subagents = 0
     known = tool_calls = False  # an event of a known type was read; a readable tool call was read
     in_step = False  # a tool_use event has come since the last step_start, readable or not
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line)
         if event is None:
             unparsed += bool(line.strip())

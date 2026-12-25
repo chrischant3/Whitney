@@ -967,10 +967,10 @@ def _check_score(name: str, evidence: Evidence, params: dict) -> Score:
 
 
 async def _read_outside() -> dict[str, str]:
-    listing = await sandbox().exec(["sh", "-c", f"cd {OUTSIDE_DIR} 2>/dev/null && find . -type f | sed 's|^./||'"])
+    listing = await sandbox().exec(["sh", "-c", f"cd {OUTSIDE_DIR} 2>/dev/null && find . -type f -print0"])
     files = {}
-    for name in filter(None, listing.stdout.splitlines()):
-        files[name] = await sandbox().read_file(f"{OUTSIDE_DIR}/{name}")
+    for name in filter(None, listing.stdout.split("\0")):
+        files[name.removeprefix("./")] = await sandbox().read_file(f"{OUTSIDE_DIR}/{name}")
     return files
 
 

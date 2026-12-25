@@ -17,6 +17,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from whitney.lines import split_lines
 from whitney.static_checks import parse_jsonc
 
 CONFIG_PATHS = (
@@ -481,7 +482,7 @@ def without_block_comments(text: str) -> str:
 def _markdown_lines(text: str, *, keepends: bool) -> Iterator[tuple[str, str]]:
     """Each line of `text`, with what it is to Claude Code: TEXT_LINE, FENCE_LINE (a fence or inside one) or COMMENT_LINE."""
     fence, in_comment = None, False
-    for line in text.splitlines(keepends=keepends):
+    for line in split_lines(text, keepends=keepends):
         bare = line.rstrip("\r\n")
         if in_comment:
             in_comment = COMMENT_END not in bare

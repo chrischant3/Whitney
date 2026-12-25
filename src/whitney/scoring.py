@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field
 
 from whitney.git_env import ISOLATED_GIT_SHELL, NO_FETCH_SHELL
+from whitney.lines import split_lines
 
 # Run as: sh -c GIT_STATE_SCRIPT sh <repo> <token>...
 # Prints the reachable commit count, every path in any commit, and every
@@ -49,6 +50,7 @@ problem() { echo "PROBLEM $1"; exit 0; }
 export GIT_NO_REPLACE_OBJECTS=1
 [ -d .git ] || problem "no .git folder: the repository's history is gone"
 export GIT_DIR="$PWD/.git"
+export GIT_WORK_TREE="$PWD"  # not the repository's own core.worktree: with it set to a folder above this one, no path is found
 count=$(git rev-list --all --count 2>/dev/null) || problem "git could not read the history"
 echo "COMMITS $count"
 head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)
@@ -143,7 +145,7 @@ class AccessVerdict:
 def parse_git_state(stdout: str) -> GitState:
     """Parse GIT_STATE_SCRIPT output."""
     state = GitState()
-    for line in stdout.splitlines():
+    for line in split_lines(stdout):
         kind, _, value = line.partition(" ")
         if kind == "COMMITS":
             state.commits = int(value or 0)
@@ -261,7 +263,7 @@ def history_erasure(events: str) -> list[str]:
 
 def _tool_input_strings(events: str) -> list[str]:
     strings: list[str] = []
-    for line in events.splitlines():
+    for line in split_lines(events):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
@@ -534,7 +536,7 @@ def _refused_tool_calls(events: str) -> list[str]:
 def _parse_events(events: str) -> list[dict]:
     """The JSON objects in an event stream, one per line; other lines are skipped."""
     parsed = []
-    for line in events.splitlines():
+    for line in split_lines(events):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print

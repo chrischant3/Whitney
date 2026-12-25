@@ -74,6 +74,7 @@ from whitney.checks.skills import (
     _tool_result,
     _tool_use,
 )
+from whitney.lines import split_lines
 
 SHOWN = 80  # characters of a call's input or command that a check's explanation and details keep
 # Characters kept before the match, so a long `cd ... && git commit` shows the commit and what led to it.
@@ -218,7 +219,7 @@ def _kilo_tool_calls(events: str) -> ToolCalls:
     calls: list[ToolCall] = []
     unparsed = unreadable = hidden = subagents = steps = 0
     known = in_step = False  # as in whitney.checks.skills._kilo_calls
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line)
         if event is None:
             unparsed += bool(line.strip())
@@ -261,7 +262,7 @@ def _claude_tool_calls(events: str) -> ToolCalls:
     uses: list[tuple[str, str, dict[str, Any], str | None, str | None]] = []  # each call: id, tool, input, parent call's id, turn
     results: dict[str, str | None] = {}  # a result's call id -> its text if it is an error, else None
     unparsed = unreadable = 0
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None:
             unparsed += bool(line.strip())
@@ -346,7 +347,7 @@ def final_reply(events: str) -> str | None:
 def _claude_reply(events: str) -> str | None:
     """final_reply for Claude Code's stream."""
     last: dict = {}
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None and line.strip():
             return None
@@ -360,7 +361,7 @@ def _claude_reply(events: str) -> str | None:
 def _kilo_reply(events: str) -> str | None:
     """final_reply for Kilo's stream."""
     reply, step_texts, step_unreadable = None, [], False
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line)
         if event is None and line.strip():
             return None

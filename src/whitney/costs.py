@@ -17,6 +17,7 @@ from inspect_ai.solver import TaskState
 from inspect_ai.util import EarlyStop
 
 from whitney.agent import RUN_STORE_KEY
+from whitney.lines import split_lines
 
 CACHING_GUIDE = "https://github.com/chrischant3/Whitney/blob/main/docs/prompt-caching.md"
 WORKING_CACHE = 0.75  # of what a log's runs sent again, working routes gave 0.80 or more (docs/results/2026-12-24-shared-prompt-cache.md)
@@ -318,7 +319,7 @@ def _on_subscription(log: object) -> bool:
 
 
 def _events(events: str) -> Iterator[dict]:
-    for line in events.splitlines():
+    for line in split_lines(events):
         try:
             event = json.loads(line)
         except json.JSONDecodeError:

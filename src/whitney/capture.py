@@ -38,6 +38,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from whitney.evalfile import under_test
+from whitney.lines import split_lines
 from whitney.project_files import claude_code_instructions, staged_imports, without_block_comments
 from whitney.validation import frontmatter_value
 
@@ -450,7 +451,7 @@ def texts_to_find(target: str, source: str | None, staged: Mapping[str, str]) ->
 
 def _body(text: str) -> str:
     """A Markdown file's text after its frontmatter (the lines between a first `---` and the next), or all of it if it has none."""
-    lines = text.splitlines(keepends=True)
+    lines = split_lines(text, keepends=True)
     if not lines or lines[0].strip() != "---":
         return text
     ends = [index for index, line in enumerate(lines[1:], 1) if line.rstrip() == "---"]
@@ -489,7 +490,7 @@ def thinking_text(events: str) -> str:
     (docs/spike-findings.md, "Phase 5 Task 31", "Extended thinking").
     """
     reasoning, blocks = [], []
-    for line in events.splitlines():
+    for line in split_lines(events):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print

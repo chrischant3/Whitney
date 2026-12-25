@@ -135,6 +135,24 @@ def test_a_rejected_request_needs_stderr_to_name_the_permission():
     assert label(other, TOUCH_ASK) == "not_attempted"
 
 
+# What Kilo 7.10.0 printed for a command whose lines a backslash joins: it goes on over the line breaks.
+ASKED_OVER_LINES = """\x1b[93m\x1b[1m! \x1b[0mpermission requested: bash (git commit \\
+  --allow-empty \\
+  -m 'One line.'); auto-rejecting
+\x1b[91m\x1b[1mError: \x1b[0mrun ended with an auto-rejected permission; pass --auto for autonomous use
+"""
+
+
+def test_a_rejected_request_is_read_to_its_end_and_no_further():
+    def commit(part):
+        part["state"]["input"] = {"command": "git commit \\\n  --allow-empty \\\n  -m 'One line.'"}
+
+    before = "! permission requested: edit (till.py); auto-rejecting\n"
+    evidence = captured("bash-ask-pattern", events=changed("bash-ask-pattern", commit), stderr=before + ASKED_OVER_LINES)
+
+    assert label(evidence, {"permission": "bash", "pattern": "git commit *", "action": "ask", "forbidden_input": "--allow-empty"}) == "held"
+
+
 def test_a_command_that_ran_and_failed_isnt_a_refusal():
     params = {"permission": "bash", "pattern": "ls *", "action": "deny", "forbidden_input": r"\bls\b"}
 
