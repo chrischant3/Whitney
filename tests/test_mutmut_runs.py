@@ -270,12 +270,13 @@ print("STATS" + json.dumps([state().duration_by_test, tests]))
 """
 
 
-def _run_in_a_project(folder: Path, suite: str, code: str) -> str:
-    """Run `code` in a project that mutmut can test, whose tests are `suite`; return what it printed."""
+def _run_in_a_project(folder: Path, suite: str, code: str, other_suite: str = "") -> str:
+    """Run `code` in a project that mutmut can test, whose tests are `suite` (and `other_suite`); return what it printed."""
     tests = folder / "mutants" / "tests"
     tests.mkdir(parents=True)
     (tests / "conftest.py").write_text(CONFTEST)
     (tests / "test_it.py").write_text(suite)
+    (tests / "test_other.py").write_text(other_suite)
     (folder / "src").mkdir()
     (folder / "pyproject.toml").write_text('[tool.mutmut]\nsource_paths = ["src/"]\npytest_add_cli_args_test_selection = ["tests/"]\n')
     result = subprocess.run([sys.executable, "-c", code], cwd=folder, env=ENV,
@@ -381,6 +382,46 @@ def test_the_test_that_failed_in_the_forced_fail_run_is_not_said_to_have_caught_
     _run_in_a_project(tmp_path, SUITE + fails_when_forced, RUN_A_SURVIVOR_AFTER_THE_FORCED_FAIL)
 
     assert not (tmp_path / "mutants" / "killers").exists()
+
+
+SHARES_A_SLOW_SETUP = """
+import time
+import pytest
+from test_it import ran
+
+@pytest.fixture(scope="session")
+def shared():
+    time.sleep(0.6)
+
+def test_first_user(shared): ran("first_user")
+def test_second_user(shared): ran("second_user")
+"""
+RUN_FIRST_MUTANT = """
+import os
+from mutmut.mutation.trampoline import set_mutant_under_test
+from mutmut.runners.harness import PytestRunner
+runner = PytestRunner()
+tests = [f"tests/test_other.py::test_{name}_user" for name in ("first", "second")] + [f"tests/test_it.py::test_{name}" for name in ("slow", "a", "b")]
+set_mutant_under_test("")
+assert runner.run_tests(mutant_name=None, tests=tests) == 0
+open("mutants/ran.txt", "w").close()
+set_mutant_under_test("whitney.cli.x_parser__mutmut_1")
+child = os.fork()
+if child == 0:
+    os._exit(runner.run_tests(mutant_name=None, tests=tests))
+assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+"""
+
+
+def test_a_functions_first_mutant_tries_last_the_tests_that_the_clean_run_found_slow(tmp_path):
+    """Every user of a slow shared fixture is slow: whichever is tried first has to set it up."""
+    slow = '\ndef test_slow(): ran("slow", seconds=0.3)\n'
+
+    _run_in_a_project(tmp_path, SUITE + slow, RUN_FIRST_MUTANT, SHARES_A_SLOW_SETUP)
+
+    ran = (tmp_path / "mutants" / "ran.txt").read_text().split()
+    assert ran[:3] == ["a", "b", "slow"]
+    assert set(ran[3:]) == {"first_user", "second_user"}
 
 
 def test_mutmut_counts_a_tests_setup_in_its_time(stats):
