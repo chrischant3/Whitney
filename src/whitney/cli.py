@@ -780,7 +780,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
             # Anything at all: the report still says what ran before it, and why it stopped. Inspect's display raises
             # SystemExit when what the output is piped to has ended.
             except (Exception, SystemExit) as e:
-                why = f"{type(e).__name__}: {e}"
+                why = redact(printable(f"{type(e).__name__}: {e}"), secrets)  # in this order, since a colour code can stand inside a key
                 if isinstance(e, ImportError):  # a dependency Inspect imports is missing or the wrong version
                     why += f"; {BROKEN_INSTALL}"
                 cannot_run = isinstance(e, (CannotRun, CredentialsError, ImportError))

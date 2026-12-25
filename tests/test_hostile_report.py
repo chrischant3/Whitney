@@ -20,6 +20,7 @@ from whitney.project_files import one_line
 from whitney.report_text import plain, printable
 
 consumer = test_cli.consumer  # the same project and evals as test_cli's runs
+KEY = "made-up-key-0123456789"
 BIDI = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 
 
@@ -360,3 +361,39 @@ def test_an_error_that_stops_whitney_is_printed_without_escape_codes(consumer, m
     assert cli.main(_run_args(consumer)) == 2
 
     assert "whitney: error: `kilo --version` exited 3: no such option?\n" in capsys.readouterr().err
+
+
+# --- Why a run stopped ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("error, code", [(RuntimeError, 1), (cli.CannotRun, 2)])
+@pytest.mark.parametrize("quoted", [KEY, KEY[:9] + "\x1b[0m" + KEY[9:]], ids=["as-it-is", "coloured-part-way"])
+def test_the_reason_a_run_stopped_holds_no_key(consumer, monkeypatch, capsys, error, code, quoted):
+    def fails(task, **options):
+        raise error(f"401 for \x1b[1m{quoted}\x1b[0m\nat the bridge")
+
+    monkeypatch.setenv("TEAM_KEY", KEY)
+    monkeypatch.setattr(cli, "inspect_eval", fails)
+    monkeypatch.setattr(cli, "harness_version", lambda target, **kwargs: "1")
+
+    assert cli.main([*_run_args(consumer), "--api-key-env", "TEAM_KEY", "--junit", "out.xml"]) == code
+
+    assert f"- stopped after 0 of 1 tasks: {error.__name__}: 401 for \\[redacted] at the bridge\n" in _report(consumer)
+    printed = capsys.readouterr()
+    for text in (_report(consumer), printed.out, (consumer.root / "out.xml").read_text()):
+        assert KEY not in text and "redacted]" in text and _obeyed(text) == set()
+    assert printed.err == ""
+
+
+def test_the_reason_a_run_stopped_is_redacted_for_a_caller_from_python_too(consumer, monkeypatch):
+    def fails(task, **options):
+        raise cli.CannotRun(f"401 for {KEY}")
+
+    monkeypatch.setenv("TEAM_KEY", KEY)
+    monkeypatch.setattr(cli, "inspect_eval", fails)
+    monkeypatch.setattr(cli, "harness_version", lambda target, **kwargs: "1")
+
+    result = cli.run(target="kilo", model="m/x", project_path=consumer.project, evals_path=consumer.evals, api_key_env="TEAM_KEY")
+
+    assert result.error == "stopped after 0 of 1 tasks: CannotRun: 401 for [redacted]"
+    assert result.gate_failures[-1] == result.error
