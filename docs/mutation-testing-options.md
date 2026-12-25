@@ -106,7 +106,7 @@ The same 1,731 mutants were caught each time. The other 14 are all in `scripts/e
 - leaves the code out of the tracebacks;
 - ends a mutant's test that is still not over 10 seconds after it fails or passes its time limit (below).
 
-The errored-run tests share one Inspect run too. A mutant still survives only once every test that reaches it has passed, and no setting of mutmut's changed, so the cached verdicts stay good.
+The errored-run tests share one Inspect run too. A mutant still survives only once every test that reaches it has passed. The only setting of mutmut's that changed is the list of folders it copies, which its cached verdicts don't depend on, so they stay good. One rare verdict can change ([below](#mutants-that-hang-after-their-time-limit)).
 
 ### What limits a shard now
 
@@ -135,7 +135,7 @@ The shards must all work out the same split, or a function could be in none of t
 
 ### Mutants that hang after their time limit
 
-pytest-timeout sets one alarm for each test, and cancels it as soon as the test fails, for any reason. If the clean-up after that waits too, only mutmut's own limit is left: 15 times what all the function's tests take. Two mutants did that in the full run of 0.4.0 (51784001665), which took 298 of its 300 minutes:
+pytest-timeout sets one alarm for each test, and cancels it as soon as the test fails, for any reason. If the clean-up after that waits too, only mutmut's own limit is left: 15 times what all the function's tests take. Two mutants did that in the full run on `main` of 25 December (51784001665), which took 298 of its 300 minutes:
 
 - **`agent._output` 16 took 2,077 s.** It was the last to finish, so the other three workers waited about 33 minutes for it. It abandons a read of a pipe that is then closed, and asyncio never reads the next pipe to get the same number. That depends on when Python collects its garbage, so it may not happen every time.
 - **`agent._groups_below` 32 took 712 s.** It loops for ever in a thread that should kill a harness it has already stopped, and `Popen` waits for that harness.
@@ -146,7 +146,7 @@ One rare verdict changes. A test can catch the limit's failure and go on, as one
 
 Each of the two mutants, made by hand and run on a Mac with only the test that hangs, ended after 41 s. `_output` 16 hung because Python's garbage collector was held off. Without the hard stop they were still running when stopped at 52 and 50 s. `_groups_below` 32 leaves the harness it stopped behind either way; that uses no processor time.
 
-This hasn't been measured on GitHub. The next full run will show it: compare its survivors with that run's 155, and the two mutants' times with those above. Expect more than 41 s, since a mutant runs other tests before the one that hangs.
+This hasn't been measured on GitHub. The next full run on `main` will show it: compare its survivors with that run's 155, and the two mutants' times with those above. Expect more than 41 s, since a mutant runs other tests before the one that hangs. In the [split run](#the-full-run-split-into-eight-161), made without the hard stop, `_output` 16 didn't hang and `_groups_below` 32 took 580 s.
 
 ### Considered and left alone
 
@@ -157,25 +157,27 @@ This hasn't been measured on GitHub. The next full run will show it: compare its
 
 ## The full run, split into eight (#161)
 
-`Mutation (full)` tested every mutant in one job. For 0.4.0 it took 298 of its 300 minutes (run 51784001665, 22,786 mutants), and a run that is cut off gives no score. Now eight jobs share the mutants, and another merges and judges their results.
+`Mutation (full)` tested every mutant in one job. On 25 December it took 298 of its 300 minutes (run 51784001665, 22,786 mutants), and a run that is cut off gives no score. Now eight jobs share the mutants, and another merges and judges their results.
 
-| Minutes | One job, measured | Each of eight, calculated |
+| Minutes | One job (51784001665) | Each of eight (51851079898) |
 |---|---|---|
-| Installing | 1 | 1 |
+| Installing | 1 | 1 to 2 |
 | The tests and the other checks | 5 | none: they have a job of their own |
-| mutmut's work before the first mutant, such as timing every test one at a time | about 20 | 15 to 19 |
-| Testing mutants, on four workers | 246 | 13 to 18 |
-| Workers with nothing to do, while one mutant hung | 25 | none, once a hung mutant is stopped |
-| Handing out the times, and merging | none | 3 |
-| Whole run | 298 | 35 to 50, as the shares aren't quite even |
+| mutmut's work before the first mutant, such as timing every test one at a time | about 20 | 10 to 13 |
+| Testing mutants, on four workers | 246 | 12 to 21 |
+| Workers with nothing to do, while one mutant hung | 25 | none: that mutant didn't hang this time |
+| Handing out the times, and merging | none | 1 |
+| Whole run | 298 | 36 |
 
-The 20 and the 25 weren't measured separately. Together they are what's left of mutmut's 291 minutes after the 246, and the split between them is worked out from each mutant's time.
+The 20 and the 25 weren't measured separately. Together they are what's left of mutmut's 291 minutes after the 246, and the split between them is worked out from each mutant's time. The 10 to 13 is likewise what's left of each job's time.
 
-The last column hasn't been measured. The quicker test order above should bring the 246 minutes down to about 103, or about 144 on a runner as slow as that run's. That's worked out from the 1,733 caught mutants that were timed both in that run and, with the quicker order, in runs 51737303680 and 51784459387. A hung mutant is stopped by #261, a separate change. Without it, one could add half an hour to its job, so about 80 minutes in all.
+Both runs tested the same 22,786 mutants and left the same 155 alive, for a score of 99.3%. The quicker test order above halved the testing: the 22,631 mutants caught in both took 403 minutes of one worker's time, where they took 806. All the jobs together took 243 minutes.
 
-- **The shares are uneven when the times are out of date.** Dealt by the 24 December run's times, 0.4.0's mutants would have given the quickest job 15 minutes of testing and the slowest 40, where an even share is 31.
-- **The merge loses nothing.** 0.4.0's saved results, dealt out to eight shards and merged by `check.py mutation-merge`, came back identical: every verdict and time, 155 survivors, 99.3%.
+The split run was made on the branch, before it had the hard stop above. So three things haven't been seen on GitHub yet: a full run with the hard stop, a job run again after it failed, and the results being saved, which only a run on `main` does.
+
+- **The shares are uneven when the times are out of date.** Dealt by the 24 December run's times, the 25 December run's mutants would have given the quickest job 15 minutes of testing and the slowest 40, where an even share is 31. The split run used the 25 December run's own times, which gave each job 31 minutes, and the jobs still took from 12 to 21. The new test order helps some functions more than others, since a mutant left alive runs every test in any order. Once a split run on `main` has saved its times, the next one should be more even.
+- **The merge loses nothing.** The 25 December run's saved results, dealt out to eight shards and merged by `check.py mutation-merge`, came back identical: every verdict and time, 155 survivors, 99.3%.
 - **No verdict is reused.** A shard stops if it finds results in `mutants/`. The last run's times are kept in another folder, and one job hands the same ones to every shard, so that they all share the functions out the same way.
 - **It fails, and gives no score,** if a shard is missing, if a shard's functions match no mutants, if the shards don't all list the same mutants for every file in `src/`, or if any mutant has no verdict.
 
-More than eight would save little: every job repeats 16 to 20 minutes of installing and of mutmut's own work, and GitHub's free plan runs 20 jobs at once, which pull requests' checks share. What would save more is timing the tests on every core, or once for all the jobs.
+More than eight would save little: every job repeats 11 to 14 minutes of installing and of mutmut's own work, and GitHub's free plan runs 20 jobs at once, which pull requests' checks share. What would save more is timing the tests on every core, or once for all the jobs.

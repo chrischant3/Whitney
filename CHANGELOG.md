@@ -50,6 +50,7 @@ Most are explained further under Changed, New or Fixed.
 
 - **The tests no longer read your own Kilo config** ([#221](https://github.com/chrischant3/Whitney/issues/221)). A key in it could fail a test, and be printed in the failure.
 - **New container tests** (`pytest -m containers tests/containers`) run each harness in its real container against a scripted model. They need Docker, cost nothing, and run in a workflow of their own, `Containers`. An ordinary `pytest` leaves them out.
+- **The weekly `Mutation (full)` workflow now runs as up to nine jobs side by side** ([#161](https://github.com/chrischant3/Whitney/issues/161)). It took 36 minutes when we tried it, where one job took nearly 5 hours. If your fork's plan limits how many jobs run at once, other checks can wait while it runs. Pull requests now start only from a full run on `main` that finished.
 
 ### Security
 

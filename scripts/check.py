@@ -3,7 +3,7 @@
     python scripts/check.py fast    # after an edit: floor guard + secrets + deletes in tests (seconds)
     python scripts/check.py task --skip-mutation   # before handing work back: + tests (on every core), coverage
     python scripts/check.py task    # in CI on every pull request: the same + mutation of touched functions
-    python scripts/check.py full    # on GitHub, weekly and on demand: + every mutant, the wheel installed in a venv, dependency vulnerabilities
+    python scripts/check.py full    # + every mutant, the wheel installed in a venv, dependency vulnerabilities. GitHub does it in parts, weekly and on demand
     python scripts/check.py full --max-children 6   # the same with at most 6 mutmut workers, to spare memory
     python scripts/check.py mutation-shard --shard 2/4   # in CI: the 2nd of 4 shares of task's mutants, judged by...
     python scripts/check.py full-shard --shard 2/8 --times last-full-run   # on GitHub: the 2nd of 8 shares of full's mutants, judged by...

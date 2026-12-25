@@ -140,8 +140,8 @@ jobs:
     name: "check.py full: mutation shard ${{ matrix.shard }}/8"
     needs: times
     runs-on: ubuntu-latest
-    # Worked out from earlier runs as 35 to 50 minutes, or about 80 if a mutant hangs, and not yet measured. A shard that
-    # is stopped gives the run no score, so this leaves room for a slow runner too.
+    # The first split run took 22 to 35 minutes a shard. A shard that is stopped gives the run no score, so this leaves
+    # room for a slow runner, and for times that are out of date and share the mutants out badly.
     timeout-minutes: 120
     strategy:
       fail-fast: false
