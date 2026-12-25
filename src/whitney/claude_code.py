@@ -35,6 +35,7 @@ from whitney import capture, capture_proxy
 from whitney.agent import (
     PROJECT_DIR,
     RUN_STORE_KEY,
+    address_secrets,
     append_final_message,
     check_no_inherited_instructions,
     copy_outputs,
@@ -122,7 +123,8 @@ def claude_code(
     ended_early, permission_denials and api_key_source under RUN_STORE_KEY
     (and auth_failed, only when the API refused the key),
     with the API key's value redacted (in Docker mode the container never
-    has it, and the host's is redacted all the same). A denied skill that a
+    has it, and the host's is redacted all the same, with the login in an
+    address: agent.address_secrets). A denied skill that a
     `Skill(<name>)` rule in harness_permissions' `deny` list switched off
     doesn't make ended_early true (see _outcome). A Docker run also stores
     harness_version, what the container's `claude --version` printed.
@@ -175,7 +177,7 @@ def claude_code(
             # The container was never given the host's key, so this should find nothing. The record goes
             # into the eval log, so it is redacted as a local run's is.
             names = ("ANTHROPIC_API_KEY", ANTHROPIC_TOKEN, key_variable(api_key_env))
-            secrets = [os.environ[name] for name in names if os.environ.get(name)]
+            secrets = [*(os.environ[name] for name in names if os.environ.get(name)), *address_secrets()]
             start = len(transcript().events) if watch else 0
             store().set(RUN_STORE_KEY, STARTED)
             run = await run_harness(sbox, [*command, "--", state.messages[-1].text], PROJECT_DIR, env, timeout)

@@ -31,15 +31,21 @@ ONLY_KILO_SENDS = ("authToken", "queryParams", "organization", "project")  # opt
 FILE_REFERENCE = re.compile(r"\{file:[^}]*\}")
 # What a header can hold that a model may say too: a region, a date, a team's name. A key is longer, or mixes letters and digits.
 ORDINARY = re.compile(r"(?=.{1,19}$)([A-Za-z]+|\d+)([ ._/-]([A-Za-z]+|\d+))*")
+ENTITIES = {'"': "quot", "&": "amp", "'": "apos", "<": "lt", ">": "gt"}  # the characters that a page writes by name
 GLOBAL_CONFIG = "global Kilo config"  # what the log says of a key or address from there
 
 
 def address_variable(provider: str, environ: Mapping[str, str] = os.environ) -> str | None:
     """The variable that sends Inspect's calls to `provider` somewhere other than its own address, or None. Inspect reads its own one last."""
-    names = [f"{provider.upper()}_BASE_URL", "INSPECT_EVAL_MODEL_BASE_URL"]
+    names = [f"{provider.upper().replace('-', '_')}_BASE_URL", "INSPECT_EVAL_MODEL_BASE_URL"]
     if provider == "kilo":  # whitney.gateway gives this one its address, so Inspect looks for no other
         names.pop()
     return next((name for name in names if environ.get(name)), None)
+
+
+def _redirect(provider: str, own: "OwnProvider | None", environ: Mapping[str, str] = os.environ) -> str | None:
+    """address_variable for a model of `provider`. Inspect's Anthropic client reads Anthropic's variable, whatever `own` is called."""
+    return address_variable(FORMATS[ANTHROPIC] if own and own.format == ANTHROPIC else provider, environ)
 
 
 @dataclass(frozen=True)
@@ -108,13 +114,17 @@ def answering_model(
     The run's key and address are for --model's provider, as they are in a
     local run, so a subagent's model of another provider goes without. They
     win over those of `own`, which is own_provider(model) on the kilo target.
+    An address from the environment (address_variable) can have a login in it,
+    which Inspect's client sends in place of a bearer token.
 
     Raises:
         ValueError: Inspect would use another key than the one named, because
             its variable isn't set, or because ANTHROPIC_AUTH_TOKEN is; or
             the address is an Anthropic one that Inspect can't call, or one
             that the Kilo Gateway's key can't be sent to; or `own` has no
-            address, or one with a user, password or key in it.
+            address, or one with a user, password or key in it; or `base_url`
+            has a login in it, or an address from the environment has one that
+            can't be kept out of the log.
     """
     from whitney.agent import ENV_REFERENCE, _secret_name, docker_secrets, may_hold_key, may_hold_login
 
@@ -127,8 +137,15 @@ def answering_model(
     secrets = [secret.strip() for secret in docker_secrets(os.environ, api_key_env)]  # as filled gives them
     if own is None:
         _refuse_headers_no_request_can_carry(provider)
+    if base_url and may_hold_login(base_url):
+        raise ValueError("--base-url can't have a user or password in it, because every run's log names it")
+    redirect = None if address or (provider == "kilo" and key) else _redirect(provider, own)  # with a key named, _gateway refuses any login
+    sends_a_login = _has_login(redirect)
     if not (key or address or headers):
         named, key = f"{provider}/{own.model_id}" if own else model, _default_key(model, own)
+        if sends_a_login and key is None:  # Inspect would call it with a client of its own, whose replies aren't cleaned
+            remedy = f"set {KEY_VARIABLES[provider]}, or take" if provider in KEY_VARIABLES else "take"
+            raise ValueError(f"{redirect} has a user or password in it, which can't be kept out of the log without a key for {provider}; {remedy} them out of it")
         if key == os.environ.get(access(model, None, None, own)["api_key_env"] or "") and not address_variable(provider):
             return named  # a key that can be sent as it is, to the provider itself
         return _inspects(named, key, None, secrets)
@@ -159,6 +176,24 @@ def answering_model(
     api = _api(speaks, provider, model_id, sent, address, headers)
     _leave_keys_out(api, key, headers, secrets, None if base_url else address)
     return Model(set_registry_info(api, RegistryInfo(type="modelapi", name=f"whitney/{provider}")), GenerateConfig())
+
+
+def _has_login(variable: str | None) -> bool:
+    """Whether the address in `variable` has a user or password in it.
+
+    Raises:
+        ValueError: it has one that can't be told from the rest of a reply that repeats it (agent.sent_login).
+    """
+    from whitney.agent import MIN_SECRET_LENGTH, may_hold_login, sent_login
+
+    if not variable or not may_hold_login(os.environ[variable]):
+        return False
+    if not sent_login(os.environ[variable]):
+        raise ValueError(
+            f"{variable} has a user or password in it that can't be kept out of the log if the server repeats it. Use a password of at least "
+            f"{MIN_SECRET_LENGTH} ASCII characters that isn't plain words, and write a `/`, `?` or `#` in it as %2F, %3F or %23"
+        )
+    return True
 
 
 def _inspects(model: str, key: str | None, address: str | None, secrets: list[str]) -> Model | str:
@@ -214,13 +249,18 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
     streamed one too. A secret that a stream sends in two pieces isn't found,
     nor one in a reply in UTF-16.
 
+    A login in the address that `api` calls is a secret of the same kind
+    (agent.sent_login). It is sent as before, but taken out of the address,
+    which Inspect writes in its own record of each request.
+
     Args:
         key, headers: what its requests carry.
         secrets: the run's others, some of which only could be a key (docker_secrets).
     """
-    from whitney.agent import _secret_name, may_hold_key, plain_words
+    from whitney.agent import _secret_name, may_hold_key, plain_words, sent_login
 
     renew = api.initialize
+    login = sent_login(str(api.client.base_url))
     keys = _parts([key, *(value for name, value in headers.items() if _secret_name(name))])
     hidden = keys + _parts([*(value for name, value in headers.items() if may_hold_key({name: value})), *secrets])
     where = []
@@ -229,7 +269,8 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
         where = [url.hostname, url.path]
         hidden += [part for part in url.path.split("/") if not plain_words(part)]  # as a key can be
     in_an_error = _without([*hidden, *where])
-    in_an_answer = _without([secret for secret in hidden if not plain_words(secret) and (secret in keys or not ORDINARY.fullmatch(secret))])
+    like_a_key = [secret for secret in hidden if not plain_words(secret) and (secret in keys or not ORDINARY.fullmatch(secret))]
+    in_an_answer = _without([*login, *like_a_key])
 
     async def clean(response) -> None:
         cleaned = in_an_error if response.is_error else in_an_answer
@@ -238,6 +279,10 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
 
     def clean_first() -> None:
         api.client._client.event_hooks["response"].insert(0, clean)  # before Inspect's own, which logs a header
+        address = api.client.base_url
+        if address.userinfo:
+            api.client._client.auth = (address.username, address.password)
+            api.client.base_url = address.copy_with(userinfo=b"")
 
     def initialize() -> None:
         renew()
@@ -254,12 +299,13 @@ def _parts(secrets: Iterable[str | None]) -> list[str]:
 
 def _without(secrets: Iterable[str | None]) -> Callable[[bytes], bytes]:
     """What takes `secrets` out of a reply, however each character is written there: JSON may escape it, and JSON
-    in a string of its own does so again, and an address or a page has a way of its own (%2B, &#43;)."""
+    in a string of its own does so again, and an address or a page has ways of its own (%2B; &#43;, &#x2B; and &amp;)."""
     from whitney.agent import MIN_SECRET_LENGTH, REDACTED
 
     def written(character: str) -> str:
         code = ord(character)
-        return rf"\\{{0,7}}(?:{re.escape(character)}|(?i:u{code:04x}|%{code:02x})|&\#{code};)"
+        entities = [rf"\#0*{code}", rf"\#x0*{code:x}", *filter(None, [ENTITIES.get(character)])]
+        return rf"\\{{0,7}}(?:{re.escape(character)}|(?i:u{code:04x}|%{code:02x}|&(?:{'|'.join(entities)});))"
 
     long_enough = {secret for secret in secrets if secret and len(secret) >= MIN_SECRET_LENGTH}
     if not long_enough:
@@ -357,10 +403,10 @@ def access(model: str, api_key_env: str | None, base_url: str | None, own: OwnPr
     With no variable, the key is the user's Kilo login's, or written in their
     Kilo config. With no address, it is the provider's own, or as `source`
     says, the one in that config. A company may keep that private, or have a
-    key in its path. One from the environment with a login in it is given by
-    its variable.
+    key in its path. One from the environment with an `@` in it, and so
+    perhaps a login, is given by its variable.
     """
-    from whitney.agent import ENV_REFERENCE, may_hold_login
+    from whitney.agent import ENV_REFERENCE
 
     provider = model.partition("/")[0]
     variable = KEY_VARIABLES.get(provider)
@@ -375,6 +421,6 @@ def access(model: str, api_key_env: str | None, base_url: str | None, own: OwnPr
         return reached
     if own and own.address:
         return reached | {"source": GLOBAL_CONFIG}
-    if redirect := address_variable(FORMATS[ANTHROPIC] if own and own.format == ANTHROPIC else provider, environ):
-        reached["base_url"] = f"${redirect}" if may_hold_login(environ[redirect]) else environ[redirect]
+    if redirect := _redirect(provider, own, environ):
+        reached["base_url"] = f"${redirect}" if "@" in environ[redirect] else environ[redirect]
     return reached

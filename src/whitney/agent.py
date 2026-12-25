@@ -14,6 +14,7 @@ Modelled on inspect_swe's opencode() agent, with deliberate differences:
 
 import asyncio
 import atexit
+import base64
 import contextlib
 import functools
 import importlib.resources
@@ -27,6 +28,7 @@ import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 
 from inspect_ai.agent import Agent, AgentState, agent, sandbox_agent_bridge
 from inspect_ai.log import transcript
@@ -449,7 +451,8 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
     """The host's credentials a Docker Kilo run's record is redacted of.
 
     They are the keys in DOCKER_HOST_KEYS and api_key_env, those in
-    CUSTOM_HEADERS and the user's global provider settings, and the Kilo login.
+    CUSTOM_HEADERS and the user's global provider settings, the logins in the
+    addresses Inspect may call (address_secrets), and the Kilo login.
 
     The container is given none of them (Inspect's bridge answers it), so
     this should find nothing; the record goes into the eval log all the same.
@@ -459,7 +462,8 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
     keys = [environ[name] for name in names if environ.get(name)]
     lines = [line.partition(":") for name in CUSTOM_HEADERS if name in environ for line in environ[name].splitlines()]
     headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()})]
-    return [*keys, *headers, *referenced_env(settings, environ).values(), *provider_secrets(settings, environ), *login_secrets(environ)]
+    config = [*referenced_env(settings, environ).values(), *provider_secrets(settings, environ)]
+    return [*keys, *headers, *config, *login_secrets(environ), *address_secrets(environ)]
 
 
 def login_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
@@ -592,6 +596,38 @@ def may_hold_login(url: str) -> bool:
     """Whether `url` has a `user:pass@` part, or one that an unencoded `/`, `?` or `#` in the password cuts short."""
     authority = URL_AUTHORITY.match(url).group(1)
     return "@" in authority or ("@" in url and re.search(r":(?!\d*$)[^:\]]*$", authority) is not None)
+
+
+def sent_login(url: str) -> list[str]:
+    """What gives away the login in `url`, wherever a server repeats what it was sent; [] without one.
+
+    That is the password, as written there and percent-decoded, as it's sent,
+    and the base64 of `user:password` that a Basic Authorization header holds.
+    A user with no password is a token, so it counts as one.
+
+    Also [] for a login that can't be told from the rest of a reply, which
+    may_hold_login still knows of: a password shorter than MIN_SECRET_LENGTH,
+    of a few plain words, or with a character that isn't printable ASCII,
+    which a reply has more ways to write; or a login that an unencoded `/`,
+    `?` or `#` cuts short.
+    """
+    user, _, password = URL_AUTHORITY.match(url).group(1).rpartition("@")[0].partition(":")
+    written = password or user
+    secret = unquote(written)
+    if len(secret) < MIN_SECRET_LENGTH or plain_words(secret) or not (secret.isascii() and secret.isprintable()):
+        return []
+    header = base64.b64encode(f"{unquote(user)}:{unquote(password)}".encode()).decode()
+    return list(dict.fromkeys([written, secret, header]))
+
+
+def address_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
+    """The login in each address that Inspect may call in Docker mode, or call through, as sent_login gives it.
+
+    They are in the variables that send its calls to another address than the
+    provider's own (docker_model.address_variable), and in PROXY_VARIABLES.
+    """
+    addresses = [value for name, value in environ.items() if name.endswith("_BASE_URL") or name in PROXY_VARIABLES]
+    return [piece for address in addresses for piece in sent_login(address)]
 
 
 def without_secrets(value: object, keyed_by_id: bool = False) -> object:

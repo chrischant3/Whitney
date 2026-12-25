@@ -152,6 +152,7 @@ def test_a_subagents_model_has_the_runs_key_if_it_is_the_same_providers(monkeypa
     (HAIKU, (None, None), {"ANTHROPIC_AUTH_TOKEN": "t"}, {"api_key_env": "ANTHROPIC_AUTH_TOKEN", "base_url": None}),
     (HAIKU, (None, None), {"ANTHROPIC_BASE_URL": "https://p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "https://p.example.com"}),
     (HAIKU, (None, None), {"ANTHROPIC_BASE_URL": "https://me:pw@p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "$ANTHROPIC_BASE_URL"}),
+    (HAIKU, (None, None), {"ANTHROPIC_BASE_URL": "https://me:8080/pw@p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "$ANTHROPIC_BASE_URL"}),
     (HAIKU, (None, None), {"OPENAI_BASE_URL": "https://p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": None}),
     (HAIKU, (None, None), {"INSPECT_EVAL_MODEL_BASE_URL": "https://i.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "https://i.example.com"}),
     (HAIKU, (None, None), {"INSPECT_EVAL_MODEL_BASE_URL": "https://i.example.com", "ANTHROPIC_BASE_URL": "https://p.example.com"},
