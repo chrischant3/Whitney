@@ -234,6 +234,10 @@ def test_a_fixture_with_a_git_folder_is_refused(evals, holds, named):
     ("project/.kilo/plugin/x.js", "export default {}", "code"), ("project/.kilocode/tools/x.ts", "export default {}", "code"),
     ("project/.kilo/plugins/x.js", "export default {}", "code"), ("project/.kilo/tool/x.ts", "export default {}", "code"),
     ("project/.claude/settings.json", '{"apiKeyHelper": "./x", "env": {}, "permissions": {}, "hooks": {}}', "apiKeyHelper, env"),
+    ("project/opencode.json", '{"mcp": {"x": {"command": ["./x"]}}}', "mcp"), ("project/OpenCode.jsonc", '{"provider": {}} // Kilo reads this name too', "provider"),
+    ("project/.kilo/opencode.json", '{"plugin": ["./x.js"]}', "plugin"), ("pending/.kilo/opencode.jsonc", '{"mcp": {}}', "mcp"),
+    ("project/.kilocode/opencode.json", '{"mcp": {}}', "mcp"), ("project/.kilocode/opencode.jsonc", '{"mcp": {}}', "mcp"),
+    ("project/.kilo/mcp.json", '{"mcpServers": {"x": {"command": "./x"}}}', "MCP servers"), ("project/.kilocode/mcp.json", "{}", "MCP servers"),
 ])  # fmt: skip
 def test_a_fixture_whose_harness_settings_reach_this_machine_is_refused(evals, holds, text, named):
     """Whitney leaves these out of a project's own settings. A fixture is copied whole."""
@@ -264,6 +268,7 @@ def test_a_fixtures_harness_settings_are_refused_whatever_the_case_of_its_folder
 
 @pytest.mark.parametrize("holds, text", [
     ("project/kilo.json", '{"permission": {"bash": "ask"}, "formatter": {"ruff": {"disabled": true}}, "lsp": false, "skills": {"urls": []}}'),
+    ("project/opencode.json", '{"permission": {"bash": "ask"}}'), ("project/mcp.json", '{"mcpServers": {}}'),
     ("project/kilo.json", "[]"), ("project/kilo.json", '{"skills": ["paths"]}'), ("project/sub/kilo.json", '{"mcp": {}}'), ("outside/kilo.json", '{"mcp": {}}'),
     ("project/.kilo/skills/x/tool/x.js", "export default {}"), ("project/.claude/settings.json", '{"$schema": "x", "permissions": {}, "hooks": {}}'),
 ])  # fmt: skip

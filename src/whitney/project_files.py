@@ -62,6 +62,9 @@ CONNECTION_CONFIG_KEYS = {"provider", "enabled_providers", "disabled_providers",
 # such an entry is stripped from the staged config, and named in the report. An entry without one is kept.
 COMMAND_CONFIG_KEYS = ("formatter", "lsp")
 COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the machine running the eval"
+# Kilo 7.10.0 also takes the settings in these (`kilo debug config`). Whitney stages neither from a project, so only a fixture can bring one.
+OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)) for ending in ("jsonc", "json"))
+KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DIRS)
 KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
@@ -304,7 +307,9 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     name = relative.lower()  # as a Mac's disk reads it
     if name.startswith(KILO_CODE_DIRS):
         return ["code"]
-    if name not in (*CONFIG_PATHS, CLAUDE_SETTINGS):
+    if name in KILO_MCP_FILES:
+        return ["MCP servers"]
+    if name not in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS, CLAUDE_SETTINGS):
         return []
     try:
         config = parse_jsonc(text)
