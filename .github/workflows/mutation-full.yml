@@ -8,7 +8,7 @@
 # CONSTRAINTS.md: a person records a new ratchet value, in its own commit.
 #
 # Run it by hand from the Actions tab ("Run workflow"). Only a run on main
-# saves its results for checks.yml to start from.
+# that gives every mutant a result saves them for checks.yml to start from.
 name: Mutation (full)
 
 on:
@@ -87,9 +87,15 @@ jobs:
       - name: check.py full
         run: .venv/bin/python scripts/check.py full 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
 
+      # Finished means that all the results could be listed, and that no mutant is left without one.
       - name: List every mutant's result
+        id: results
         if: always()
-        run: .venv/bin/python -m mutmut results --all true > mutmut-results.txt 2>&1 || true
+        run: |
+          if .venv/bin/python -m mutmut results --all true > mutmut-results.txt 2>&1 \
+            && grep -q ': killed$' mutmut-results.txt && ! grep -q ': not checked$' mutmut-results.txt; then
+            echo "finished=yes" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Summary
         if: always()
@@ -100,6 +106,7 @@ jobs:
             grep -E '^\[|^checks:' check.log || echo "check.py printed no results; see the step log"
             echo '```'
             echo "Survivors: $(grep -c ': survived$' mutmut-results.txt || true)"
+            echo "Every mutant has a result: ${{ steps.results.outputs.finished || 'no' }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the log and results
@@ -114,8 +121,10 @@ jobs:
             mutants/src/**/*.meta
           retention-days: 90
 
+      # They start from the newest results saved, so an unfinished run mustn't replace a finished one's. The run cut
+      # off on 2026-12-20 did, and left them 1,137 mutants with no result. A run that fails on its score still saves.
       - name: Save the results for pull requests to start from
-        if: always() && github.ref == 'refs/heads/main' && hashFiles('mutants/mutmut-stats.json') != ''
+        if: always() && github.ref == 'refs/heads/main' && steps.results.outputs.finished == 'yes'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mutants

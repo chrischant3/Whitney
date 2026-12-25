@@ -306,6 +306,8 @@ a test starts, or a file moved or written over.
 tab (`.github/workflows/mutation-full.yml`); a fall in the project score fails
 that run, and GitHub emails the owner. Neither workflow edits this file: a
 person records a new ratchet value, in its own commit.
+Pull requests start from the newest full run on main that gave every mutant a
+result: one that is cut off, or stops part way, doesn't save its results.
 
 Run `full` on GitHub only (Christopher, 2026-11-10): `gh workflow run
 mutation-full.yml --ref <branch>`, or "Run workflow" on the Actions tab. On a
