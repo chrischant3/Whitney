@@ -87,6 +87,7 @@ from whitney.report import (
     replaced_minimums,
     summarise,
 )
+from whitney.report_text import code, plain, printable
 from whitney.target_names import TARGETS
 from whitney.tasks import _whitney_version, scenario_eval, why_not_applies
 from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
@@ -195,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as e:  # argparse: --help (0) or a usage error, already printed (2)
         return e.code
     except CannotRun as e:
-        print(f"whitney: error: {e}", file=sys.stderr)
+        print(f"whitney: error: {printable(str(e))}", file=sys.stderr)
         return 2
 
 
@@ -1230,7 +1231,7 @@ def render_report(
     expected: Iterable[str] = (),
     stopped: str | None = None,
 ) -> tuple[str, list[str]]:
-    """Gate the logs and render the report: the Markdown, and the gate's problems ([] when it passed).
+    """Gate the logs and render the report: the Markdown, safe to print (report_text.printable), and the gate's problems ([] when it passed).
 
     The gate fails on an Inspect log that isn't `success`, on any eval file
     whose template falls short (report.check_thresholds), on any `expected`
@@ -1286,9 +1287,9 @@ def render_report(
     if harbor_logs:
         report += "\n" + render_harbor_markdown(harbor_logs)
     if not_run:
-        report += "\n## Not run for this target\n\n" + "".join(f"- `{path}`: {why}\n" for path, why in not_run.items())
+        report += "\n## Not run for this target\n\n" + "".join(f"- {code(path)}: {plain(why)}\n" for path, why in not_run.items())
     if left_out:
-        report += "\n## Left out by --only\n\n" + "".join(f"- `{path}`\n" for path in left_out)
+        report += "\n## Left out by --only\n\n" + "".join(f"- {code(path)}\n" for path in left_out)
     if unmade:
         report += f"\n{unmade}"
     try:
@@ -1302,10 +1303,10 @@ def render_report(
     header = render_header(logs, evals_path, min_rates)
     if min_conclusive != MIN_CONCLUSIVE:
         header += f"Minimum conclusive share for this run: {min_conclusive:g} (default {MIN_CONCLUSIVE:g}).\n\n"
-    report = f"Target: `{target}` · Model: `{model}`\n\n" + render_hooks_left_out(logs) + header + report
+    report = f"Target: {code(target)} · Model: {code(model)}\n\n" + render_hooks_left_out(logs) + header + report
     if problems:
-        report += "\n## Problems\n\n" + "\n".join(f"- {p}" for p in problems) + "\n"
-    return report, problems
+        report += "\n## Problems\n\n" + "\n".join(f"- {plain(p)}" for p in problems) + "\n"
+    return printable(report), problems
 
 
 def report_file(report: str, results_dir: str | Path, model: str, target: str) -> Path:

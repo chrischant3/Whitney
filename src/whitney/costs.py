@@ -18,6 +18,7 @@ from inspect_ai.util import EarlyStop
 
 from whitney.agent import RUN_STORE_KEY
 from whitney.lines import split_lines
+from whitney.report_text import code
 
 CACHING_GUIDE = "https://github.com/chrischant3/Whitney/blob/main/docs/prompt-caching.md"
 WORKING_CACHE = 0.75  # of what a log's runs sent again, working routes gave 0.80 or more (docs/results/2026-12-24-shared-prompt-cache.md)
@@ -198,7 +199,7 @@ def render_cap_markdown(logs: list) -> tuple[str, list[str]]:
         unmade = [(log.eval.metadata, missing) for log in run_logs if (missing := unmade_runs(log))]
         if unmade:
             why = _why_stopped(usd, [run for log in run_logs for run in _runs(log)])
-            lines = [f"- `{metadata['eval_file']}`, variant `{metadata['variant']}`: {_listed(missing)}" for metadata, missing in unmade]
+            lines = [f"- {code(metadata['eval_file'])}, variant {code(metadata['variant'])}: {_listed(missing)}" for metadata, missing in unmade]
             parts.append("\n".join([f"{why} No more were started, so these weren't made and this run can't pass:", "", *lines, ""]))
             count = sum(missing.total() for _, missing in unmade)
             not_made = "run wasn't made" if count == 1 else "runs weren't made"
@@ -235,7 +236,7 @@ def _why_stopped(usd: float, runs: list[RunCost]) -> str:
 
 
 def _listed(unmade: Counter) -> str:
-    return ", ".join(f"`{id_}` ({count} {'run' if count == 1 else 'runs'})" for id_, count in unmade.items())
+    return ", ".join(f"{code(id_)} ({count} {'run' if count == 1 else 'runs'})" for id_, count in unmade.items())
 
 
 def _priced(costs: Iterable[float | None]) -> list[float]:

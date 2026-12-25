@@ -25,6 +25,7 @@ from whitney.capture import (
     NOT_SET,
     source_kind,
 )
+from whitney.report_text import code, plain
 
 HEADING = "What was sent to the model"
 EXACT = "exact text after normalising line endings and trailing spaces"
@@ -67,9 +68,9 @@ def render_capture_markdown(logs: list) -> str:
         return ""
     lines = [f"## {HEADING}", ""]
     for (eval_file, target), entry in sorted(files.items()):
-        lines += _file_lines(f"- `{eval_file}` on {target}: ", entry, target)
+        lines += _file_lines(f"- {code(eval_file)} on {plain(target)}: ", entry, target)
         if entry["thinking"]:
-            lines.append(f"- `{eval_file}` on {target}, thinking: {_thinking_line(entry['thinking'])}.")
+            lines.append(f"- {code(eval_file)} on {plain(target)}, thinking: {_thinking_line(entry['thinking'])}.")
     return "\n".join(lines) + "\n"
 
 
@@ -96,19 +97,19 @@ def _file_lines(start: str, entry: dict, target: str) -> list[str]:
     if kind is None:
         return [f"{start}no `source` to look for."]
     if kind == "config":
-        return [f"{start}`{source}`: {NOT_SENT_AS_TEXT}."]
+        return [f"{start}{code(source)}: {NOT_SENT_AS_TEXT}."]
     variants = sorted(entry["variants"].items(), key=lambda item: (item[1]["rank"], item[0]))
     if not any(v["sent"] for _, v in variants):
         return [f"{start}{NOT_CAPTURED}."]
     exact = EXACT_CLAUDE_CODE if target == "claude-code" and kind == "instructions" else EXACT
     if kind in ("skill", "agent"):
-        how = f"{kind} `{source}`, its description and its body looked for separately"
+        how = f"{kind} {code(source)}, its description and its body looked for separately"
     elif target == "claude-code" and source == "AGENTS.md":
         how = f"`AGENTS.md` stands for the instruction files staged and the files they import, each looked for as its {exact}"
     else:
-        how = f"instruction file `{source}`, looked for as its {exact}"
+        how = f"instruction file {code(source)}, looked for as its {exact}"
     lines = [f"{start}{how}. {FIRST_COUNTS}"]
-    return lines + [f"  - {name}: {_variant_counts(v, quoted=kind == 'instructions')}." for name, v in variants]
+    return lines + [f"  - {plain(name)}: {_variant_counts(v, quoted=kind == 'instructions')}." for name, v in variants]
 
 
 def _variant_counts(variant: dict, *, quoted: bool) -> str:
@@ -117,7 +118,7 @@ def _variant_counts(variant: dict, *, quoted: bool) -> str:
     if not runs:
         return NOT_CAPTURED
     labels = list(dict.fromkeys(label for sent in runs for label in sent["found"]))
-    counts = [_label_counts(f"`{label}`" if quoted else label, [sent["found"][label] for sent in runs if label in sent["found"]]) for label in labels]
+    counts = [_label_counts(code(label) if quoted else plain(label), [sent["found"][label] for sent in runs if label in sent["found"]]) for label in labels]
     text = "; ".join(counts) or "nothing to look for"
     if variant["not_captured"]:
         text += f" ({_runs(variant['not_captured'])} not captured)"
@@ -144,7 +145,7 @@ def _label_counts(name: str, places: list[dict]) -> str:
     if not_first:
         later = sum(place.get("in") == LATER for place in not_first)
         clauses.append(f"not in the first model call in {len(not_first)} of {total} runs" + (f", {LATER_ONLY} in {later}" if later else ""))
-    clauses += [f"not searched in {count} of {total} runs ({why})" for why, count in unsearched.items()]
+    clauses += [f"not searched in {count} of {total} runs ({plain(why)})" for why, count in unsearched.items()]
     return f"{name} " + ", ".join(clauses)
 
 
@@ -157,8 +158,8 @@ def _places(first: list[dict]) -> str:
 
 
 def _place(place: dict) -> str:
-    field = place.get("field") or "in what was read before the cut"
-    return f"{field}, under `{place['heading']}`" if place.get("heading") else field
+    field = plain(place.get("field") or "in what was read before the cut")
+    return f"{field}, under {code(place['heading'])}" if place.get("heading") else field
 
 
 def _thinking_line(records: list[dict]) -> str:
@@ -168,14 +169,14 @@ def _thinking_line(records: list[dict]) -> str:
         for field, value in record.items():
             values[THINKING_LABELS.get(field, field)][str(value)] += 1
     return "; ".join(
-        f"{label}: " + ", ".join(f"{_shown(label, value)} ({_runs(count)})" for value, count in counted.items())
+        f"{plain(label)}: " + ", ".join(f"{_shown(label, value)} ({_runs(count)})" for value, count in counted.items())
         for label, counted in values.items()
     )
 
 
 def _shown(label: str, value: str) -> str:
     """A thinking value as the report shows it: a setting quoted as code, Whitney's own words as they are."""
-    return value if label == THINKING_LABELS["text"] or value in PLAIN else f"`{value}`"
+    return plain(value) if label == THINKING_LABELS["text"] or value in PLAIN else code(value)
 
 
 def _runs(count: int) -> str:

@@ -925,6 +925,10 @@ def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
     return f"this project's hooks would have run here; results exclude them: {', '.join(names)}"
 
 
+# A zero-width joiner or non-joiner between two characters that aren't ASCII, as emoji and some scripts are written with.
+JOINER = re.compile(r"(?<=[^\x00-\x7f])[\u200c\u200d](?=[^\x00-\x7f])")
+
+
 def code_span(text: str) -> str:
     """`text` as a Markdown code span: on one line, with no backtick to close it early."""
     shown = one_line(text).replace("`", "'") or "(empty)"
@@ -932,8 +936,14 @@ def code_span(text: str) -> str:
 
 
 def one_line(text: str) -> str:
-    """`text` on one line, with a ? for each character that can't be printed, such as one that moves a terminal's cursor."""
-    return "".join(character if character.isprintable() else "?" for character in " ".join(text.split()))
+    """`text` on one line, with a ? for each character that can't be printed, such as one that moves a terminal's cursor.
+
+    An invisible joiner stays between two characters beyond ASCII, as in an
+    emoji or a Persian word. Elsewhere it would only make a name look like another.
+    """
+    text = " ".join(text.split())
+    joins = {match.start() for match in JOINER.finditer(text)}
+    return "".join(character if character.isprintable() or index in joins else "?" for index, character in enumerate(text))
 
 
 def not_staged_reason(
