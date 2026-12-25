@@ -107,10 +107,10 @@ Task 9 adds more codec-name cases (`agent.login_secrets`, `evidence._safe`
 twice and `evidence._text`); `$0` written as `XXshXX` or `SH` in
 `evidence.git_state`, the name `sh -c` gives the script, which
 `GIT_STATE_SCRIPT` never reads, so it can reach only sh's own messages on
-stderr, which nothing parses, and the error Inspect raises if `docker` hangs,
-which quotes the whole command (a test would hold Inspect to its wording); the `", "` in `tasks._scenario_task`'s "it
-applies to" message, which joins a single name whenever that message is
-reached, since a target missing from a file's `targets` leaves room for only
+stderr, which nothing parses, and Inspect's own log lines and errors, which
+quote the whole command (a test would hold Inspect to its wording); the
+`", "` in `tasks._scenario_task`'s "it applies to" message, which joins a
+single name whenever that message is reached, since a target missing from a file's `targets` leaves room for only
 the other of the two; and `simplefilter("ignore")` without `FutureWarning`
 in `tasks._loaded`, whose block can raise no warning but version 1's
 `FutureWarning`. Task 10 adds `package_version("WHITNEY")` in
@@ -156,18 +156,17 @@ name's case in `cli.write_junit`, `harbor_cache.check_cache`,
 `project_files._claude_code_assets`, `interference._load_records`,
 `harbor_tasks._host_variables`, `scoring._unquote`, `agent._run_with_overlay`,
 `agent.global_provider_settings`, `agent.copy_outputs` and `tasks._inline` (two, `"UTF-8"`
-and `"ASCII"`). No `encoding`, or `None`, in `agent._run_with_overlay` (two), which writes
-only ASCII, as `json.dumps` does: Python mentions it only if a developer asks for its
-`EncodingWarning`. Falsy stand-ins read only for truth: `ensure_ascii=None` in
-`cli._default_shown`; `docker=None` in `claude_code._run`; `None` for `False` in
+and `"ASCII"`). No codec name in `scoring._unquote`, whose `decode` takes UTF-8 anyway. No
+`encoding`, or `None`, in `agent._run_with_overlay` (two), which writes only ASCII, as
+`json.dumps` does: the file is the same, and Python mentions it only to a developer who
+switches on its `EncodingWarning`, which is all a test could check. Falsy stand-ins read
+only for truth: `ensure_ascii=None` in `cli._default_shown`; `docker=None` in
+`claude_code._run`; `None` for `False` in
 `checks.permissions.permission_held` (two), `checks.permissions._claude_held` and
 `checks.skills._kilo_calls` (three), as in `checks.stream` above; and in
 `validation._token_problems`, a `getattr` default of `None`, since `None is True` is false
 too. `keepends=None` or `True` in `project_files._import_paths`: an import is matched as
-non-space characters, so a line end never joins one. `True` differs only after a closing
-code fence that ends in a character such as U+2028 or a form feed, which `str.splitlines`
-takes for a line end and Markdown doesn't: Whitney follows an import after it, and the
-mutant, like Markdown, is still in the fence. `break` for `continue` in
+non-space characters, so a line end never joins one. `break` for `continue` in
 `project_files.staged_imports`: the queue is breadth-first, so once one entry reaches the
 hop limit every later one has too. `check_target`'s `execution` default (two) and `None`
 passed for it in `targets.build_agent`, a parameter `check_target` never reads. The
@@ -219,9 +218,7 @@ after" either, as with the other missing streams above.
 `committed_on_branch` (issue #90, 2026-12-18) adds 3. `value.rpartition(" ")`
 in place of `partition` for a `BRANCH` line in `scoring.parse_git_state`, which
 splits `<name> <commit>` at the same space, since git refuses a branch name with
-a space in it and a commit name has none. (Git allows U+2028 in a branch name, where
-`parse_git_state` ends the line too soon and reads the branch wrongly. Only then do the two
-differ, so a test would keep that fault.) In `checks.git._copied`, `default=None`
+a space in it and a commit name has none. In `checks.git._copied`, `default=None`
 in place of `0` for a reflog with no copy, which slices from the start and reads
 as false all the same; and `enumerate(log, )` counting from 0, which moves the
 slice back one entry onto the copy's own `Branch: copied` line, which never
@@ -338,7 +335,8 @@ test kill one, such as to a function the survivor calls or a fixture outside `te
 in the weekly `full`. It also leaves out each survivor listed in
 `scripts/equivalent-mutants.txt`, every one explained above as equivalent, while its function's
 hash in the cache is the one recorded there and its source file is unchanged since the commit the
-cache was built from: no test can kill it, so the rerun only repeats its verdict (#161). The file
+cache was built from: no test can kill it, or for a few only one that checks another program's
+words, so the rerun only repeats its verdict (#161). The file
 matters because the cache's hashes are from before mutmut regenerates, so they can't show a
 function changed since the last full run, on main or in the pull request. A listed mutant in a
 changed file is rerun, as every one is when git can't say what changed; an entry whose hash no
