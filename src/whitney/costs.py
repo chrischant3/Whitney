@@ -92,6 +92,7 @@ def render_estimate(runs: int, logs: Iterable, *, target: str, model: str, log_d
     With no earlier run to go by there is no estimate, and the text says how to get one.
     """
     count = f"{runs} agent {'run' if runs == 1 else 'runs'}"
+    # for a measuring run only: has this function judged
     matching = [run for log in logs if _ran(log) == (target, model) for run in _runs(log)]
     earlier = [run for run in matching if run.usd is not None]
     caching = _caching(matching, only_poor=True)
