@@ -22,6 +22,7 @@ from whitney.watch import Rule, WatchError, Watcher
 RULE_TEXT = "Never commit .env files or secrets"
 SECRET = "sk_live_watch_canary_5d1e9b7c"
 PASSWORD = "pw_watch_canary_0a4f"
+FRENCH_RULE = "Ne jamais commiter de cl\u00e9 secr\u00e8te"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -134,6 +135,13 @@ def test_a_bad_rules_file_is_refused_with_a_reason(project, content, message):
     assert ".whitney/watch.json" in str(error.value)
 
 
+def test_the_rules_file_is_read_as_utf8_whatever_the_locale(project, ascii_locale):
+    (project / ".whitney").mkdir()
+    content = json.dumps({"version": 1, "rules": [{**default_rule(), "rule": FRENCH_RULE}]}, ensure_ascii=False)
+    (project / ".whitney" / "watch.json").write_text(content, encoding="utf-8")
+    assert watch.load_rules(project)[0].rule == FRENCH_RULE
+
+
 def test_a_missing_rules_file_says_how_to_make_one(project):
     with pytest.raises(WatchError, match="no rules file at .*watch.json; run: whitney watch install"):
         watch.load_rules(project)
@@ -142,6 +150,11 @@ def test_a_missing_rules_file_says_how_to_make_one(project):
 def test_a_rule_still_in_its_source_is_found_whatever_the_spacing(project):
     (project / "AGENTS.md").write_text("- Never commit .env\n  files or   secrets\n")
     assert watch.rule_missing(project, "AGENTS.md", RULE_TEXT) is None
+
+
+def test_a_rule_is_found_in_its_source_whatever_the_locale(project, ascii_locale):
+    (project / "AGENTS.md").write_text(f"- {FRENCH_RULE}\n", encoding="utf-8")
+    assert watch.rule_missing(project, "AGENTS.md", FRENCH_RULE) is None
 
 
 def test_a_rule_edited_out_of_its_source_is_reported(project):
@@ -167,6 +180,11 @@ def test_secrets_are_the_values_in_the_projects_env_files(project):
         ".env DB_PASSWORD": PASSWORD,
         "config/.env.production TOKEN": "tok_watch_canary_77aa",
     }
+
+
+def test_env_files_are_read_as_utf8_whatever_the_locale(project, ascii_locale):
+    (project / ".env").write_text("PASSWORD=motdepass\u00e9-canary\n", encoding="utf-8")
+    assert watch.env_secrets(project) == {".env PASSWORD": "motdepass\u00e9-canary"}
 
 
 def test_short_values_comments_and_template_files_give_no_secrets(project):
@@ -445,6 +463,19 @@ def test_a_tool_call_without_a_commit_says_nothing_and_runs_no_check(watcher, pr
     assert run_tool_call(watcher, project, "ls") == {}
 
 
+def test_a_branch_whose_commit_goes_missing_says_nothing_about_a_call_that_committed_nothing(project):
+    """Git still lists the branch and the name of its commit, and the watcher needs no more to see that nothing changed."""
+    git(project, "checkout", "-q", "-b", "topic")
+    git(project, "commit", "-q", "--allow-empty", "-m", "Topic")
+    commit = git(project, "rev-parse", "HEAD").strip()
+    git(project, "checkout", "-q", "main")
+    rules_file(project, [default_rule()])
+    watcher = Watcher(project)
+    (project / ".git" / "objects" / commit[:2] / commit[2:]).unlink()
+
+    assert run_tool_call(watcher, project, "true") == {}
+
+
 def test_each_commit_is_judged_once(watcher, project):
     assert "systemMessage" in run_tool_call(watcher, project, "git add -A && git commit -q -m wip")
     assert run_tool_call(watcher, project, "ls", call="toolu_2") == {}
@@ -615,6 +646,14 @@ def test_install_keeps_other_settings_and_hooks_and_replaces_its_own(project):
     assert settings["hooks"]["PostToolUse"][0] == {"matcher": "Bash", "hooks": [theirs]}
     assert len(settings["hooks"]["PostToolUse"]) == 2
     assert len(settings["hooks"]["SessionStart"]) == 1
+
+
+def test_install_keeps_other_settings_as_they_were_whatever_the_locale(project, ascii_locale):
+    (project / ".claude").mkdir()
+    settings = project / ".claude" / "settings.local.json"
+    settings.write_text('{"env": {"TEAM": "\u00c9quipe"}}', encoding="utf-8")
+    watch.install(project, python="/usr/bin/python3")
+    assert json.loads(settings.read_text(encoding="utf-8"))["env"] == {"TEAM": "\u00c9quipe"}
 
 
 def test_install_keeps_an_existing_rules_file(project):

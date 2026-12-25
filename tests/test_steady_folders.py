@@ -408,6 +408,21 @@ def test_what_one_sample_keeps_in_the_temp_folder_is_gone_for_the_next(target, r
     assert run_samples(target, KEEPS_RESULTS, samples=2) == ["looked", "looked"]
 
 
+def test_a_fixtures_file_beside_the_project_can_be_called_T_on_a_case_sensitive_disk(run_samples, monkeypatch):
+    """The run's own temporary folder is there too, and is called `t`."""
+    # On macOS's disk the two are one name. This simulates Linux's with such a file: only a folder called exactly T clashes with it.
+    mkdir = Path.mkdir
+
+    def beside_a_file_called_T(folder, *args, **kwargs):
+        if folder.name == "T":
+            raise FileExistsError(folder)
+        mkdir(folder, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", beside_a_file_called_T)
+
+    assert len(run_samples("kilo", HARNESS, samples=1)) == 1
+
+
 @pytest.mark.parametrize("target", ["kilo", "claude-code"])
 def test_the_paths_of_a_runs_home_and_temp_folder_leave_room_for_a_tools_socket(target, run_samples, linked_temp):
     # macOS allows a socket's path 104 bytes. Rails' Spring takes 44 of them after TMPDIR, and gpg 28 after HOME.

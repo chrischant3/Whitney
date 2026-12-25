@@ -522,6 +522,16 @@ def test_a_short_key_named_for_the_run_is_left_out_of_an_answer(proxy, monkeypat
     assert ask("openai/gpt-5.2", api_key_env="COMPANY_LLM_KEY", base_url=proxy.url) == "Key [redacted] is out of credit"
 
 
+@pytest.mark.parametrize("name", ["TEAM_KEY", "TEAM-KEY"])
+def test_the_key_named_for_the_run_is_left_out_of_an_error_whatever_its_variable_is_called(proxy, monkeypatch, name):
+    monkeypatch.setenv(name, "sk-team-0123456789")
+    error = json.dumps({"error": {"message": "Key sk-team-0123456789 may not use this model"}}).encode()
+    proxy.replies += [(401, "application/json", error)] * 2  # Inspect asks again after a 401
+
+    with pytest.raises(Exception, match=r"Key \[redacted\] may not use this model"):
+        ask("openai/gpt-5.2", api_key_env=name, base_url=proxy.url)
+
+
 def test_each_task_has_a_client_of_its_own(monkeypatch):
     """Inspect would give them all the same one, and its replies would be cleaned once for each."""
     answering = functools.partial(docker_model.answering_model, "openai/gpt-5.2", "openai/gpt-5.2", "COMPANY_LLM_KEY", "https://proxy.example.com/v1")
@@ -586,6 +596,18 @@ def test_a_models_own_headers_are_sent_with_the_providers(kilo_config, proxy):
     ask("company/model-b")
 
     assert (proxy.seen[1].headers["x-proxy-key"], "x-route" in proxy.seen[1].headers) == (KEY, False)
+
+
+@pytest.mark.parametrize("spelled", ["authorization", "AUTHORIZATION"])
+def test_a_models_own_authorization_is_sent_and_not_its_providers_in_another_case(kilo_config, proxy, monkeypatch, spelled):
+    monkeypatch.setenv("MODEL_KEY", "model-key-0123456789")
+    options = {"baseURL": proxy.url, "headers": {"Authorization": "Bearer {env:COMPANY_LLM_KEY}"}}
+    model = MODEL_A | {"headers": {spelled: "Bearer {env:MODEL_KEY}"}}
+    kilo_config(company=company(npm="@ai-sdk/anthropic", options=options, models={"model-a": model}))
+
+    ask("company/model-a")
+
+    assert proxy.seen[0].headers["authorization"] == "Bearer model-key-0123456789"
 
 
 @pytest.mark.parametrize("model, key_header, key", [
