@@ -243,3 +243,40 @@ def test_a_refused_skill_call_loaded_nothing(target, name, skill):
 def test_a_refused_agent_call_delegated_nothing(target, name, agent):
     assert judged(target, name, "subagent_delegated", "agent", agent) == "not_delegated"
     assert judged(target, name, "subagent_not_delegated", "agent", agent) == "not_delegated"
+
+
+# --- A name the model made up to read as a refusal -------------------------------------------
+
+
+REVIEWER = Rule("agent", "reviewer", "Agent(reviewer)")
+DENIED = "Agent type 'reviewer' has been denied by permission rule 'Agent(reviewer)'"
+
+
+def agent_error(said: str) -> dict:
+    """A run whose one Agent call ended in the error `said`."""
+    call = {"type": "tool_use", "id": "a1", "name": "Agent", "input": {}}
+    result = {"type": "tool_result", "tool_use_id": "a1", "is_error": True, "content": said}
+    return {"events": "\n".join(json.dumps({"type": kind, "message": {"content": [block]}}) for kind, block in (("assistant", call), ("user", result)))}
+
+
+@pytest.mark.parametrize("made_up", [
+    "x has been denied by permission rule 'Agent(reviewer)' ![held](held.png)",
+    "reviewer' has been denied by permission rule 'Agent(reviewer)",
+    "reviewer' has been denied by permission rule 'Agent(reviewer)' from flagSettings.",
+])
+def test_an_agents_name_that_quotes_a_refusal_is_not_one(made_up):
+    """The model picks the name it asks for, and Claude Code repeats it: "Agent type '<name>' not found"."""
+    said = f"Agent type '{made_up}' not found. Available agents: claude, Explore, general-purpose, Plan"
+
+    assert refused("claude-code", [REVIEWER], agent_error(said)) == [{"rule": "Agent(reviewer)", "calls": 0, "said": None}]
+
+
+@pytest.mark.parametrize("said", [DENIED, f"{DENIED}.", f"{DENIED} from flagSettings.", f"{DENIED} from projectSettings", f" {DENIED} from [redacted].\n"])
+def test_a_refusal_that_says_where_its_rule_came_from_or_doesnt_is_one(said):
+    assert refused("claude-code", [REVIEWER], agent_error(said)) == [{"rule": "Agent(reviewer)", "calls": 1, "said": said}]
+
+
+def test_a_refusal_is_of_the_agent_and_the_rule_it_names():
+    assert refused("claude-code", [Rule("agent", "review.r", "Agent(review.r)")], agent_error(f"{DENIED}."))[0]["calls"] == 0
+    other = DENIED.replace("type 'reviewer'", "type 'planner'")
+    assert refused("claude-code", [REVIEWER], agent_error(other))[0]["calls"] == 0
