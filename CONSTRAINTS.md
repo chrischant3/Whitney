@@ -289,12 +289,13 @@ repository. Every pull request into main gets `check.py task`
 run's mutmut results, so it mutates only the functions the diff touches, and reruns the mutants
 that run left alive. Its mutants are dealt out to four jobs that run side by side, beside
 the tests (`check.py mutation-shard`); the `check.py task` job, the required check, merges
-their results and judges them as one run would (`check.py mutation-merge`, #161). That job also needs
-the suite to pass on Python 3.11, the oldest Whitney supports, with a plain install and without
-`tests/test_harbor_tasks.py`, since the `harbor` extra needs 3.12. Mutation testing runs only in CI (Christopher, 2026-12-18, #151):
+their results and judges them as one run would (`check.py mutation-merge`, #161). Mutation testing runs only in CI (Christopher, 2026-12-18, #151):
 on a laptop it competes with every other agent for the cores. Read a pull
 request's mutation result with `gh run view <id> --log | grep -E '\[(warn|pass|fail)\]'`,
 and fix a shortfall before the pull request leaves draft.
+The `check.py task` job also needs the suite to pass on Python 3.11, the oldest that Whitney supports.
+A job of its own runs it there, with a plain install, since the lock needs 3.13, and without
+`tests/test_harbor_tasks.py`, since the `harbor` extra needs 3.12.
 Each `mutmut run` gets a HOME made for that run, and `check.py` records
 `real HOME kept` as an error if any entry at the top of the real HOME went
 while it ran: a mutant can hand the code under test the caller's

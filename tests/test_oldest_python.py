@@ -17,11 +17,12 @@ SOURCES = sorted(path for folder in ("src", "scripts") for path in (ROOT / folde
 
 
 def refused_lines(source: str) -> list[int]:
-    """The lines of `source` that Python 3.11 can't read.
+    """The lines of `source` that Python 3.11 can't read, for one of the usual reasons.
 
     `feature_version` finds newer syntax, such as a `type` statement, but not an f-string that needs 3.12 (PEP 701).
     In 3.11, what is inside an f-string's braces can't hold a comment, a backslash, the f-string's own quotes or,
-    unless those are triple, a line break. On 3.11 itself, `ast.parse` refuses these too.
+    unless those are triple, a line break. On 3.11 itself, `ast.parse` refuses these too. Rarer faults, such as a
+    line continued with a backslash inside the braces, are left to CI's run on 3.11.
     """
     try:
         ast.parse(source, feature_version=(3, 11))
@@ -44,6 +45,10 @@ def refused_lines(source: str) -> list[int]:
 @pytest.mark.parametrize("path", SOURCES, ids=lambda path: path.relative_to(ROOT).as_posix())
 def test_python_3_11_can_read_the_file(path):
     assert refused_lines(path.read_text(encoding="utf-8")) == []
+
+
+def test_both_folders_have_files_to_read():
+    assert {path.relative_to(ROOT).parts[0] for path in SOURCES} == {"src", "scripts"}
 
 
 @pytest.mark.parametrize("source", [

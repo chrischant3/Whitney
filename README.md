@@ -215,7 +215,7 @@ pip install --require-hashes -r requirements.lock
 pip install --no-deps -e .
 ```
 
-The lock needs Python 3.13 or later: some of the versions in it don't support 3.11 or 3.12. On those, use the plain install above.
+The lock needs Python 3.13 or later: some of the versions in it don't support 3.11 or 3.12. On those, use the plain install above; if `whitney run` then stops with a `ModuleNotFoundError`, move to 3.13.
 
 Installing gives you the `whitney` command; `whitney --version` prints the installed version. In a clone installed before the command existed, run `pip install --no-deps -e .` again to get it.
 
