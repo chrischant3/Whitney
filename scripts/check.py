@@ -30,6 +30,7 @@ couldn't run.
 
 import argparse
 import ast
+import hashlib
 import importlib.metadata
 import json
 import os
@@ -38,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
@@ -153,9 +155,24 @@ def shard_units(prefixes: Iterable[str], survivors: Iterable[str]) -> list[str]:
     return prefixes + sorted(s for s in survivors if not any(s.startswith(p) for p in prefixes))
 
 
-def shard_share(units: list[str], shard: int, shards: int) -> list[str]:
-    """Shard `shard` of `shards`' units (shards count from 1): every shards-th, so survivors spread out."""
-    return units[shard - 1::shards]
+def unit_seconds(units: list[str], took: dict[str, float]) -> dict[str, float]:
+    """How long each unit took when mutmut last ran it, from each mutant's seconds; one with no time yet counts as an
+    average function."""
+    functions = defaultdict(float)
+    for mutant, seconds in took.items():
+        functions[mutant.rpartition("__mutmut_")[0] + "__mutmut_"] += seconds
+    average = sum(functions.values()) / max(len(functions), 1)
+    return {unit: functions.get(unit, took.get(unit, average)) for unit in units}
+
+
+def shard_share(units: list[str], shard: int, shards: int, seconds: dict[str, float] | None = None) -> list[str]:
+    """Shard `shard` of `shards`' units (shards count from 1): the longest unit first, each to the shard with the least
+    to do, by the units' `seconds`. Without them each shard gets every shards-th."""
+    seconds = seconds or dict.fromkeys(units, 0)
+    shares: list[list[str]] = [[] for _ in range(shards)]
+    for unit in sorted(units, key=seconds.__getitem__, reverse=True):
+        min(shares, key=lambda share: (sum(map(seconds.__getitem__, share)), len(share))).append(unit)
+    return shares[shard - 1]
 
 
 def _shard_set_problem(records: list[dict]) -> str | None:
@@ -437,10 +454,16 @@ class Checks:
         """Run mutmut on shard `shard` of `shards`' share of what `task` would mutate, and say which
         units it ran in mutants/shard.json, for `merge_mutation_shards`. Judges nothing (#161)."""
         survivors = self._cached_survivors() if rerun_survivors else []
-        units = shard_share(shard_units(prefixes, survivors), shard, shards)
+        took = self._cached_seconds()
+        everything = shard_units(prefixes, survivors)
+        split = [shard_share(everything, k, shards, unit_seconds(everything, took)) for k in range(1, shards + 1)]
+        units = split[shard - 1]
+        cache = self._cache_commit()
+        if took:  # a shard with other times, as from another full run of the commit, or other survivors splits the work differently
+            cache = f"{cache} dealt as {hashlib.sha256(json.dumps(split).encode()).hexdigest()[:12]}"
         self.mutants.mkdir(parents=True, exist_ok=True)
         # "ran" because a shard dealt nothing leaves mutants/ as the cache had it: old function hashes, no new functions.
-        record = {"shard": shard, "of": shards, "units": units, "ran": bool(units), "cache": self._cache_commit()}
+        record = {"shard": shard, "of": shards, "units": units, "ran": bool(units), "cache": cache}
         (self.mutants / "shard.json").write_text(json.dumps(record))
         touched = [u for u in units if u.endswith("__mutmut_")]
         mine = [u for u in units if not u.endswith("__mutmut_")]
@@ -537,6 +560,14 @@ class Checks:
         """The hash mutmut's .meta records for the function `mutant` belongs to; None if it has none."""
         module, _, function = mutant.rpartition("__mutmut_")[0].rpartition(".")
         return (self._function_hashes(module) or {}).get(function)
+
+    def _cached_seconds(self) -> dict[str, float]:
+        """How long each mutant took when mutmut last ran it, from its cache, in the same order for every shard."""
+        took = {}
+        for meta in sorted((self.mutants / "src").rglob("*.meta")):
+            durations = json.loads(meta.read_text(encoding="utf-8")).get("durations_by_key", {})
+            took.update({mutant: seconds for mutant, seconds in durations.items() if seconds})
+        return took
 
     def _cache_commit(self) -> str | None:
         """The commit mutmut's cache in mutants/ was built from (mutmut-stats.json); None if it doesn't say."""

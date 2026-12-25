@@ -112,10 +112,25 @@ The errored-run tests share one Inspect run too. A mutant still survives only on
 #161 asks for a run of under about 6 minutes. This isn't there yet. What is left:
 
 - **Known equivalents, half of the mutant time.** 65 listed survivors are rerun, because their files have changed since the last `Mutation (full)` run. A full run on main clears that, until the files change again.
-- **Uneven shards.** Each gets every fourth function, however long it takes, so one finishes in 5 minutes and another in 12.
 - **Tests added since the last full run.** mutmut times all 211 of them before it starts, about a minute in each shard. A full run clears this too.
 
-Calculated from the first two runs, not measured: after a full run the slowest shard would take 7 to 9 minutes, and 6 to 7 if the functions were also dealt out by the time they take.
+Calculated from the first two runs, not measured: after a full run the slowest shard would take 6 to 7 minutes, with the functions dealt out by the time they take.
+
+### Dealing the functions out by time
+
+Each shard used to get every fourth function by name, however long it took. On #248 (run 51724133794) one shard drew the three largest slow functions and took 52 minutes, while another took 15. Now the longest function goes first, each to the shard with the least to do, by the times mutmut's cache holds from the last full run. A function with no time yet counts as an average one.
+
+This was worked out from the times of 37 earlier runs, not measured on GitHub. The figures are the busiest shard's mutant time on four workers, without the minutes each shard spends setting up:
+
+| | Every fourth function | By the cached times | If those were exact |
+|---|---|---|---|
+| All 37 runs, summed | 583 min | 458 min | 383 min |
+| #248 (101 functions) | 41 min | 26 min | 20 min |
+| #253 (74 functions) | 17 min | 12 min | 12 min |
+
+It was quicker by over a minute in 23 runs and slower by over a minute in 4, by 4 minutes at worst. Those 4 touched 11 functions or fewer, and the cached times of some were far out: `run_process` took 2,840 s where the cache said 722, and `evidence.snapshot` 24 s, with the quicker runs above, where it said 3,064. A full run on main puts the times right. Counting mutants, in place of timing them, came to 515 minutes.
+
+The shards must all work out the same split, or a function could be in none of them. So each records the commit its cache came from and a fingerprint of the split, and the merge stops with an error if they differ.
 
 ### Considered and left alone
 
