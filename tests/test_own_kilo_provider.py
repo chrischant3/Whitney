@@ -374,6 +374,13 @@ def test_the_containers_kilo_is_told_of_the_models_and_nothing_about_how_to_reac
     }}  # fmt: skip
 
 
+@pytest.mark.parametrize("npm, asked", [("@ai-sdk/openai", {"company-model"}), ("@ai-sdk/openai-compatible", set()), ("@ai-sdk/anthropic", set())])
+def test_a_provider_is_asked_in_openais_responses_format_only_if_kilo_calls_it_with_that_package(kilo_config, npm, asked):
+    kilo_config(company=company(npm=npm, models={"model-a": MODEL_A | {"id": "company-model"}}))
+
+    assert kilo_models.asked_in_responses(["company/model-a"]) == asked
+
+
 def test_kilo_is_told_the_models_own_name_and_needs_no_public_list_for_it(kilo_config):
     kilo_config(company=company(), anthropic={"models": {"claude-in-house": MODEL_A}})
 

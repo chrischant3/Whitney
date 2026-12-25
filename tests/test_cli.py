@@ -24,6 +24,7 @@ import pytest
 from conftest import blocking_git_hooks_home
 from whitney import claude_code, cli, kilo_models
 from whitney import tasks as tasks_module
+from whitney.cli import missing_docker
 from whitney.thresholds import MIN_CONCLUSIVE
 
 VERSION = importlib.metadata.version("whitney")  # the report prints the installed version
@@ -1682,3 +1683,73 @@ def test_watch_outside_a_git_repository_exits_2_saying_why(tmp_path, capsys):
     )
     assert cli.main(["watch", "--project", str(tmp_path)]) == 2
     assert "isn't in a git repository" in capsys.readouterr().out
+
+
+# --- Docker mode without a Docker, and what a container without a network can't load (#237)
+
+
+@pytest.fixture
+def docker_that(consumer, monkeypatch):
+    """Runs `whitney run --execution docker` with a `docker` on PATH that runs the given script, or none, and returns the exit code."""
+
+    def run(script: str | None) -> int:
+        _no_model_calls(monkeypatch)
+        monkeypatch.setattr(cli, "missing_docker", missing_docker)  # tests/conftest.py replaces it
+        (consumer.root / "bin").mkdir()
+        if script is not None:
+            (consumer.root / "bin/docker").write_text(f"#!/bin/sh\n{script}\n")
+            (consumer.root / "bin/docker").chmod(0o755)
+        monkeypatch.setenv("PATH", str(consumer.root / "bin"))
+        return cli.main(_in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch))
+
+    return run
+
+
+def test_a_docker_run_without_docker_installed_exits_2_and_says_so(docker_that, capsys):
+    assert docker_that(None) == 2
+
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "whitney: error: Docker mode needs Docker, and `docker` isn't on PATH; install it (https://docs.docker.com/engine/install/) or run locally"
+    )
+
+
+def test_a_docker_run_with_docker_stopped_exits_2_and_says_to_start_it(docker_that, capsys):
+    stopped = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+
+    assert docker_that(f"echo 'a warning' >&2; echo '{stopped}' >&2; exit 1") == 2
+
+    assert capsys.readouterr().err.splitlines()[-1] == f"whitney: error: Docker isn't answering; start it and run this again. `docker version` said: {stopped}"
+
+
+def test_a_docker_that_hangs_as_one_does_while_it_starts_exits_2(docker_that, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "VERSION_TIMEOUT", 0.2)
+
+    assert docker_that("exec /bin/sleep 30") == 2
+
+    assert capsys.readouterr().err.splitlines()[-1] == "whitney: error: Docker isn't answering; start it and run this again. `docker version` took over 0.2s"
+
+
+def test_docker_is_asked_for_only_by_a_docker_run_and_no_reason_is_given_when_it_answers(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert missing_docker("local") is None
+
+    (tmp_path / "docker").write_text('#!/bin/sh\n[ "$1" = version ] && echo 29.1.3\n')
+    (tmp_path / "docker").chmod(0o755)
+    assert missing_docker("docker") is None
+
+
+@pytest.mark.parametrize("execution", ["docker", "local"])
+def test_a_rule_at_a_web_address_is_named_when_the_container_cant_load_it(consumer, monkeypatch, capsys, recorded, execution):
+    addresses = ["https://eve:pw@rules.example.com/team.md?token=abc", "docs/*.md", "http://rules.example.com/old.md"]
+    (consumer.project / "kilo.jsonc").write_text(json.dumps({"instructions": addresses}))
+    args = _in_docker_on("anthropic/claude-haiku-4-5", consumer, monkeypatch)
+    args[args.index("docker")] = execution
+
+    assert cli.main(args) == 0
+
+    warned = [line for line in capsys.readouterr().err.splitlines() if "rules.example.com" in line]
+    reason = "can't be loaded in Docker, where the agent has no network; the rules there aren't part of this run"
+    assert warned == ([
+        f"warning: kilo.jsonc: https://rules.example.com/team.md in `instructions` {reason}",
+        f"warning: kilo.jsonc: http://rules.example.com/old.md in `instructions` {reason}",
+    ] if execution == "docker" else [])

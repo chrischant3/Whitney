@@ -1072,7 +1072,7 @@ A baseline that removes the source should say "not in the first model call". If 
 
 - Kilo runs with `--variant high --thinking`.
 - Claude Code gets `showThinkingSummaries` in its `--settings`.
-- In Docker the task also sets Inspect's `reasoning_tokens` to 31,999, because the bridge drops the harness's own setting.
+- In Docker the model gets the thinking tokens or the effort that the harness asks for, as it does in a local run. Inspect's bridge leaves out a request for adaptive thinking, which is how Claude 4.6 and later are asked, so Whitney has Inspect ask for it at the harness's own effort.
 
 With capture or thinking on, each run's record gains a `thinking` entry. Locally it gives `set`, what Whitney told the harness ("no thinking level" if nothing), and `sent`, the thinking setting in the run's first model call. In Docker it gives `asked` and `applied` instead. The report's thinking line calls them "asked for" and "reached the model", and the level that reached the model is only ever read from a request, never from the flag:
 
@@ -1082,7 +1082,11 @@ With capture or thinking on, each run's record gains a `thinking` entry. Locally
 | Local, `--thinking` without `--capture-prompt` | "not recorded (no --capture-prompt)": no request is read |
 | Docker, `--thinking` with or without `--capture-prompt` | The setting in the first model event Inspect logged |
 
-`whitney run` warns at the start, and still runs, in two cases: `--thinking` without `--capture-prompt` locally, since the level that reached the model won't be recorded; and `--thinking` on the `kilo` target with a `kilo/` model locally, since on the Kilo Gateway route `--variant high` didn't reach the model in the 2026-11-12 runs (the request still said `"thinking": {"type": "disabled"}`). With a provider key it did.
+`whitney run` warns at the start of a run with `--thinking`, and still runs, in three cases:
+
+- **Locally without `--capture-prompt`**, since the level that reached the model won't be recorded.
+- **Locally on the `kilo` target with a `kilo/` model**, since on the Kilo Gateway route `--variant high` didn't reach the model in the 2026-11-12 runs (the request still said `"thinking": {"type": "disabled"}`). With a provider key it did.
+- **In Docker on the `kilo` target with a `kilo/` model**, since Inspect's request to the Gateway has no number of thinking tokens, only an effort where the model takes one.
 
 ## Running one scenario with Inspect
 

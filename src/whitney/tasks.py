@@ -34,7 +34,7 @@ from pathlib import Path
 from inspect_ai import Task, task
 from inspect_ai.agent import Agent, as_solver
 from inspect_ai.dataset import MemoryDataset, Sample
-from inspect_ai.model import GenerateConfig, Model
+from inspect_ai.model import Model
 from inspect_ai.scorer import Score, Target, mean, scorer
 from inspect_ai.solver import Solver, TaskState, solver
 from inspect_ai.util import sandbox, store
@@ -225,9 +225,7 @@ def scenario_eval(
         capture_prompt: record what was sent to the model in each run
             (whitney.capture), looking for the text of the template's
             `source` (capture.texts_to_find), in every variant.
-        thinking: tell the harness to think and show it (whitney.capture);
-            in Docker the task also asks Inspect for
-            capture.DOCKER_THINKING_TOKENS of reasoning, which the bridge applies.
+        thinking: tell the harness to think and show it (whitney.capture).
         timeout: seconds each agent run may take, in place of the eval file's
             own `timeout`; with neither, the agents' own default (DEFAULT_TIMEOUT).
 
@@ -619,8 +617,6 @@ def _scenario_task(
         sandbox=_sandbox_config(execution, target),
         # One run that errors doesn't stop the variant's others; the task still ends as an error (#125).
         continue_on_fail=True,
-        # In Docker the bridge drops the harness's own thinking setting, and applies the eval's.
-        **({"config": GenerateConfig(reasoning_tokens=capture.DOCKER_THINKING_TOKENS)} if thinking and execution == "docker" else {}),
         **_answered_by(model, target, execution, api_key_env, base_url),
         metadata={
             "variant": variant,

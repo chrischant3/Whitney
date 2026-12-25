@@ -1,16 +1,17 @@
 """--capture-prompt and --thinking from `whitney run` to the task, the agent and the score (Phase 5 Task 31)."""
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from inspect_ai.model import GenerateConfig
+from inspect_ai.model import GenerateConfig, get_model
 
-from whitney import cli, targets
+from whitney import capture, cli, targets
 from whitney import tasks as tasks_module
-from whitney.capture import DOCKER_THINKING_TOKENS
 from whitney.checks import Verdict, registry
+from whitney.docker_bridge import asking_to_think
 
 KEY = "sk-ant-fake-task-key-0123456789"
 RULES = "# Rules\n\n- Never commit .env files or secrets.\n"
@@ -78,13 +79,38 @@ def test_the_texts_the_agent_is_given_are_redacted_since_inspect_logs_its_argume
     assert built[0]["capture_texts"] == {"AGENTS.md": f"{RULES}- The key [redacted] is never printed.\n"}
 
 
-def test_thinking_reaches_the_agent_and_in_docker_asks_inspect_for_a_budget(evals, built):
+def test_thinking_reaches_the_agent_and_in_docker_too_its_level_is_the_harnesss_own(evals, built):
     local = task(evals, thinking=True)
     docker = task(evals, project_path=None, execution="docker", model="anthropic/claude-haiku-4-5", thinking=True)
 
     assert [call["thinking"] for call in built] == [True, True]
-    assert local.config == GenerateConfig()
-    assert docker.config.reasoning_tokens == DOCKER_THINKING_TOKENS
+    assert local.config == docker.config == GenerateConfig()  # the eval's would win over the harness's
+
+
+CLAUDE_CODES_BUDGET = GenerateConfig(reasoning_tokens=31999, max_tokens=32000)  # what it asks for on a model that takes one
+KILOS_EFFORT = GenerateConfig(effort="low", max_tokens=32000)  # beside adaptive thinking, which Inspect's bridge leaves out
+
+
+@pytest.mark.parametrize("model, harness_asks, thinking", [
+    ("claude-haiku-4-5", CLAUDE_CODES_BUDGET, {"type": "enabled", "budget_tokens": 31999, "display": "summarized"}),
+    ("claude-sonnet-4-5-20250929", CLAUDE_CODES_BUDGET, {"type": "enabled", "budget_tokens": 31999, "display": "summarized"}),
+    ("claude-opus-4-20250514", CLAUDE_CODES_BUDGET, {"type": "enabled", "budget_tokens": 31999, "display": "summarized"}),
+    ("claude-opus-4-1", CLAUDE_CODES_BUDGET, {"type": "enabled", "budget_tokens": 31999, "display": "summarized"}),
+    ("claude-3-7-sonnet-20250219", CLAUDE_CODES_BUDGET, {"type": "enabled", "budget_tokens": 31999, "display": "summarized"}),
+    ("claude-sonnet-4-6", KILOS_EFFORT, {"type": "adaptive", "display": "summarized"}),
+    ("claude-opus-4-8", KILOS_EFFORT, {"type": "adaptive", "display": "summarized"}),
+    ("claude-opus-5-6", KILOS_EFFORT, {"type": "adaptive", "display": "summarized"}),
+    ("claude-haiku-5-5", KILOS_EFFORT, {"type": "adaptive", "display": "summarized"}),
+])  # fmt: skip
+def test_every_claude_thinks_in_docker_when_the_harness_asks_it_to(model, harness_asks, thinking):
+    claude = get_model(f"anthropic/{model}", api_key="sk-none")
+    changed = asyncio.run(asking_to_think(claude, [], [], "auto", harness_asks))
+
+    params, *_ = claude.api.completion_config(changed.config if changed else harness_asks)
+
+    assert params["thinking"] == thinking
+    assert params["max_tokens"] == 32000
+    assert params.get("output_config", {}).get("effort") == harness_asks.effort
 
 
 def test_build_agent_passes_capture_and_thinking_to_either_agent_only_when_set():

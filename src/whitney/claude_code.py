@@ -45,6 +45,7 @@ from whitney.agent import (
     staged_project,
 )
 from whitney.container import STARTED, harness_version, run_harness
+from whitney.docker_bridge import asking_to_think
 from whitney.docker_model import ANTHROPIC_TOKEN, answering_model
 from whitney.git_env import isolated_git_env
 from whitney.refusals import Rule, asked, expected
@@ -114,7 +115,7 @@ def claude_code(
             Docker from Inspect's own log of the bridged calls.
         thinking: tell Claude Code to show its thinking (CLAUDE_CODE_THINKING
             in --settings), so the text is in the stream; its level stays
-            Claude Code's own. The task asks Inspect for a budget in Docker.
+            Claude Code's own.
         capture_texts: what to look for in the requests (capture.texts_to_find), redacted.
 
     Side effects: stores exit_code, the stream-json events, stderr,
@@ -145,7 +146,7 @@ def claude_code(
         raise ValueError("files staged on the host can't be used in Docker mode, where the project is the container's")
     command = _claude_command(model.removeprefix(MODEL_PREFIX), harness_permissions or {}, thinking)
     asked_for = asked("claude-code", harness_permissions or {})
-    told = capture.told_harness(f"--settings {json.dumps(capture.CLAUDE_CODE_THINKING)}", execution == "docker")
+    told = f"--settings {json.dumps(capture.CLAUDE_CODE_THINKING)}"
     watch = capture.watch_for(capture_prompt, thinking, capture_texts, told, model)
 
     def another_claude(asked_for: str) -> Model | str | None:
@@ -160,7 +161,8 @@ def claude_code(
     async def execute_in_docker(state: AgentState) -> AgentState:
         # "inspect" is the bridge's own name for the eval's --model. Claude Code is told the model's real
         # name, as in a local run: a name it doesn't know makes it misprice the run (spike, 2026-11-11).
-        async with sandbox_agent_bridge(state, model="inspect", model_resolver=another_claude) as bridge:
+        # It gets the thinking and effort that Claude Code asks for, as in a local run too.
+        async with sandbox_agent_bridge(state, model="inspect", model_resolver=another_claude, forward_generation_config=True, filter=asking_to_think) as bridge:
             sbox = sandbox()
             env = {
                 "HOME": DOCKER_HOME,

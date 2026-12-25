@@ -22,7 +22,7 @@ from pathlib import Path
 
 from inspect_ai.model import Model
 
-from whitney.docker_model import FORMATS, answering_model, own_provider
+from whitney.docker_model import BUILT_IN, FORMATS, OPENAI, answering_model, own_provider
 
 MODELS_URL = "https://models.dev/api.json"
 HOSTS_COPY = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "kilo/models.json"  # Kilo's own, if it's installed
@@ -99,6 +99,16 @@ def answer_too(answers: dict[str, Model | str], run_model: str, api_key_env: str
     if asked in answers or asked == asked_for(run_model):
         raise ValueError(f"Docker mode can't tell {model} from another of the run's models, which has the same id. Run it locally.")
     answers[asked] = answering_model(model, run_model, api_key_env, base_url, own_provider(model))
+
+
+def asked_in_responses(models: Iterable[str]) -> set[str]:
+    """The names Inspect's clients have for those of `models` that the container's Kilo asks for in OpenAI's Responses format."""
+    names = set()
+    for model in models:
+        own = own_provider(model)
+        if (own.format if own else BUILT_IN[bridge_kilo_model(model).partition("/")[0]]) == OPENAI:
+            names.add(own.model_id if own else model.partition("/")[2])
+    return names
 
 
 def container_provider(model: str, bridge: dict[str, str]) -> dict[str, dict]:

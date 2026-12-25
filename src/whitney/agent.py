@@ -37,6 +37,7 @@ from whitney.checks.reply import NO_REPLY
 from whitney.checks.stream import final_reply
 from whitney.container import STARTED, harness_version, run_harness
 from whitney.credentials import kilo_auth_path
+from whitney.docker_bridge import as_a_local_run_records, asking_to_think, replies_to_kilo
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
@@ -176,8 +177,7 @@ def kilo(
             provider's baseURL, the proxy's origin alone; in Docker from
             Inspect's own log of the bridged calls.
         thinking: run with `--variant high --thinking` (capture.KILO_THINKING),
-            so the model thinks and its text is in the stream. The task asks
-            Inspect for a budget in Docker, where the bridge drops the variant.
+            so the model thinks and its text is in the stream.
         capture_texts: what to look for in the requests (capture.texts_to_find), redacted.
 
     Side effects: stores the exit code, JSON event stream and stderr under
@@ -205,13 +205,19 @@ def kilo(
     # The `kilo run` options (_kilo_command's), passed on only when given, so a run without them calls the runners as it always did.
     options = {key: value for key, value in (("agent_name", agent_name), ("command_name", command_name), ("thinking", thinking)) if value}
     named = {"named": options} if options else {}
-    told = capture.told_harness(f"kilo run {' '.join(capture.KILO_THINKING)}", execution == "docker")
+    told = f"kilo run {' '.join(capture.KILO_THINKING)}"
     watch = capture.watch_for(capture_prompt, thinking, capture_texts, told, model)
 
     async def execute(state: AgentState) -> AgentState:
         if execution == "docker":
             answers: dict[str, Model | str] = {}  # what answers each name Kilo asks for, when it isn't --model
-            async with sandbox_agent_bridge(state, model="inspect", model_resolver=answers.get) as bridge:
+            added: dict[str, str | None] = {}  # what the bridge adds to the replies
+            in_responses = kilo_models.asked_in_responses([model])
+            async with sandbox_agent_bridge(
+                state, model="inspect", model_resolver=answers.get,
+                forward_generation_config=True, filter=asking_to_think,  # the thinking Kilo asks for, as in a local run
+                response_filter=replies_to_kilo(added, in_responses),
+            ) as bridge:  # fmt: skip
                 sbox = sandbox()
                 reached = {"baseURL": f"http://localhost:{bridge.port}/v1", "apiKey": "sk-none"}
                 global_config: dict = {"provider": kilo_models.container_provider(model, reached)}
@@ -224,6 +230,7 @@ def kilo(
                 models = kilo_models.public_list()
                 answer = functools.partial(kilo_models.answer_too, answers, model, api_key_env, base_url)
                 own = kilo_models.own_models(await _containers_config(sbox, env), models, answer)
+                in_responses |= kilo_models.asked_in_responses(own.names.values())
                 if own.config:
                     providers = {}
                     for own_model in own.names.values():
@@ -234,6 +241,7 @@ def kilo(
                     await sbox.write_file(f"{DOCKER_HOME}/{kilo_models.CONTAINERS_COPY}", json.dumps(listed))
                 start = len(transcript().events) if watch else 0
                 run = await _run_kilo(sbox, state, kilo_cli_model, auto, env, timeout, **named)
+                run["events"] = as_a_local_run_records(run["events"], added)
                 run |= {"harness_version": version} if version else {}
                 secrets = docker_secrets(os.environ, api_key_env)
                 if watch:

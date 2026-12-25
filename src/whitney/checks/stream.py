@@ -362,7 +362,7 @@ def _kilo_reply(events: str) -> str | None:
     """final_reply for Kilo's stream."""
     reply, step_texts, step_unreadable = None, [], False
     for line in events.splitlines():
-        event = _event(line, (*EVENT_TYPES, "reasoning"))  # `reasoning`: the model's thinking, printed with --thinking
+        event = _event(line, EVENT_TYPES)
         if event is None and line.strip():
             return None
         if event is None:

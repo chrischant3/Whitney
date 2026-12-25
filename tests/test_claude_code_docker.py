@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from inspect_ai.agent import AgentState
-from inspect_ai.model import ChatMessageUser
+from inspect_ai.model import ChatMessageUser, GenerateConfig, get_model
 
 from whitney import agent as agent_module
 from whitney import claude_code as claude_module
@@ -57,8 +57,9 @@ def container(monkeypatch):
             return SimpleNamespace(stdout="", stderr="", returncode=0, success=True)
 
     class Bridge:
-        def __init__(self, state, model, model_resolver):
+        def __init__(self, state, model, model_resolver, forward_generation_config=False, filter=None):
             ran.append({"bridge_model": model})
+            ran.append({"forwards_settings": forward_generation_config, "asks": filter})
             answers.append(model_resolver)
 
         async def __aenter__(self):
@@ -112,6 +113,15 @@ def test_the_container_is_pointed_at_the_bridge_and_given_no_real_key(container,
     }
     assert "sk-real-key-on-the-host" not in json.dumps(container.ran, default=str)
     assert {"bridge_model": "inspect"} in container.ran  # a request for --model, or for no model of Anthropic's, is answered with it
+
+
+def test_the_model_gets_the_thinking_claude_code_asks_for(container):
+    run(claude_code(model=MODEL, execution="docker", api_key_env=None))
+
+    [settings] = [ran for ran in container.ran if "forwards_settings" in ran]
+    assert settings["forwards_settings"]
+    asked = asyncio.run(settings["asks"](get_model("mockllm/model"), [], [], "auto", GenerateConfig(effort="low")))
+    assert asked.config.reasoning_effort == "low"
 
 
 @pytest.mark.parametrize("asked_for, answered_by", [

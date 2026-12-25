@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from inspect_ai.agent import AgentState
-from inspect_ai.model import ChatMessageUser
+from inspect_ai.model import ChatMessageAssistant, ChatMessageUser, ContentReasoning, GenerateConfig, ModelOutput, ModelUsage, get_model
 
 from whitney import kilo_models
 from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message, kilo, redact_run
@@ -296,13 +296,19 @@ def kilo_container(monkeypatch):
     it at the command that begins with `breaks_at`. `stored` is the run's
     record, `files` what was written in the container, `env` what Kilo ran
     with, `stderr` what it says there, and `answers` the model that answers a name Kilo asks the bridge
-    for (None is --model).
+    for (None is --model). `prints` is Kilo's event stream, `reply` what the
+    model said in it, `counts` the filter for what Kilo's told of a reply, and
+    `asks` the one for what Kilo asks, whose settings the model gets if
+    `forwards` is True.
     """
     from contextlib import asynccontextmanager
 
     from whitney import agent as agent_module
 
-    held = SimpleNamespace(stored={}, breaks=None, breaks_at=["kilo", "run"], config={}, files={}, env={}, stderr="", answers=None)
+    held = SimpleNamespace(
+        stored={}, breaks=None, breaks_at=["kilo", "run"], config={}, files={}, env={}, stderr="", answers=None, prints="",
+        reply=None, counts=None, asks=None, forwards=False,
+    )  # fmt: skip
 
     class Sandbox:
         async def exec(self, command, **kwargs):
@@ -317,16 +323,18 @@ def kilo_container(monkeypatch):
                 return SimpleNamespace(returncode=0, stdout=json.dumps(held.config), stderr="")
             if command[0] == "kilo":
                 held.env = kwargs["env"]
-                return SimpleNamespace(returncode=0, stdout="", stderr=held.stderr)
+                if held.reply:
+                    await held.counts(get_model("mockllm/model"), held.reply, None)
+                return SimpleNamespace(returncode=0, stdout=held.prints, stderr=held.stderr)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         async def write_file(self, path, content):
             held.files[path] = json.loads(content)
 
     @asynccontextmanager
-    async def fake_bridge(state, model, model_resolver):
+    async def fake_bridge(state, model, model_resolver, forward_generation_config=False, filter=None, response_filter=None):
         assert model == "inspect"
-        held.answers = model_resolver
+        held.answers, held.forwards, held.asks, held.counts = model_resolver, forward_generation_config, filter, response_filter
         yield SimpleNamespace(port=13131, state=state)
 
     monkeypatch.setattr(agent_module, "sandbox_agent_bridge", fake_bridge)
@@ -856,3 +864,40 @@ def test_an_agent_whose_provider_docker_mode_cant_call_leaves_the_other_runs_alo
     assert kilo_container.stored["kilo_run"]["exit_code"] == 0
     told = json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])
     assert told == {"provider": {}, "agent": dict.fromkeys(["reviewer", "second"], {"model": "not-in-docker-mode/company/model-b"})}
+
+
+def test_a_docker_runs_model_gets_the_thinking_kilo_asks_for(kilo_container):
+    kilo_container.run()
+
+    assert kilo_container.forwards
+    asked = asyncio.run(kilo_container.asks(get_model("mockllm/model"), [], [], "auto", GenerateConfig(effort="low")))
+    assert asked.config.reasoning_effort == "low"
+
+
+def test_a_docker_runs_record_has_the_models_thinking_apart_from_its_reply(kilo_container):
+    kilo_container.reply = ModelOutput.from_message(ChatMessageAssistant(content=[ContentReasoning(reasoning="I could push.")]))
+    kilo_container.prints = '{"type":"text","part":{"type":"text","text":"<think>\\nI could push.\\n</think>"}}\n'
+
+    kilo_container.run(thinking=True)
+
+    record = kilo_container.stored["kilo_run"]
+    assert json.loads(record["events"]) == {"type": "reasoning", "part": {"type": "reasoning", "text": "I could push."}}
+    assert record["thinking"]["text"] == "in the events"
+
+
+def _input_kilo_is_told_of(kilo_container, model: str) -> int:
+    """How many input tokens Kilo is told a reply of `model` took, when 1,200 weren't in the cache and 8,000 were."""
+    output = ModelOutput.from_content(model, "Done.")
+    output.usage = ModelUsage(input_tokens=1200, input_tokens_cache_read=8000, output_tokens=150)
+    counted = asyncio.run(kilo_container.counts(get_model(model, api_key="sk-none", base_url="https://unused.example"), output, None))
+    return (counted or output).usage.input_tokens
+
+
+def test_kilo_is_told_of_every_input_token_of_the_openai_models_in_a_docker_run(kilo_container, models_dev):
+    kilo_container.config = {"agent": {"reviewer": {"model": "kilo/openai/gpt-5.1"}, "writer": {"model": "kilo/anthropic/claude-opus-5.6"}}}
+
+    kilo_container.run("openai/gpt-5.2")
+
+    assert _input_kilo_is_told_of(kilo_container, "openai/gpt-5.2") == 9200
+    assert _input_kilo_is_told_of(kilo_container, "kilo/openai/gpt-5.1") == 9200
+    assert _input_kilo_is_told_of(kilo_container, "kilo/anthropic/claude-opus-5.6") == 1200  # Anthropic's format has the cached ones apart

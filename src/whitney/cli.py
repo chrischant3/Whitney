@@ -71,7 +71,7 @@ from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
 from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
-from whitney.project_files import load_project_files_for
+from whitney.project_files import CONFIG_PATHS, instructions_in, load_project_files_for
 from whitney.report import (
     ROLE_ORDER,
     check_thresholds,
@@ -108,6 +108,7 @@ EXECUTIONS = ("local", "docker")
 # The CLI each target runs, checked with `<name> --version` before a run.
 HARNESS_COMMANDS = {"kilo": "kilo", "claude-code": "claude"}
 MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something else, kept out of every report
+WEB_ADDRESS = re.compile(r"(https?://)(?:[^/]*@)?([^?#]*)")  # its groups leave out a password and a query, which can hold a token
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
@@ -148,8 +149,7 @@ HELP = {
         "locally through a proxy on 127.0.0.1, in Docker from Inspect's log of every model call. Off by default"
     ),
     "--thinking": (
-        "tell the harness to think and show it (kilo: --variant high --thinking; claude-code: showThinkingSummaries; "
-        "Docker: Inspect's reasoning_tokens too). The log and report give what Whitney told the harness, and the level "
+        "tell the harness to think and show it (kilo: --variant high --thinking; claude-code: showThinkingSummaries). The log and report give what Whitney told the harness, and the level "
         "the run's first model call carried: with --capture-prompt, or in Docker, read from that request; without "
         "--capture-prompt a local run records only what Whitney told the harness. On kilo/ models Kilo's Gateway route "
         "didn't apply it in real runs (2026-11-12); a warning says so. Off by default"
@@ -718,12 +718,15 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     no_package = missing_package(args.target, args.execution, args.model)
     if no_package:
         raise CannotRun(no_package)
+    no_docker = missing_docker(args.execution)
+    if no_docker:
+        raise CannotRun(no_docker)
     # In Docker mode the harness is the image's, not the host's, so the host has nothing to check.
     secrets = run_secrets(args.target, args.execution, args.api_key_env, base_url=args.base_url)
     version = harness_version(args.target, secrets=secrets) if args.execution == "local" else None
     tasks = _tasks(selected, args, version)
     if args.target == "kilo" and args.execution == "docker":
-        found(warnings=_model_list_warnings(args.model, _agent_models(args), args.api_key_env, args.base_url))
+        found(warnings=[*_model_list_warnings(args.model, _agent_models(args), args.api_key_env, args.base_url), *_web_instructions_warnings(args)])
     cap = CostCap(args.max_cost_usd) if args.max_cost_usd else None
     logs, stopped, cannot_run = [], None, False
     for done, task in enumerate(tasks):
@@ -842,6 +845,20 @@ def _model_list_warnings(model: str, project: dict, api_key_env: str | None = No
             raise CannotRun(str(e)) from e
     left_out = kilo_models.own_models(project, models, functools.partial(kilo_models.answer_too, {}, model, api_key_env, base_url)).left_out
     return warnings + [f"a run that uses the project's {who} will fail, since it names a model of its own. {why}" for who, why in left_out.items()]
+
+
+def _web_instructions_warnings(args: argparse.Namespace) -> list[str]:
+    """A warning for each web address in the `instructions` of the project's Kilo config, which a container has no network to load."""
+    warnings = []
+    for name, text in load_project_files_for("kilo", Path(args.project_path), evals_path=Path(args.evals_path)).items():
+        if name not in CONFIG_PATHS:
+            continue
+        for address in filter(None, map(WEB_ADDRESS.match, instructions_in(json.loads(text)))):
+            warnings.append(
+                f"{name}: {address[1]}{address[2]} in `instructions` can't be loaded in Docker, "
+                "where the agent has no network; the rules there aren't part of this run"
+            )
+    return warnings
 
 
 def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> list[Problem | str]:
@@ -1042,6 +1059,25 @@ def refused_credential(
     if not claude_code.key_refused(environ[name]):
         return None
     return f"the Anthropic API refused the key in {name} (401 Unauthorized); check it, or name another variable with --api-key-env"
+
+
+def missing_docker(execution: str) -> str | None:
+    """Why a Docker run can't start for want of Docker itself, or None. Without it every run would end as inconclusive."""
+    if execution != "docker":
+        return None
+    wont_answer = "Docker isn't answering; start it and run this again. `docker version`"
+    try:  # unlike `docker --version`, this asks the program that runs the containers
+        asked = subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=VERSION_TIMEOUT,
+        )  # fmt: skip
+    except OSError:
+        return "Docker mode needs Docker, and `docker` isn't on PATH; install it (https://docs.docker.com/engine/install/) or run locally"
+    except subprocess.TimeoutExpired:
+        return f"{wont_answer} took over {VERSION_TIMEOUT}s"
+    if asked.returncode != 0:
+        return f"{wont_answer} said: {asked.stderr.strip().splitlines()[-1] if asked.stderr.strip() else 'nothing'}"
+    return None
 
 
 def missing_package(target: str, execution: str, model: str = "") -> str | None:

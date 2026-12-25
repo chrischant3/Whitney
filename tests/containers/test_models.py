@@ -15,7 +15,7 @@ pytestmark = pytest.mark.containers
 RUN_AND_WAIT = {"capture_output": True, "encoding": "utf-8", "timeout": BUILD_AND_RUN_TIMEOUT}
 
 
-def _listed(model_id: str, **more) -> dict:
+def listed(model_id: str, **more) -> dict:
     """An entry of models.dev's list, with the fields Kilo reads."""
     return {
         "id": model_id, "name": model_id, "attachment": True, "reasoning": True, "tool_call": True, "temperature": False,
@@ -24,15 +24,15 @@ def _listed(model_id: str, **more) -> dict:
     }  # fmt: skip
 
 
-def _provider(name: str, npm: str, *entries: dict) -> dict:
+def provider(name: str, npm: str, *entries: dict) -> dict:
     return {"id": name, "name": name, "npm": npm, "env": [f"{name.upper()}_API_KEY"], "models": {entry["id"]: entry for entry in entries}}
 
 
 # Claude 99 is in no Kilo's own list. GPT-5.1 stands for a model the vendor's list has marked deprecated and the Gateway's hasn't.
 MODELS_DEV = {
-    "anthropic": _provider("anthropic", "@ai-sdk/anthropic", _listed("claude-sonnet-99")),
-    "openai": _provider("openai", "@ai-sdk/openai", _listed("gpt-5.1", status="deprecated")),
-    "kilo": _provider("kilo", "@ai-sdk/openai-compatible", _listed("openai/gpt-5.1"), _listed("anthropic/claude-opus-99")),
+    "anthropic": provider("anthropic", "@ai-sdk/anthropic", listed("claude-sonnet-99")),
+    "openai": provider("openai", "@ai-sdk/openai", listed("gpt-5.1", status="deprecated")),
+    "kilo": provider("kilo", "@ai-sdk/openai-compatible", listed("openai/gpt-5.1"), listed("anthropic/claude-opus-99")),
 }
 KILOS_LIST = {".cache/kilo/models.json": json.dumps(MODELS_DEV)}  # as Kilo leaves it on a machine it has run on today
 

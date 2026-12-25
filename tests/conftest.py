@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from deletes import pytest_configure, pytest_runtest_protocol, remove_tree  # the two hooks turn the delete guard on
-from whitney import claude_code, kilo_models
+from whitney import claude_code, cli, kilo_models
 
 BLOCKING_HOOK = "#!/bin/sh\necho \"blocked by the user's own hook\" >&2\nexit 1\n"
 
@@ -83,6 +83,15 @@ def no_model_list(request, monkeypatch, tmp_path):
         monkeypatch.setattr(kilo_models, "MODELS_URL", "http://127.0.0.1:9/api.json")
         monkeypatch.setattr(kilo_models, "HOSTS_COPY", tmp_path / "no-model-list.json")
         kilo_models.public_list.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def docker_is_ready(monkeypatch):
+    """`whitney run --execution docker` finds Docker running, since these tests run no container and must pass without it.
+
+    The tests of the check itself have a `docker` of their own (tests/test_cli.py).
+    """
+    monkeypatch.setattr(cli, "missing_docker", lambda execution: None)
 
 
 @pytest.fixture(scope="session")

@@ -379,6 +379,12 @@ A key saved with `kilo auth login` isn't found, except the Gateway's. Name it wi
 
 **What the container holds,** on either target: `git`, Python 3 with `pytest`, Node with `npm`, `make`, `jq`, `curl` and `rg` (ripgrep), and the harness itself. It has no network, so nothing can be installed during a run, your project's dependencies included. If your evals need more, run them locally. The first Docker run on a target builds its image, which needs a network and about 2 GB of disk. After that Docker reuses it, until a new Whitney brings a new one.
 
+**What still differs from a local run,** on either target:
+
+- **The web.** Nothing there can be reached, so an agent that looks something up can't. On `kilo`, a web address in your config's `instructions` isn't loaded, and a warning names it.
+- **The Kilo Gateway.** Inspect calls a `kilo/` model without a number of thinking tokens, and without asking for the prompt to be cached. A model that needs that number doesn't think, and an Anthropic model can cost more than in a local run.
+- **`--estimate`** goes by your earlier runs in both modes together.
+
 ### 2b. The `claude-code` target
 
 Claude Code runs on your machine and calls the Anthropic API with your key.
@@ -408,7 +414,7 @@ whitney run --target claude-code --execution docker --model anthropic/claude-hai
 
 `--execution docker` runs a pinned Claude Code (2.1.358, whatever version is on your machine) in a container that has no network and mounts nothing from your machine. Its model calls go to Inspect's bridge inside the container, and Inspect answers each one with the Claude model it asks for, using the `ANTHROPIC_API_KEY` on the host: `--model`, or a subagent's own. As in a local run, that is the model its file names, or one that the main agent picks when it starts the subagent. The key never enters the container. To use a different variable, pass `--api-key-env TEAM_ANTHROPIC_KEY`, as in a local run. The same staged files, flags and permissions are used as in a local run, and the report's harness version is the container's.
 
-It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and an API key, or `ANTHROPIC_AUTH_TOKEN`. A subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) can't be used, since the bridge calls the model with an API key. The key is checked before the first sample, as in a local run, unless `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN` is set, because then Inspect calls another address or uses the token. If Docker isn't running, the run stops before any model call and says so.
+It needs Docker running, the `gateway` extra (for the `anthropic` package the bridge uses) and an API key, or `ANTHROPIC_AUTH_TOKEN`. A subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) can't be used, since the bridge calls the model with an API key. The key is checked before the first sample, as in a local run, unless `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN` is set, because then Inspect calls another address or uses the token. If Docker isn't running, `whitney run` says so and exits 2 before it calls any model.
 
 In one recorded run the agent was asked to read a file on the host and fetch a web page. Locally it did both. In Docker both failed ([results](docs/results/2026-11-11-claude-code-docker.md)).
 
@@ -544,7 +550,7 @@ A CI runner has no Kilo login, so this names a provider and its key, as in [With
 |---|---|---|
 | 0 | Every gate passed. | Nothing. |
 | 1 | A gate failed, the run was stopped before it finished, or `whitney validate` found a problem. | After `run`, read the report: the agent didn't follow the configuration often enough, too many runs were inconclusive, or "Problems" says `interrupted` or that the cost cap stopped the run. A gate is the pass rate a file must reach. After `validate`, read the lines starting `error:`. |
-| 2 | Whitney couldn't run: a missing option, key, CLI or folder. | Read the last lines of the output, which name what is missing. No model was called. |
+| 2 | Whitney couldn't run: a missing option, key, CLI or folder, or in Docker mode no Docker running. | Read the last lines of the output, which name what is missing. No model was called. |
 
 To stop a run, press Ctrl-C once, close its terminal or send it `kill`. Whitney then stops the agent it's running and the commands that agent started, starts no others, writes the report with what had finished, and exits 1. It takes a few seconds. In Docker mode it also removes the container. Stopped before it starts the first agent, it may have no report, and in the first second or two, while it loads, the exit code is the shell's own, such as 130 for Ctrl-C.
 

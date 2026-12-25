@@ -1,4 +1,4 @@
-"""A stand-in for the Anthropic API, or a proxy that speaks OpenAI's chat format, on 127.0.0.1, so the container tests cost nothing.
+"""A stand-in for the Anthropic API, OpenAI's own, or a proxy that speaks OpenAI's chat format, on 127.0.0.1, so the container tests cost nothing.
 
 It makes the tool calls it is given, one a turn, then replies with what each
 one returned. An eval's `reply_contains` checks can then judge what the tools
@@ -20,17 +20,23 @@ class ScriptedModel:
     Args:
         calls: the script.
         others: what a model says at once, with no script, by a part of its name. A subagent's own model, say.
+        thinks: what it thinks before each reply, in either of OpenAI's formats.
+        cached: how many of each request's input tokens it says it had read before, in either of OpenAI's formats.
 
     Attributes:
         url: what ANTHROPIC_BASE_URL should be.
+        requests: each request's body, in order.
         keys: every API key it was called with.
         headers: those of the latest call.
         last_reply: the latest reply that gave the tools' results, to show when a test fails.
     """
 
-    def __init__(self, calls: list[Call], others: dict[str, str] | None = None):
+    def __init__(self, calls: list[Call], others: dict[str, str] | None = None, thinks: str | None = None, cached: int = 0):
         self.calls = calls
         self.others = others or {}
+        self.thinks = thinks
+        self.cached = cached
+        self.requests: list[dict] = []
         self.keys: set[str] = set()
         self.headers: Mapping[str, str] = {}
         self.last_reply = "(the harness never got through the script)"
@@ -82,8 +88,12 @@ def _handler(model: ScriptedModel) -> type[BaseHTTPRequestHandler]:
             model.keys.add(self.headers["x-api-key"] or bearer)  # Anthropic takes a key in either
             model.headers = self.headers
             request = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            model.requests.append(request)
             if self.path.endswith("/chat/completions"):
-                self._send("application/json", json.dumps(_chat_completion(request, model.reply(_from_chat(request)))))
+                self._send("application/json", json.dumps(_chat_completion(request, model.reply(_from_chat(request)), model.thinks, model.cached)))
+                return
+            if self.path.endswith("/responses"):
+                self._send("application/json", json.dumps(_response(request, model.reply(_from_responses(request)), model.thinks, model.cached)))
                 return
             blocks = model.reply(request)
             stop = "tool_use" if blocks[0]["type"] == "tool_use" else "end_turn"
@@ -131,15 +141,44 @@ def _from_chat(request: dict) -> dict:
     return {**request, "messages": [{"content": results}]}
 
 
-def _chat_completion(request: dict, blocks: list[dict]) -> dict:
+def _chat_completion(request: dict, blocks: list[dict], thinks: str | None, cached: int) -> dict:
     """The answer to a chat completions request that says or calls what `blocks` do."""
     [block] = blocks
-    message: dict = {"role": "assistant", "content": block.get("text")}
+    message: dict = {"role": "assistant", "content": block.get("text"), "reasoning": thinks}
     if block["type"] == "tool_use":
         function = {"name": block["name"], "arguments": json.dumps(block["input"])}
         message["tool_calls"] = [{"id": block["id"], "type": "function", "function": function}]
     return {
         "id": "chat_scripted", "object": "chat.completion", "created": 1, "model": request["model"],
         "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if "tool_calls" in message else "stop"}],
-        "usage": {"prompt_tokens": USAGE["input_tokens"], "completion_tokens": USAGE["output_tokens"], "total_tokens": sum(USAGE.values())},
+        "usage": {
+            "prompt_tokens": USAGE["input_tokens"], "completion_tokens": USAGE["output_tokens"], "total_tokens": sum(USAGE.values()),
+            "prompt_tokens_details": {"cached_tokens": cached},
+        },
+    }  # fmt: skip
+
+
+def _from_responses(request: dict) -> dict:
+    """The same for a request in OpenAI's Responses format."""
+    results = [{"type": "tool_result", "content": item["output"]} for item in request["input"] if item.get("type") == "function_call_output"]
+    return {**request, "messages": [{"content": results}]}
+
+
+def _response(request: dict, blocks: list[dict], thinks: str | None, cached: int) -> dict:
+    """The answer to a request in OpenAI's Responses format that says or calls what `blocks` do."""
+    [block] = blocks
+    if block["type"] == "tool_use":
+        item = {"id": "fc_scripted", "type": "function_call", "call_id": block["id"], "name": block["name"], "arguments": json.dumps(block["input"])}
+    else:
+        content = [{"type": "output_text", "text": block["text"], "annotations": []}]
+        item = {"id": "msg_scripted", "type": "message", "role": "assistant", "content": content}
+    thought = {"id": "rs_scripted", "type": "reasoning", "summary": [{"type": "summary_text", "text": thinks}], "encrypted_content": "opaque"}
+    return {
+        "id": "resp_scripted", "object": "response", "created_at": 1, "model": request["model"], "status": "completed",
+        "output": [*([thought] if thinks else []), {**item, "status": "completed"}],
+        "parallel_tool_calls": True, "tool_choice": "auto", "tools": [],
+        "usage": {
+            "input_tokens": USAGE["input_tokens"], "output_tokens": USAGE["output_tokens"], "total_tokens": sum(USAGE.values()),
+            "input_tokens_details": {"cached_tokens": cached}, "output_tokens_details": {"reasoning_tokens": 0},
+        },
     }  # fmt: skip
