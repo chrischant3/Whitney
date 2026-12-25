@@ -23,12 +23,30 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 - **A run with up to 128 MB of text keeps it, whatever runs beside it.** Whitney keeps the text of a project's files from before each run, up to 256 MB for all the runs in progress. A run that would pass that kept none, and a check that needed the text came back inconclusive. The cost is memory: with many large runs at once Whitney can hold more than 256 MB, up to about 1 GB with 8. *(Issue #243.)*
 - **An agent still running as Whitney exits is stopped.** With 8 local runs at once, three quick presses of Ctrl-C could end Whitney before it had stopped them all. The rest carried on, using your key, with no time limit. *(Issue #243.)*
 - **A script that's executable in your project or fixture is executable in the run.** Whitney dropped the bit, so an agent that ran a skill's script by its path got `Permission denied`, on both targets. A skill that runs its own scripts can score higher now, so don't compare its results with older ones.
-- **`jq` is in the Claude Code image,** for the scripts that read JSON with it. The image has a new name, so the next Docker run builds it.
-
-### Fixed
-
+- **Kilo's `skill`, `grep` and `glob` tools work in Docker.** Kilo runs them with ripgrep, which its image didn't have, so each call failed. A scenario that expected a skill to load failed, and one that expected it not to load passed. Run any Docker evals of a Kilo skill again. *(Issue #229.)*
+- **Both images have `python`, `pytest`, `make`, `jq`, `curl` and `rg`.** An agent told to run your tests, or a script that reads JSON, no longer stops at `command not found`. Accented letters are now handled as they are on your machine.
+- **The Claude Code image has 2.1.358 (was 2.1.322).** The old one didn't know what the 5.6 models cost, and recorded Sonnet 5.6 at twice its price, so `--max-cost-usd` would have stopped a run early.
+- **A finished Docker run's record holds all of what the agent did, and only that,** on both targets. A run that reaches its time limit still keeps none of its output, as in a local run. *(Issue #230.)*
+  - **An agent is started once.** When `docker` was slow to return after a time limit, the agent was started again, up to twice, in the project it had already changed.
+  - **Long output keeps its start.** Only the last 10 MiB was kept, so a check could pass an agent that broke its rule early. The limit is now 200 MiB.
+  - **What the agent started is stopped before the project is read.** A command that Kilo had started kept changing the project while it was scored. A command that clears its own environment, as `env -i` does, isn't found, and can run until the container is removed.
+  - **The report names the Kilo that ran.** It did for Claude Code only.
+  - **`--max-cost-usd` notices a run that breaks part way.** Its cost isn't known. If none of the first 3 runs recorded a cost, no more start.
+- **Kilo finds newer models in Docker.** Its container can't download the list of models, so Kilo used the one it was built with, and a model such as `claude-opus-5-6` ended every run before its first model call. Whitney now gives it the current list. A `--model` that isn't on the list stops the run with exit code 2. *(Issue #233.)*
+- **A subagent gets its own model in Docker,** on either target: the one its file names or, on `claude-code`, one the main agent picks when it starts the subagent. Every call used to be answered by `--model`. Such a run can cost more or less than it did, and score differently, even in a project whose files name no model. On `kilo`, Whitney warns you of an agent or command whose model Docker mode can't run.
+- **`--api-key-env` and `--base-url` work in Docker,** as they do in a local run. The key stays on your machine, never enters the container, and is redacted from the agent's record. A run that names another key while `ANTHROPIC_AUTH_TOKEN` is set stops with exit code 2, because Inspect would use the token instead. *(Issue #234.)*
+- **A provider in your global Kilo config works in Docker,** such as a company proxy with its own models. `--model company/model-a` used to be refused, and an address set for `anthropic` or `openai` there was ignored without a word: calls went to the provider's public address. Inspect now calls the provider with its address, key and headers, which never enter the container. *(Issue #236.)*
+- **The report says which key and address a Docker run used.** It names the variable, and the address when `--base-url` or a variable such as `ANTHROPIC_BASE_URL` changed it.
+- **The model thinks in Docker as it does in a local run,** on either target. Inspect dropped the thinking tokens or the effort that the harness asked for, so Haiku 4.5 thought in a local `claude-code` run and not in a Docker one. Docker runs can score better now, and cost more. What still differs is in the README, "Docker mode". *(Issue #237.)*
+- **`--thinking` works in Docker on Claude 4.7 and later.** Every run used to fail.
+- **Only the model's reply is judged as its reply,** on `kilo` in Docker. `reply_contains` could pass on a word the model only thought, and `reply_lacks` could fail on one. An OpenAI model's reply also ended in a note of Inspect's own, so a pattern for the end of a reply never matched.
+- **A thought no longer makes a check inconclusive,** on `kilo` with `--thinking`. Whitney took Kilo's record of one for a line it couldn't read, so checks such as `skill_not_loaded` and `no_command_ran` gave no verdict, in local runs too.
+- **An OpenAI model's cost on `kilo` in Docker counts every input token.** Kilo priced those that weren't in the provider's cache too low, and often at nothing, so `--max-cost-usd` could let a run spend too much.
+- **Three problems now stop a Docker run before it starts,** with exit code 2: no Docker running, on either target, an Anthropic key the API refuses, on `claude-code`, and a missing `gateway` extra, on `kilo`.
 - **Stopping a run just as an agent starts stops its commands too.** Ctrl-C, `kill` or a closed terminal in the few milliseconds a local run's agent takes to start stopped the agent, but could leave a command it had already started running. *(Issue #222.)*
 - **A local run ends at its time limit.** If the agent had finished but left something in the background that held its output open, such as a dev server, the run went on past its limit until that ended. It is recorded as timed out, as before. *(Issue #222.)*
+
+Both images have new names, so the next Docker run on each target builds one. Docker results from before and after this change come from different tools, so don't compare them.
 
 ## 0.3.0
 

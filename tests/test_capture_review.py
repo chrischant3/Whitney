@@ -232,7 +232,9 @@ def test_thinking_on_the_kilo_gateway_is_warned_about_even_with_capture(evals, r
 
 
 def test_the_warnings_name_only_the_cases_they_are_about():
-    assert capture.thinking_warnings("kilo", "kilo/anthropic/claude-haiku-4.5", "docker", False, True) == []
+    assert capture.thinking_warnings("kilo", "anthropic/claude-haiku-4-5", "docker", False, True) == []
+    assert capture.thinking_warnings("claude-code", MODEL, "docker", False, True) == []
+    assert capture.thinking_warnings("kilo", "kilo/anthropic/claude-haiku-4.5", "docker", True, False) == []
     assert capture.thinking_warnings("kilo", "anthropic/claude-haiku-4-5", "local", True, True) == []
     assert capture.thinking_warnings("claude-code", MODEL, "local", True, True) == []
     assert capture.thinking_warnings("kilo", "kilo/anthropic/claude-haiku-4.5", "local", True, False) == []

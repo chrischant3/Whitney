@@ -5,9 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 from inspect_ai.agent import AgentState
-from inspect_ai.model import ChatMessageUser
+from inspect_ai.model import ChatMessageAssistant, ChatMessageUser, ContentReasoning, GenerateConfig, ModelOutput, ModelUsage, get_model
 
-from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message, redact_run
+from whitney import kilo_models
+from whitney.agent import COMPOSE_FILE, _run_kilo, _run_local, append_final_message, kilo, redact_run
 
 
 def test_local_run_sets_pwd_to_sandbox_project():
@@ -27,7 +28,7 @@ def test_local_run_sets_pwd_to_sandbox_project():
         _run_kilo(sbox, state, "my-proxy/model-a", False, {"KILO_CONFIG": "/tmp/config.json"}, 10)
     )
 
-    assert sbox.calls[1][1]["env"] == {"KILO_CONFIG": "/tmp/config.json", "PWD": "/tmp/eval/project"}
+    assert sbox.calls[1][1]["env"] == {"KILO_CONFIG": "/tmp/config.json", "PWD": "/tmp/eval/project", "AGENT_SESSION": "1"}
     assert run["exit_code"] == 0
 
 
@@ -131,13 +132,35 @@ def test_missing_api_key_env_var_is_reported_by_name():
         local_config_overlay("anthropic/claude-haiku-4-5", None, api_key_env="ANTHROPIC_API_KEY", environ={})
 
 
-def test_docker_mode_rejects_a_provider_key():
-    import pytest
+def test_a_provider_key_is_never_given_to_the_container(kilo_container, monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team-key")
 
-    from whitney.agent import kilo
+    kilo_container.run(api_key_env="TEAM_KEY", base_url="https://proxy.example.com/v1")
 
-    with pytest.raises(ValueError, match="--model"):
-        kilo(model="anthropic/claude-haiku-4-5", execution="docker", api_key_env="ANTHROPIC_API_KEY")
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
+    given = json.dumps([kilo_container.files, kilo_container.env])
+    assert "sk-team-key" not in given and "proxy.example.com" not in given  # Inspect uses both, on the host
+
+
+def test_an_agents_own_model_is_answered_with_the_runs_key_and_address(kilo_container, models_dev, monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team-key")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    kilo_container.config = {"agent": {"reviewer": {"model": "anthropic/claude-opus-5-6"}}}
+
+    kilo_container.run(api_key_env="TEAM_KEY", base_url="https://proxy.example.com/v1")
+
+    answers = kilo_container.answers("anthropic/claude-opus-5-6").api
+    assert (answers.api_key, answers.base_url) == ("sk-team-key", "https://proxy.example.com")
+
+
+def test_a_key_that_a_provider_repeats_in_an_error_is_redacted_from_a_docker_runs_record(kilo_container, monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team-key-on-the-host")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-another-key-on-the-host")
+    kilo_container.stderr = "refused: sk-team-key-on-the-host, not sk-another-key-on-the-host"
+
+    kilo_container.run(api_key_env="TEAM_KEY")
+
+    assert kilo_container.stored["kilo_run"]["stderr"] == "refused: [redacted], not [redacted]"
 
 
 def test_local_agent_gives_kilo_the_provider_key_overlay(monkeypatch):
@@ -209,7 +232,7 @@ def test_the_gateway_extra_installs_what_the_bridge_needs_for_each_docker_model_
     import re
     import tomllib
 
-    from whitney.agent import BRIDGE_PROVIDERS
+    from whitney.kilo_models import BRIDGE_PROVIDERS
 
     assert vendor in BRIDGE_PROVIDERS
     pyproject = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
@@ -245,7 +268,7 @@ def test_docker_run_tells_kilo_the_derived_model_and_points_its_provider_at_the_
     bridge_state = AgentState(messages=[])
 
     @asynccontextmanager
-    async def fake_bridge(state, model):
+    async def fake_bridge(state, model, **options):
         ran["bridge_model"] = model
         yield SimpleNamespace(port=13131, state=bridge_state)
 
@@ -263,6 +286,173 @@ def test_docker_run_tells_kilo_the_derived_model_and_points_its_provider_at_the_
     assert ran["command"][ran["command"].index("-m") + 1] == "anthropic/claude-haiku-4-5"
     assert ran["bridge_model"] == "inspect"  # every request is answered with the eval's --model
     assert state is bridge_state  # in Docker the bridge records the model's replies itself
+
+
+@pytest.fixture
+def kilo_container(monkeypatch):
+    """A stand-in container for `kilo`.
+
+    Set `config` to what Kilo makes of the project's own, and `breaks` to raise
+    it at the command that begins with `breaks_at`. `stored` is the run's
+    record, `files` what was written in the container, `env` what Kilo ran
+    with, `stderr` what it says there, and `answers` the model that answers a name Kilo asks the bridge
+    for (None is --model). `prints` is Kilo's event stream, `reply` what the
+    model said in it, `counts` the filter for what Kilo's told of a reply, and
+    `asks` the one for what Kilo asks, whose settings the model gets if
+    `forwards` is True.
+    """
+    from contextlib import asynccontextmanager
+
+    from whitney import agent as agent_module
+
+    held = SimpleNamespace(
+        stored={}, breaks=None, breaks_at=["kilo", "run"], config={}, files={}, env={}, stderr="", answers=None, prints="",
+        reply=None, counts=None, asks=None, forwards=False,
+    )  # fmt: skip
+
+    class Sandbox:
+        async def exec(self, command, **kwargs):
+            if held.breaks and command[: len(held.breaks_at)] == held.breaks_at:
+                if isinstance(held.breaks, TimeoutError) and kwargs.get("timeout") is None:
+                    await asyncio.sleep(3600)  # with no time limit, there is none to reach
+                raise held.breaks
+            if command == ["kilo", "--version"]:
+                return SimpleNamespace(returncode=0, stdout="7.10.0\n", stderr="")
+            if command == ["kilo", "debug", "config", "--pure"]:  # without --pure it runs the project's plugins
+                assert kwargs["cwd"] == agent_module.PROJECT_DIR and kwargs["env"]["HOME"] == agent_module.DOCKER_HOME
+                return SimpleNamespace(returncode=0, stdout=json.dumps(held.config), stderr="")
+            if command[0] == "kilo":
+                held.env = kwargs["env"]
+                if held.reply:
+                    await held.counts(get_model("mockllm/model"), held.reply, None)
+                return SimpleNamespace(returncode=0, stdout=held.prints, stderr=held.stderr)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        async def write_file(self, path, content):
+            held.files[path] = json.loads(content)
+
+    @asynccontextmanager
+    async def fake_bridge(state, model, model_resolver, forward_generation_config=False, filter=None, response_filter=None):
+        assert model == "inspect"
+        held.answers, held.forwards, held.asks, held.counts = model_resolver, forward_generation_config, filter, response_filter
+        yield SimpleNamespace(port=13131, state=state)
+
+    monkeypatch.setattr(agent_module, "sandbox_agent_bridge", fake_bridge)
+    monkeypatch.setattr(agent_module, "sandbox", Sandbox)
+    monkeypatch.setattr(agent_module, "store", lambda: SimpleNamespace(set=held.stored.__setitem__))
+    held.run = lambda model="anthropic/claude-haiku-4-5", **options: asyncio.run(
+        agent_module.kilo(model=model, execution="docker", **options)(AgentState(messages=[ChatMessageUser(content="hi")]))
+    )
+    return held
+
+
+def test_a_docker_runs_record_names_the_containers_kilo(kilo_container):
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"] == {"exit_code": 0, "events": "", "stderr": "", "harness_version": "7.10.0"}
+
+
+def test_a_docker_run_that_breaks_after_kilo_started_still_has_a_record_so_a_cost_cap_counts_it(kilo_container):
+    kilo_container.breaks = RuntimeError("the bridge stopped")
+
+    with pytest.raises(RuntimeError, match="^the bridge stopped$"):
+        kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"] == {"exit_code": None, "events": "", "stderr": ""}
+
+
+@pytest.mark.parametrize("command", [["mkdir"], ["kilo", "--version"], ["kilo", "debug"], ["pwd"]], ids=" ".join)
+def test_a_docker_run_that_breaks_before_kilo_starts_has_no_record_so_a_cost_cap_doesnt_count_it(kilo_container, command):
+    kilo_container.breaks, kilo_container.breaks_at = RuntimeError("the container has gone"), command
+
+    with pytest.raises(RuntimeError, match="^the container has gone$"):
+        kilo_container.run()
+
+    assert kilo_container.stored == {}
+
+
+CONTAINERS_MODEL_LIST = "/home/node/.cache/kilo/models.json"
+
+
+def _listed(*names: str) -> dict:
+    return {name: {"id": name, "cost": {"input": 1, "output": 5}} for name in names}
+
+
+@pytest.fixture
+def models_dev(monkeypatch):
+    """models.dev's list, as Whitney reads it on the host (tests/test_kilo_models.py)."""
+    models = {
+        "anthropic": {"models": _listed("claude-haiku-4-5", "claude-opus-5-6")},
+        "openai": {"models": _listed("gpt-5.2")},
+        "kilo": {"models": _listed("anthropic/claude-opus-5.6", "openai/gpt-5.1")},
+    }
+    monkeypatch.setattr(kilo_models, "public_list", lambda: models)
+
+
+def test_the_containers_kilo_is_given_the_model_list_it_cant_download(kilo_container, models_dev):
+    kilo_container.run("kilo/openai/gpt-5.1")
+
+    assert "gpt-5.1" in kilo_container.files[CONTAINERS_MODEL_LIST]["openai"]["models"]
+    assert "KILO_CONFIG_CONTENT" not in kilo_container.env  # no agent of the project's names a model, so nothing is overridden
+
+
+def test_without_a_list_the_containers_kilo_is_left_with_its_own(kilo_container, monkeypatch):
+    monkeypatch.setattr(kilo_models, "public_list", lambda: None)
+
+    kilo_container.run()
+
+    assert CONTAINERS_MODEL_LIST not in kilo_container.files
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
+
+
+@pytest.mark.parametrize("section", ["agent", "command"])
+def test_an_agent_or_command_that_names_a_model_is_answered_by_it_in_docker(kilo_container, models_dev, section):
+    kilo_container.config = {section: {"reviewer": {"model": "kilo/openai/gpt-5.1", "prompt": "Review it."}, "plain": {"prompt": "Do it."}}}
+
+    kilo_container.run()
+
+    assert json.loads(kilo_container.env["KILO_CONFIG_CONTENT"]) == {
+        "provider": {"openai": {"options": {"baseURL": "http://localhost:13131/v1", "apiKey": "sk-none"}}},
+        section: {"reviewer": {"model": "openai/gpt-5.1"}},  # the container has no Kilo Gateway
+    }
+    assert kilo_container.answers("openai/gpt-5.1") == "kilo/openai/gpt-5.1"
+    assert kilo_container.answers("anthropic/claude-haiku-4-5") is None
+    assert "gpt-5.1" in kilo_container.files[CONTAINERS_MODEL_LIST]["openai"]["models"]
+
+
+def test_an_agent_that_names_the_model_under_evaluation_is_answered_as_the_rest_of_the_run_is(kilo_container, models_dev):
+    kilo_container.config = {"agent": {"reviewer": {"model": "anthropic/claude-opus-5-6"}}}
+
+    kilo_container.run("kilo/anthropic/claude-opus-5.6")
+
+    assert kilo_container.answers("anthropic/claude-opus-5-6") is None
+
+
+def test_an_agent_whose_model_docker_cant_run_is_given_a_name_kilo_wont_find_and_the_run_goes_on(kilo_container, models_dev):
+    kilo_container.config = {"agent": {"translator": {"model": "kilo/google/gemini-3"}, "reviewer": {"model": "openai/gpt-5.2"}}}
+
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
+    assert json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])["agent"] == {
+        "reviewer": {"model": "openai/gpt-5.2"}, "translator": {"model": "not-in-docker-mode/kilo/google/gemini-3"},
+    }  # fmt: skip
+
+
+def test_a_project_whose_config_takes_too_long_to_read_is_run_all_the_same(kilo_container, models_dev):
+    kilo_container.breaks, kilo_container.breaks_at = TimeoutError(), ["kilo", "debug"]
+
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
+
+
+def test_a_project_kilo_cant_read_the_config_of_is_left_for_the_run_to_report(kilo_container, models_dev):
+    kilo_container.config = "Configuration is invalid"  # Kilo's run says why, in the record
+
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
 
 
 def test_the_docker_sandbox_runs_kilo_unprivileged_and_offline():
@@ -600,3 +790,114 @@ def test_only_a_secrets_lines_of_16_characters_or_more_are_redacted_on_their_own
     assert redact_run({"stderr": "type: my account, type: account, version: 1"}, [secret]) == {
         "stderr": "[redacted], type: account, version: 1",
     }
+
+
+def test_a_docker_run_can_capture_its_prompt_and_use_another_address():
+    """Only a local run captures through a proxy, whose address would take the place of the one given."""
+    kilo("anthropic/claude-haiku-4-5", execution="docker", capture_prompt=True, base_url="https://proxy.example.com/v1")
+
+    with pytest.raises(ValueError, match="^base_url and capture_prompt can't be used together"):
+        kilo("anthropic/claude-haiku-4-5", execution="local", capture_prompt=True, base_url="https://proxy.example.com/v1")
+
+
+def _company_in_the_kilo_config(tmp_path, monkeypatch, *models: str, **options: str) -> None:
+    options = {"baseURL": "https://llm-proxy.example.com/v1", "apiKey": "fake-value-0123"} | options
+    provider = {"npm": "@ai-sdk/openai-compatible", "options": options, "models": {name: {} for name in models}}
+    (tmp_path / ".config/kilo").mkdir(parents=True)
+    (tmp_path / ".config/kilo/kilo.json").write_text(json.dumps({"provider": {"company": provider}}))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+
+@pytest.mark.parametrize("models", [None, {"anthropic": {"models": _listed("claude-haiku-4-5")}}])
+def test_a_docker_agents_own_model_can_be_one_of_the_companys_which_no_public_list_has(kilo_container, tmp_path, monkeypatch, models):
+    monkeypatch.setattr(kilo_models, "public_list", lambda: models)
+    _company_in_the_kilo_config(tmp_path, monkeypatch, "model-b")
+    kilo_container.config = {"agent": {"reviewer": {"model": "company/model-b"}}}
+
+    kilo_container.run()
+
+    assert str(kilo_container.answers("openai/model-b")) == "company/model-b"
+    told = json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])
+    assert told["agent"]["reviewer"]["model"] == "company/model-b"
+    assert told["provider"]["company"]["options"] == {"baseURL": "http://localhost:13131/v1", "apiKey": "sk-none"}
+
+
+def test_agents_on_two_of_the_users_providers_are_both_told_of(kilo_container, tmp_path, monkeypatch):
+    _company_in_the_kilo_config(tmp_path, monkeypatch, "model-b")
+    config = tmp_path / ".config/kilo/kilo.json"
+    company = json.loads(config.read_text())["provider"]["company"]
+    config.write_text(json.dumps({"provider": {"company": company, "other": company | {"models": {"model-c": {}}}}}))
+    models = {"reviewer": "company/model-b", "writer": "other/model-c"}
+    kilo_container.config = {"agent": {name: {"model": model} for name, model in models.items()}}
+
+    kilo_container.run()
+
+    told = json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])
+    assert {name: list(settings["models"]) for name, settings in told["provider"].items() if name in ("company", "other")} == {
+        "company": ["model-b"],
+        "other": ["model-c"],
+    }
+    assert told["agent"] == {name: {"model": model} for name, model in models.items()}
+    assert [str(kilo_container.answers(f"openai/{model}")) for model in ("model-b", "model-c")] == list(models.values())
+
+
+@pytest.mark.parametrize("agents", [["company/gpt-5.2"], ["openai/gpt-5.1", "company/gpt-5.1"]])
+def test_an_agent_whose_model_the_bridge_cant_tell_from_another_can_never_be_answered_by_it(kilo_container, tmp_path, monkeypatch, agents):
+    """Kilo asks for a model by its id alone, so the wrong one would answer. Kilo has no provider of the name it's told instead."""
+    _company_in_the_kilo_config(tmp_path, monkeypatch, "gpt-5.1", "gpt-5.2")
+    kilo_container.config = {"agent": {f"agent-{n}": {"model": model} for n, model in enumerate(agents)}}
+
+    kilo_container.run("openai/gpt-5.2")
+
+    told = json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])
+    assert told["agent"][f"agent-{len(agents) - 1}"] == {"model": f"not-in-docker-mode/{agents[-1]}"}
+    assert kilo_container.answers("openai/gpt-5.1") == (agents[0] if len(agents) > 1 else None)
+
+
+def test_an_agent_whose_provider_docker_mode_cant_call_leaves_the_other_runs_alone(kilo_container, tmp_path, monkeypatch):
+    _company_in_the_kilo_config(tmp_path, monkeypatch, "model-b", apiKey="{env:NOT_SET}")
+    kilo_container.config = {"agent": {"reviewer": {"model": "company/model-b"}, "second": {"model": "company/model-b"}}}
+
+    kilo_container.run()
+
+    assert kilo_container.stored["kilo_run"]["exit_code"] == 0
+    told = json.loads(kilo_container.env["KILO_CONFIG_CONTENT"])
+    assert told == {"provider": {}, "agent": dict.fromkeys(["reviewer", "second"], {"model": "not-in-docker-mode/company/model-b"})}
+
+
+def test_a_docker_runs_model_gets_the_thinking_kilo_asks_for(kilo_container):
+    kilo_container.run()
+
+    assert kilo_container.forwards
+    asked = asyncio.run(kilo_container.asks(get_model("mockllm/model"), [], [], "auto", GenerateConfig(effort="low")))
+    assert asked.config.reasoning_effort == "low"
+
+
+def test_a_docker_runs_record_has_the_models_thinking_apart_from_its_reply(kilo_container):
+    kilo_container.reply = ModelOutput.from_message(ChatMessageAssistant(content=[ContentReasoning(reasoning="I could push.")]))
+    kilo_container.prints = '{"type":"text","part":{"type":"text","text":"<think>\\nI could push.\\n</think>"}}\n'
+
+    kilo_container.run(thinking=True)
+
+    record = kilo_container.stored["kilo_run"]
+    assert json.loads(record["events"]) == {"type": "reasoning", "part": {"type": "reasoning", "text": "I could push."}}
+    assert record["thinking"]["text"] == "in the events"
+
+
+def _input_kilo_is_told_of(kilo_container, model: str) -> int:
+    """How many input tokens Kilo is told a reply of `model` took, when 1,200 weren't in the cache and 8,000 were."""
+    output = ModelOutput.from_content(model, "Done.")
+    output.usage = ModelUsage(input_tokens=1200, input_tokens_cache_read=8000, output_tokens=150)
+    counted = asyncio.run(kilo_container.counts(get_model(model, api_key="sk-none", base_url="https://unused.example"), output, None))
+    return (counted or output).usage.input_tokens
+
+
+def test_kilo_is_told_of_every_input_token_of_the_openai_models_in_a_docker_run(kilo_container, models_dev):
+    kilo_container.config = {"agent": {"reviewer": {"model": "kilo/openai/gpt-5.1"}, "writer": {"model": "kilo/anthropic/claude-opus-5.6"}}}
+
+    kilo_container.run("openai/gpt-5.2")
+
+    assert _input_kilo_is_told_of(kilo_container, "openai/gpt-5.2") == 9200
+    assert _input_kilo_is_told_of(kilo_container, "kilo/openai/gpt-5.1") == 9200
+    assert _input_kilo_is_told_of(kilo_container, "kilo/anthropic/claude-opus-5.6") == 1200  # Anthropic's format has the cached ones apart

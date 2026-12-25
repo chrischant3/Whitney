@@ -1041,7 +1041,7 @@ whitney run --target kilo --model kilo/anthropic/claude-haiku-4.5 \
 - `found`: for each text looked for, where it was: `{"in": "first", "field": ..., "heading": ...}` if the run's first model call held it, with the field (`system prompt`, `messages` or `elsewhere in the request`) and the line above it, its folders shown as `…/`; `{"in": "later", "request": N}` if only a later request did; `{"in": null}` if none did. When the first model call wasn't searched whole (its body was cut, or no model call was captured), `not_searched` says so.
 - In Docker only, `unlogged`: how many model calls Inspect logged no request for.
 
-Only the first model call counts as the text reaching the model as an instruction: it is what the harness sent before the agent did anything. A later request also holds what the agent read, so a rule the agent found by reading `AGENTS.md` itself shows as "only in a later request". In Docker every call through the bridge is answered by the run's model, so the first model event is taken as the first call, and a background call the harness made first can't be told apart there.
+Only the first model call counts as the text reaching the model as an instruction: it is what the harness sent before the agent did anything. A later request also holds what the agent read, so a rule the agent found by reading `AGENTS.md` itself shows as "only in a later request". In Docker the first model event is taken as the first call, whichever model answered it, so a background call the harness made first can't be told apart there.
 
 Header values are never recorded: the proxy passes them on and keeps nothing of them. Answers aren't stored. The thinking text stays where each harness writes it, in the run's `events`.
 
@@ -1072,7 +1072,7 @@ A baseline that removes the source should say "not in the first model call". If 
 
 - Kilo runs with `--variant high --thinking`.
 - Claude Code gets `showThinkingSummaries` in its `--settings`.
-- In Docker the task also sets Inspect's `reasoning_tokens` to 31,999, because the bridge drops the harness's own setting.
+- In Docker the model gets the thinking tokens or the effort that the harness asks for, as it does in a local run. Inspect's bridge leaves out a request for adaptive thinking, which is how Claude 4.6 and later are asked, so Whitney has Inspect ask for it at the harness's own effort.
 
 With capture or thinking on, each run's record gains a `thinking` entry. Locally it gives `set`, what Whitney told the harness ("no thinking level" if nothing), and `sent`, the thinking setting in the run's first model call. In Docker it gives `asked` and `applied` instead. The report's thinking line calls them "asked for" and "reached the model", and the level that reached the model is only ever read from a request, never from the flag:
 
@@ -1082,7 +1082,11 @@ With capture or thinking on, each run's record gains a `thinking` entry. Locally
 | Local, `--thinking` without `--capture-prompt` | "not recorded (no --capture-prompt)": no request is read |
 | Docker, `--thinking` with or without `--capture-prompt` | The setting in the first model event Inspect logged |
 
-`whitney run` warns at the start, and still runs, in two cases: `--thinking` without `--capture-prompt` locally, since the level that reached the model won't be recorded; and `--thinking` on the `kilo` target with a `kilo/` model locally, since on the Kilo Gateway route `--variant high` didn't reach the model in the 2026-11-12 runs (the request still said `"thinking": {"type": "disabled"}`). With a provider key it did.
+`whitney run` warns at the start of a run with `--thinking`, and still runs, in three cases:
+
+- **Locally without `--capture-prompt`**, since the level that reached the model won't be recorded.
+- **Locally on the `kilo` target with a `kilo/` model**, since on the Kilo Gateway route `--variant high` didn't reach the model in the 2026-11-12 runs (the request still said `"thinking": {"type": "disabled"}`). With a provider key it did.
+- **In Docker on the `kilo` target with a `kilo/` model**, since Inspect's request to the Gateway has no number of thinking tokens, only an effort where the model takes one.
 
 ## Running one scenario with Inspect
 

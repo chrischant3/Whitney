@@ -358,10 +358,31 @@ def test_anything_but_auto_or_a_number_of_runs_is_refused(root, capsys, value, w
     assert not (root / "noted").exists()
 
 
-def test_it_is_refused_in_docker(root, capsys):
-    assert _run("--execution", "docker") == 2
+@pytest.mark.parametrize("options", [[], ["--thinking"], ["--api-key-env", "MY_KEY"], ["--max-cost-usd", "5"]])
+def test_it_is_refused_in_docker_before_docker_is_asked_for_anything(root, capsys, options):
+    _write(root, {"bin/docker": f"#!/bin/sh\ntouch {root}/asked\n"})
+    (root / "bin" / "docker").chmod(0o755)
+
+    assert _run("--execution", "docker", *options) == 2
 
     assert "--max-samples auto is for local runs" in capsys.readouterr().err
+    assert not (root / "asked").exists()
+
+
+def test_an_estimate_counts_the_same_runs_with_it_even_for_docker(root, capsys):
+    for options in ([], ["--execution", "docker", "--api-key-env", "NOT_SET"]):
+        assert _run("--epochs", "3", "--estimate", *options) == 0
+
+        assert capsys.readouterr().out.startswith("12 agent runs. No cost estimate")
+
+
+@pytest.mark.parametrize("options", [["--api-key-env", "MY_KEY"], ["--thinking"], ["--capture-prompt"]])
+def test_it_works_with_the_options_that_change_how_the_model_is_called(root, monkeypatch, options):
+    monkeypatch.setenv("MY_KEY", "sk-ant-unchecked-too")
+
+    assert _run(*options) == 0
+
+    assert len(_noted(root)) == 8
 
 
 def test_python_callers_can_use_it_too(root, capsys):

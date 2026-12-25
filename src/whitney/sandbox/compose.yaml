@@ -1,8 +1,9 @@
 services:
   default:
     build: .
-    # Renamed when the image changes, so a cached build of an older Dockerfile isn't reused.
-    image: kilo-evals-sandbox:7.10.0-node.1
+    # Renamed when the image changes, so two versions of Whitney on one machine each keep their own.
+    # Inspect builds a changed Dockerfile again whatever the name.
+    image: kilo-evals-sandbox:7.10.0-node.2
     init: true
     # Kilo reaches the model only through Inspect's bridge, which listens inside
     # the container, so the sandbox needs no network: no host services, cloud

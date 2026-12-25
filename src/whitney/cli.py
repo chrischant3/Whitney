@@ -35,6 +35,7 @@ validate`, re-exported from `whitney`: they return what the commands print.
 
 import argparse
 import contextlib
+import functools
 import importlib.util
 import json
 import math
@@ -57,19 +58,21 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 # what the run will see. Inspect has no public name for this.
 from inspect_ai._util.dotenv import init_dotenv
 
-from whitney import claude_code, targets, watch
+from whitney import claude_code, kilo_models, targets, watch
 from whitney.agent import redact, may_hold_login
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
 from whitney.credentials import CredentialsError, resolve_gateway_credentials
+from whitney.docker_model import ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
 from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
 from whitney.pace import Pace
+from whitney.project_files import CONFIG_PATHS, instructions_in, load_project_files_for
 from whitney.report import (
     ROLE_ORDER,
     check_thresholds,
@@ -90,10 +93,12 @@ from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
 from whitney.validation import (
     ValidationResult,
     claude_wildcard_warnings,
+    frontmatter_value,
     hook_warnings,
     permission_warnings,
     skill_copy_warnings,
     skill_warnings,
+    staged_names,
     untracked_instruction_warnings,
     validate_evals,
     validate_project,
@@ -105,8 +110,7 @@ AUTO = "auto"  # --max-samples: run every task together, at the pace whitney.pac
 # The CLI each target runs, checked with `<name> --version` before a run.
 HARNESS_COMMANDS = {"kilo": "kilo", "claude-code": "claude"}
 MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something else, kept out of every report
-# In Docker mode Inspect answers for the model: the key variable of each provider the bridge serves, besides kilo/.
-DOCKER_KEY_VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
+WEB_ADDRESS = re.compile(r"(https?://)(?:[^/]*@)?([^?#]*)")  # its groups leave out a password and a query, which can hold a token
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
@@ -136,18 +140,18 @@ HELP = {
     "--only": "run only these eval files: paths relative to the evals root, or eval names",
     "--constraints": "a CONSTRAINTS.md-style file; each known_gap's ID must be a row in its Exceptions table",
     "--execution": "local, or docker: the harness in a container with no network, served by Inspect's model bridge",
-    "--api-key-env": "local mode: the variable (shell or .env) holding the API key for --model's provider; "
-    "kilo without it uses your global Kilo config, claude-code defaults to ANTHROPIC_API_KEY. "
+    "--api-key-env": "the variable (shell or .env) holding the API key for --model's provider; "
+    "kilo without it uses your global Kilo config, or in Docker the provider's usual variable or your Kilo login; "
+    "claude-code defaults to ANTHROPIC_API_KEY. "
     "For claude-code on a Claude Pro or Max plan, CLAUDE_CODE_OAUTH_TOKEN names a `claude setup-token` token "
     "instead (local mode only; runs count against the plan's usage limits)",
-    "--base-url": "kilo local mode: base URL for --model's provider (e.g. a proxy)",
+    "--base-url": "kilo: base URL for --model's provider (e.g. a proxy)",
     "--capture-prompt": (
         "record what was sent to the model in each run, and say in the report whether each file's source text was in it: "
         "locally through a proxy on 127.0.0.1, in Docker from Inspect's log of every model call. Off by default"
     ),
     "--thinking": (
-        "tell the harness to think and show it (kilo: --variant high --thinking; claude-code: showThinkingSummaries; "
-        "Docker: Inspect's reasoning_tokens too). The log and report give what Whitney told the harness, and the level "
+        "tell the harness to think and show it (kilo: --variant high --thinking; claude-code: showThinkingSummaries). The log and report give what Whitney told the harness, and the level "
         "the run's first model call carried: with --capture-prompt, or in Docker, read from that request; without "
         "--capture-prompt a local run records only what Whitney told the harness. On kilo/ models Kilo's Gateway route "
         "didn't apply it in real runs (2026-11-12); a warning says so. Off by default"
@@ -547,7 +551,9 @@ def estimate(args: argparse.Namespace) -> str:
 
     _check_paths(args.project_path, args.evals_path, args.constraints)
     selected, _, _ = _validated(args, found)
-    runs = sum(_runs_made(task, args) for task in _tasks(selected, args, version=None))
+    # A Docker task is built with the model, its key and its address, none of which a count needs. A local one has as many samples.
+    counted = argparse.Namespace(**vars(args) | {"execution": "local", "api_key_env": None, "base_url": None})
+    runs = sum(_runs_made(task, args) for task in _tasks(selected, counted, version=None))
     return render_estimate(runs, _earlier_logs(args), target=args.target, model=args.model, log_dir=str(args.log_dir))
 
 
@@ -723,13 +729,18 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     refused = refused_credential(args.target, args.execution, args.api_key_env)
     if refused:
         raise CannotRun(refused)
-    no_package = missing_package(args.target, args.execution)
+    no_package = missing_package(args.target, args.execution, args.model)
     if no_package:
         raise CannotRun(no_package)
+    no_docker = missing_docker(args.execution)
+    if no_docker:
+        raise CannotRun(no_docker)
     # In Docker mode the harness is the image's, not the host's, so the host has nothing to check.
     secrets = run_secrets(args.target, args.execution, args.api_key_env, base_url=args.base_url)
     version = harness_version(args.target, secrets=secrets) if args.execution == "local" else None
     tasks = _tasks(selected, args, version)
+    if args.target == "kilo" and args.execution == "docker":
+        found(warnings=[*_model_list_warnings(args.model, _agent_models(args), args.api_key_env, args.base_url), *_web_instructions_warnings(args)])
     cap = CostCap(args.max_cost_usd) if args.max_cost_usd else None
     logs, stopped, cannot_run = [], None, False
     for task in tasks:
@@ -750,7 +761,9 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
             try:
                 ran = inspect_eval(
                     batch if len(batch) > 1 else batch[0],
-                    model=args.model if args.execution == "docker" else None,
+                    # Given a model here, Inspect connects to it, though it isn't the one the task runs on. So this is the task's, if it
+                    # has one: --model itself could stop the run for want of its provider's own key. In Docker each batch is one task.
+                    model=(batch[0].model or args.model) if args.execution == "docker" else None,
                     epochs=args.epochs,
                     limit=args.limit,
                     sample_shuffle=SAMPLE_SHUFFLE_SEED if args.sample_shuffle else None,
@@ -822,6 +835,56 @@ def _tasks(selected: list[EvalFile], args: argparse.Namespace, version: str | No
         for eval_file in selected
         for variant in variant_order(eval_file)
     ]
+
+
+def _agent_models(args: argparse.Namespace) -> dict:
+    """The model each of the project's agent and command files names, laid out as in a Kilo config. It leaves out those set up in kilo.jsonc."""
+    staged = load_project_files_for("kilo", Path(args.project_path), evals_path=Path(args.evals_path))
+    return {
+        kind: {
+            name: {"model": frontmatter_value(staged[path], "model"), "disable": frontmatter_value(staged[path], "disable") == "true"}
+            for name, path in staged_names(staged, kind).items()
+        }
+        for kind in ("agent", "command")
+    }
+
+
+def _model_list_warnings(model: str, project: dict, api_key_env: str | None = None, base_url: str | None = None) -> list[str]:
+    """A warning when a container's Kilo will have only the model list it was built with, and for each of `project` that names a model it can't run.
+
+    A `model` described in the user's own Kilo config needs no list.
+
+    Args:
+        project: _agent_models.
+
+    Raises:
+        CannotRun: models.dev's list doesn't have `model`, so every run would end before its first model call.
+    """
+    warnings, needs_the_list = [], not kilo_models.described(model)
+    models = kilo_models.public_list()
+    if needs_the_list and models is None:
+        warnings.append("couldn't get the current model list from models.dev, so Kilo won't find a model newer than its own release")
+    elif needs_the_list:
+        try:
+            kilo_models.listed(models, model)
+        except ValueError as e:
+            raise CannotRun(str(e)) from e
+    left_out = kilo_models.own_models(project, models, functools.partial(kilo_models.answer_too, {}, model, api_key_env, base_url)).left_out
+    return warnings + [f"a run that uses the project's {who} will fail, since it names a model of its own. {why}" for who, why in left_out.items()]
+
+
+def _web_instructions_warnings(args: argparse.Namespace) -> list[str]:
+    """A warning for each web address in the `instructions` of the project's Kilo config, which a container has no network to load."""
+    warnings = []
+    for name, text in load_project_files_for("kilo", Path(args.project_path), evals_path=Path(args.evals_path)).items():
+        if name not in CONFIG_PATHS:
+            continue
+        for address in filter(None, map(WEB_ADDRESS.match, instructions_in(json.loads(text)))):
+            warnings.append(
+                f"{name}: {address[1]}{address[2]} in `instructions` can't be loaded in Docker, "
+                "where the agent has no network; the rules there aren't part of this run"
+            )
+    return warnings
 
 
 def long_timeout_warnings(timeout: int | None, eval_files: list[EvalFile]) -> list[Problem | str]:
@@ -964,20 +1027,22 @@ def missing_credential(
 
     A local claude-code run needs its key variable (api_key_env, default
     ANTHROPIC_API_KEY); a Docker one can't use a subscription token
-    (claude_code.SUBSCRIPTION_TOKEN). A local kilo run needs api_key_env if it names one.
+    (claude_code.SUBSCRIPTION_TOKEN). Any other run needs api_key_env if it names one.
     A local kilo run without one uses the global Kilo config, which Whitney
     can't check without calling the model. In Docker mode Inspect answers
     for the model, so it needs the model's provider credentials: the Kilo
     Gateway's for a kilo/ model (credentials.resolve_gateway_credentials,
     reading the login at `auth_path` if given), else the provider's key
-    variable (DOCKER_KEY_VARIABLES). A model the bridge can't serve, and
-    api_key_env, are refused when the task is built.
+    variable (docker_model.KEY_VARIABLES), or ANTHROPIC_AUTH_TOKEN, which
+    Inspect takes for an Anthropic model. A model the bridge can't serve,
+    and a named key that Inspect wouldn't use, are refused when the task is
+    built.
     """
     if target == "claude-code" and execution == "docker" and api_key_env == claude_code.SUBSCRIPTION_TOKEN:
         return claude_code.DOCKER_NEEDS_A_KEY
     if target == "claude-code" and execution == "local":
         name = claude_code.key_variable(api_key_env)
-    elif execution == "local":
+    elif execution == "local" or api_key_env:
         name = api_key_env
     elif model.startswith("kilo/"):
         try:
@@ -985,8 +1050,14 @@ def missing_credential(
         except CredentialsError as e:
             return str(e)
         return None
+    elif model.startswith("anthropic/") and environ.get(ANTHROPIC_TOKEN):
+        name = ANTHROPIC_TOKEN
     else:
-        name = DOCKER_KEY_VARIABLES.get(model.partition("/")[0])
+        try:
+            own = own_provider(model, environ) if target == "kilo" else None
+        except ValueError as e:
+            return str(e)
+        name = None if own and own.brings_a_key else KEY_VARIABLES.get(model.partition("/")[0])
     if name is None:
         return None
     return None if environ.get(name) else f"{name} is not set; put it in .env or the environment"
@@ -995,36 +1066,68 @@ def missing_credential(
 def refused_credential(
     target: str, execution: str, api_key_env: str | None, environ: Mapping[str, str] = os.environ
 ) -> str | None:
-    """Why the Anthropic API won't take a local claude-code run's key, or None.
+    """Why the Anthropic API won't take a claude-code run's key, or None.
 
     Only a 401 counts (claude_code.key_refused); the message names the key's
-    variable, never its value. Other runs aren't checked: in Docker mode
-    Inspect calls the model with the key itself and reports a refusal, and
-    a kilo run's key may belong to any provider. Nor is a subscription
+    variable, never its value. A kilo run isn't checked: its key may belong
+    to any provider. Nor is a Docker run whose calls Inspect sends to another
+    address (address_variable) or makes with ANTHROPIC_AUTH_TOKEN, since
+    this asks Anthropic itself, with the key. Nor is a subscription
     token (claude_code.SUBSCRIPTION_TOKEN): it isn't an x-api-key, so this
     request would be refused whatever the token. Call after
     missing_credential, which makes sure the variable is set.
     """
     name = claude_code.key_variable(api_key_env)
-    if target != "claude-code" or execution != "local" or name == claude_code.SUBSCRIPTION_TOKEN:
+    if target != "claude-code" or name == claude_code.SUBSCRIPTION_TOKEN:
+        return None
+    if execution == "docker" and (address_variable("anthropic", environ) or environ.get(ANTHROPIC_TOKEN)):
         return None
     if not claude_code.key_refused(environ[name]):
         return None
     return f"the Anthropic API refused the key in {name} (401 Unauthorized); check it, or name another variable with --api-key-env"
 
 
-def missing_package(target: str, execution: str) -> str | None:
-    """Why a Docker run of claude-code can't start for want of a package, or None.
+def missing_docker(execution: str) -> str | None:
+    """Why a Docker run can't start for want of Docker itself, or None. Without it every run would end as inconclusive."""
+    if execution != "docker":
+        return None
+    wont_answer = "Docker isn't answering; start it and run this again. `docker version`"
+    try:  # unlike `docker --version`, this asks the program that runs the containers
+        asked = subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=VERSION_TIMEOUT,
+        )  # fmt: skip
+    except OSError:
+        return "Docker mode needs Docker, and `docker` isn't on PATH; install it (https://docs.docker.com/engine/install/) or run locally"
+    except subprocess.TimeoutExpired:
+        return f"{wont_answer} took over {VERSION_TIMEOUT}s"
+    if asked.returncode != 0:
+        return f"{wont_answer} said: {asked.stderr.strip().splitlines()[-1] if asked.stderr.strip() else 'nothing'}"
+    return None
 
-    Inspect's bridge answers Claude Code with the `anthropic` package, which
-    only the `gateway` extra installs. Without it the run would fail inside
-    Inspect, after the image was built. A local run never needs it.
+
+def missing_package(target: str, execution: str, model: str = "") -> str | None:
+    """Why a Docker run can't start for want of a package, or because of the model's provider in the global Kilo config, or None.
+
+    Inspect's bridge answers Claude Code with the `anthropic` package, and
+    Kilo with the one for its model's vendor. It calls the Kilo Gateway with
+    `openai`. Only the `gateway` extra installs them. Without one the run
+    would fail inside Inspect, after the image was built. A local run never
+    needs them.
     """
-    if target == "claude-code" and execution == "docker" and importlib.util.find_spec("anthropic") is None:
-        return (
-            "Docker mode for claude-code needs the `anthropic` package, which Inspect's bridge uses; "
-            'install it with the gateway extra: pip install "whitney[gateway]"'
-        )
+    if execution != "docker":
+        return None
+    try:
+        own = own_provider(model) if target == "kilo" else None
+    except ValueError as e:
+        return str(e)
+    called = [FORMATS[own.format]] if own else ["anthropic"] if target == "claude-code" else model.split("/")[:-1]
+    for package in ("openai" if name == "kilo" else name for name in called):
+        if package in ("anthropic", "openai") and importlib.util.find_spec(package) is None:
+            return (
+                f"Docker mode for {target} needs the `{package}` package, which Inspect's bridge uses; "
+                'install it with the gateway extra: pip install "whitney[gateway]"'
+            )
     return None
 
 

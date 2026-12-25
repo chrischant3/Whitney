@@ -66,7 +66,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from whitney.checks import Evidence, Verdict, _listed, check
 
 # The `type` of every event seen in the captures (docs/spike-findings.md, "The event stream").
-EVENT_TYPES = ("step_start", "text", "tool_use", "step_finish", "error")
+EVENT_TYPES = ("step_start", "text", "reasoning", "tool_use", "step_finish", "error")
 TOOL_STATUSES = ("completed", "error")
 # For each kind of source a `trigger` block tests (evalfile.under_test): Kilo's tool that uses it and the key naming it.
 USED_BY = {"skill": ("skill", "name"), "agent": ("task", "subagent_type")}

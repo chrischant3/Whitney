@@ -7,13 +7,15 @@ Code 2.1.322 printed there (fixture docker-bridge-tools).
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from inspect_ai.agent import AgentState
-from inspect_ai.model import ChatMessageUser
+from inspect_ai.model import ChatMessageUser, GenerateConfig, get_model
 
+from whitney import agent as agent_module
 from whitney import claude_code as claude_module
 from whitney import cli, targets, tasks
 from whitney.agent import PROJECT_DIR, RUN_STORE_KEY
@@ -38,6 +40,7 @@ def container(monkeypatch):
     reply = {"stdout": recorded(), "stderr": "", "returncode": 0}
     version = {"stdout": "2.1.322 (Claude Code)\n", "returncode": 0, "raises": None}
     raises: list[BaseException] = []  # what the `claude -p` call raises, if anything
+    answers: list = []  # what the bridge asks which model answers a name Claude Code asks for
     bridge_state = AgentState(messages=[ChatMessageUser(content="from the bridge")])
 
     class Sandbox:
@@ -54,8 +57,10 @@ def container(monkeypatch):
             return SimpleNamespace(stdout="", stderr="", returncode=0, success=True)
 
     class Bridge:
-        def __init__(self, state, model):
+        def __init__(self, state, model, model_resolver, forward_generation_config=False, filter=None):
             ran.append({"bridge_model": model})
+            ran.append({"forwards_settings": forward_generation_config, "asks": filter})
+            answers.append(model_resolver)
 
         async def __aenter__(self):
             return SimpleNamespace(port=13131, state=bridge_state)
@@ -67,7 +72,7 @@ def container(monkeypatch):
     monkeypatch.setattr(claude_module, "sandbox", lambda: Sandbox())
     monkeypatch.setattr(claude_module, "store", lambda: SimpleNamespace(set=stored.__setitem__))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    return SimpleNamespace(ran=ran, stored=stored, reply=reply, bridge_state=bridge_state, version=version, raises=raises)
+    return SimpleNamespace(ran=ran, stored=stored, reply=reply, bridge_state=bridge_state, version=version, raises=raises, answers=answers)
 
 
 def run(agent, prompt="count the lines"):
@@ -104,9 +109,34 @@ def test_the_container_is_pointed_at_the_bridge_and_given_no_real_key(container,
         "ANTHROPIC_BASE_URL": "http://localhost:13131",
         "ANTHROPIC_API_KEY": "sk-none",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "AGENT_SESSION": "1",  # finds what the agent leaves running
     }
     assert "sk-real-key-on-the-host" not in json.dumps(container.ran, default=str)
-    assert {"bridge_model": "inspect"} in container.ran  # every request is answered with the eval's --model
+    assert {"bridge_model": "inspect"} in container.ran  # a request for --model, or for no model of Anthropic's, is answered with it
+
+
+def test_the_model_gets_the_thinking_claude_code_asks_for(container):
+    run(claude_code(model=MODEL, execution="docker", api_key_env=None))
+
+    [settings] = [ran for ran in container.ran if "forwards_settings" in ran]
+    assert settings["forwards_settings"]
+    asked = asyncio.run(settings["asks"](get_model("mockllm/model"), [], [], "auto", GenerateConfig(effort="low")))
+    assert asked.config.reasoning_effort == "low"
+
+
+@pytest.mark.parametrize("asked_for, answered_by", [
+    ("anthropic/claude-haiku-4-5", None),  # --model: the bridge's own answer, with the eval's settings
+    ("anthropic/claude-opus-5-6", "anthropic/claude-opus-5-6"),  # an agent file with `model: opus`
+    ("anthropic/bedrock/claude-opus-5-6", None),  # it would be called with other credentials of the host's
+    ("anthropic/claude-/../other", None),
+    ("openai/gpt-5.1", None),
+    ("inspect", None),
+])  # fmt: skip
+def test_a_subagents_own_claude_model_answers_it_and_no_other_name_reaches_a_provider(container, asked_for, answered_by):
+    run(claude_code(model=MODEL, execution="docker", api_key_env=None))
+
+    [answers] = container.answers
+    assert answers(asked_for) == answered_by
 
 
 def test_the_container_gets_an_empty_home_before_claude_runs(container):
@@ -169,6 +199,25 @@ def test_a_run_that_times_out_in_the_container_is_recorded_as_a_local_one_is(con
     assert {"bridge": "closed"} in container.ran
 
 
+def test_a_run_that_breaks_after_claude_started_still_has_a_record_so_a_cost_cap_counts_it(container):
+    """Inspect's bridge can stop part way, when Docker runs out of memory. The model calls until then were paid for."""
+    container.raises.append(RuntimeError("the bridge stopped"))
+
+    with pytest.raises(RuntimeError, match="^the bridge stopped$"):
+        run(claude_code(model=MODEL, execution="docker", api_key_env=None))
+
+    assert container.stored[RUN_STORE_KEY] == {"exit_code": None, "events": "", "stderr": ""}
+
+
+def test_a_run_that_breaks_before_claude_starts_has_no_record_so_a_cost_cap_doesnt_count_it(container):
+    container.version.update(raises=RuntimeError("the container has gone"))
+
+    with pytest.raises(RuntimeError, match="^the container has gone$"):
+        run(claude_code(model=MODEL, execution="docker", api_key_env=None))
+
+    assert container.stored == {}
+
+
 @pytest.mark.parametrize("change, expected", [
     ({"stdout": "2.1.400 (Claude Code)\nand a second line\n"}, "2.1.400 (Claude Code)"),
     ({"stdout": "v" * 300 + "\n"}, "v" * 200),
@@ -205,13 +254,31 @@ def test_the_hosts_key_is_redacted_from_a_docker_runs_record_should_it_ever_appe
     assert record["stderr"] == "saw [redacted]"
 
 
-@pytest.mark.parametrize("options, message", [
-    ({"api_key_env": "TEAM_KEY"}, "api_key_env applies to local execution; in Docker mode Inspect serves --model through the bridge with its own credentials"),
-    ({"api_key_env": None, "local_project_files": {"a.py": ""}}, "files staged on the host can't be used in Docker mode, where the project is the container's"),
-])
-def test_options_that_only_a_local_run_can_use_are_refused_when_the_agent_is_built(options, message):
-    with pytest.raises(ValueError, match=f"^{message}$"):
-        claude_code(model=MODEL, execution="docker", **options)
+def test_files_staged_on_the_host_are_refused_when_the_agent_is_built():
+    with pytest.raises(ValueError, match="^files staged on the host can't be used in Docker mode, where the project is the container's$"):
+        claude_code(model=MODEL, execution="docker", api_key_env=None, local_project_files={"a.py": ""})
+
+
+def test_a_key_named_for_the_run_answers_its_subagents_is_redacted_and_never_reaches_the_container(container, monkeypatch):
+    monkeypatch.setenv("TEAM_KEY", "sk-team-key-on-the-host")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    container.reply["stderr"] = "saw sk-team-key-on-the-host"
+
+    run(claude_code(model=MODEL, execution="docker", api_key_env="TEAM_KEY"))
+
+    assert "sk-team-key-on-the-host" not in json.dumps(container.ran, default=str)
+    assert container.stored[RUN_STORE_KEY]["stderr"] == "saw [redacted]"
+    [answers] = container.answers
+    assert answers("anthropic/claude-opus-5-6").api.api_key == "sk-team-key-on-the-host"
+
+
+def test_the_hosts_token_is_redacted_from_a_docker_runs_record(container, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "a-token-on-the-host")
+    container.reply["stderr"] = "saw a-token-on-the-host"
+
+    run(claude_code(model=MODEL, execution="docker"))
+
+    assert container.stored[RUN_STORE_KEY]["stderr"] == "saw [redacted]"
 
 
 def test_an_execution_that_is_neither_is_refused():
@@ -230,9 +297,9 @@ def test_the_claude_code_target_accepts_docker():
     assert callable(agent)
 
 
-def test_a_key_variable_named_for_a_claude_code_docker_run_is_refused():
-    with pytest.raises(ValueError, match="^api_key_env applies to local execution"):
-        targets.build_agent("claude-code", MODEL, {"claude-code": {}}, execution="docker", api_key_env="TEAM_KEY")
+def test_a_subscription_token_named_for_a_claude_code_docker_run_is_refused():
+    with pytest.raises(ValueError, match="^Docker mode needs an API key"):
+        targets.build_agent("claude-code", MODEL, {"claude-code": {}}, execution="docker", api_key_env="CLAUDE_CODE_OAUTH_TOKEN")
 
 
 def test_each_target_has_its_own_sandbox_image():
@@ -252,21 +319,25 @@ def test_the_claude_code_image_pins_claude_code_and_has_no_network():
     compose, dockerfile = claude_module.COMPOSE_FILE.read_text(), (folder / "Dockerfile").read_text()
 
     assert "network_mode: none" in compose and "cap_drop: [ALL]" in compose and "no-new-privileges:true" in compose
-    assert "ARG CLAUDE_CODE_VERSION=2.1.322" in dockerfile
+    assert "ARG CLAUDE_CODE_VERSION=2.1.358" in dockerfile
     assert '"@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"' in dockerfile
-    assert "image: claude-code-evals-sandbox:2.1.322-" in compose
+    assert "image: claude-code-evals-sandbox:2.1.358-" in compose
     users = [line.split()[1] for line in dockerfile.splitlines() if line.startswith("USER ")]
     assert users[-1] == "node"  # the agent doesn't run as root
     assert "FROM node:22-bookworm-slim@sha256:" in dockerfile  # the base image is pinned by digest
     assert "ANTHROPIC" not in dockerfile and "ANTHROPIC" not in compose  # no key is built into the image
 
 
-def test_the_claude_code_image_has_the_tools_a_projects_scripts_call():
-    folder = claude_module.COMPOSE_FILE.parent
-    [install] = [line for line in (folder / "Dockerfile").read_text().splitlines() if "apt-get install" in line]
+@pytest.mark.parametrize("compose_file, image", [
+    (agent_module.COMPOSE_FILE, "kilo-evals-sandbox:7.10.0-node.2"),
+    (claude_module.COMPOSE_FILE, "claude-code-evals-sandbox:2.1.358-node.1"),
+], ids=["kilo", "claude-code"])  # fmt: skip
+def test_both_images_have_the_tools_an_agent_and_a_projects_scripts_call(compose_file, image):
+    """tests/containers/ runs them in the real images, which needs Docker. Without ripgrep, no Kilo skill loads."""
+    [install] = re.findall(r"apt-get install.*?&&", (compose_file.parent / "Dockerfile").read_text(), re.S)
 
-    assert {"git", "python3", "curl", "jq"} <= set(install.split())
-    assert "image: claude-code-evals-sandbox:2.1.322-node.3" in claude_module.COMPOSE_FILE.read_text()  # an older image has no jq
+    assert {"git", "python3", "python-is-python3", "python3-pytest", "ripgrep", "curl", "jq", "make"} <= set(install.split())
+    assert f"image: {image}" in compose_file.read_text()  # a name of its own, which tells it from an image without them
 
 
 def test_a_claude_code_docker_task_records_no_kilo_model_name():
@@ -279,10 +350,12 @@ def test_a_claude_code_docker_task_records_no_kilo_model_name():
 @pytest.mark.parametrize("api_key_env, environ, expected", [
     (None, {}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
     (None, {"ANTHROPIC_API_KEY": "k"}, None),
-    ("TEAM_KEY", {"ANTHROPIC_API_KEY": "k"}, None),  # refused when the agent is built
-    ("TEAM_KEY", {"TEAM_KEY": "k"}, "ANTHROPIC_API_KEY is not set; put it in .env or the environment"),
+    ("TEAM_KEY", {"ANTHROPIC_API_KEY": "k"}, "TEAM_KEY is not set; put it in .env or the environment"),
+    ("TEAM_KEY", {"TEAM_KEY": "k"}, None),
+    (None, {"ANTHROPIC_AUTH_TOKEN": "t"}, None),  # Inspect uses it in place of a key
+    ("ANTHROPIC_AUTH_TOKEN", {"ANTHROPIC_AUTH_TOKEN": "t"}, None),
 ])
-def test_a_claude_code_docker_run_needs_inspects_own_anthropic_key(api_key_env, environ, expected):
+def test_a_claude_code_docker_run_needs_the_named_key_or_anthropics_own(api_key_env, environ, expected):
     assert cli.missing_credential("claude-code", "docker", api_key_env, environ, model=MODEL) == expected
 
 
@@ -295,7 +368,23 @@ def test_a_docker_run_without_the_anthropic_package_stops_before_anything_runs(m
         'install it with the gateway extra: pip install "whitney[gateway]"'
     )
     assert cli.missing_package("claude-code", "local") is None
-    assert cli.missing_package("kilo", "docker") is None
+
+
+@pytest.mark.parametrize("model, missing, named", [
+    ("anthropic/claude-haiku-4-5", "anthropic", "`anthropic` package"),
+    ("openai/gpt-5.2", "openai", "`openai` package"),
+    ("kilo/anthropic/claude-haiku-4.5", "openai", "`openai` package"),  # Inspect calls the Kilo Gateway with it
+    ("kilo/anthropic/claude-haiku-4.5", "anthropic", "`anthropic` package"),  # and the bridge answers Kilo with this
+    ("kilo/openai/gpt-5.1", "anthropic", None),
+    ("openai/gpt-5.2", "anthropic", None),
+])  # fmt: skip
+def test_a_kilo_docker_run_names_the_package_its_model_needs(monkeypatch, model, missing, named):
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None if name == missing else object())
+
+    message = cli.missing_package("kilo", "docker", model)
+
+    assert (message is None) if named is None else (named in message and 'pip install "whitney[gateway]"' in message)
+    assert cli.missing_package("kilo", "local", model) is None
 
 
 def test_a_docker_run_with_the_anthropic_package_has_no_package_problem():
@@ -304,7 +393,7 @@ def test_a_docker_run_with_the_anthropic_package_has_no_package_problem():
 
 def test_whitney_run_exits_2_when_the_package_is_missing(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setattr(cli, "missing_package", lambda target, execution: "needs the package")
+    monkeypatch.setattr(cli, "missing_package", lambda target, execution, model: "needs the package")
     monkeypatch.setattr(cli, "inspect_eval", lambda *a, **k: pytest.fail("ran a task"))
     (tmp_path / "AGENTS.md").write_text("- rule\n")
 

@@ -371,7 +371,7 @@ def container(monkeypatch):
             pass
 
     @asynccontextmanager
-    async def bridge(state, model):
+    async def bridge(state, model, **options):
         yield SimpleNamespace(port=13131, state=state)
 
     for module in (agent_module, claude_module):
@@ -406,7 +406,7 @@ def test_a_docker_run_with_thinking_states_what_it_asked_for_and_what_reached_th
 
     assert container.ran["command"][-5:-2] == ["--variant", "high", "--thinking"]
     assert container.stored[RUN_STORE_KEY]["thinking"] == {
-        "asked": "kilo run --variant high --thinking; Inspect's reasoning_tokens 31999",
+        "asked": "kilo run --variant high --thinking",
         "applied": '"thinking": {"type": "enabled", "budget_tokens": 31999}',
         "text": "none in the events",
     }
@@ -420,7 +420,7 @@ def test_a_docker_claude_code_run_with_thinking_never_states_a_level_that_was_no
 
     settings = json.loads(container.ran["command"][container.ran["command"].index("--settings") + 1])
     assert settings["showThinkingSummaries"] is True
-    assert container.stored[RUN_STORE_KEY]["thinking"]["asked"] == '--settings {"showThinkingSummaries": true}; Inspect\'s reasoning_tokens 31999'
+    assert container.stored[RUN_STORE_KEY]["thinking"]["asked"] == '--settings {"showThinkingSummaries": true}'
     assert container.stored[RUN_STORE_KEY]["thinking"]["applied"] == "no thinking setting in the request"
 
 

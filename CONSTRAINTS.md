@@ -252,6 +252,9 @@ The shared prompt cache (issue #219, 2026-12-24) adds four in `steady_folders`. 
 name straight away, and either place is in the temporary directory. `exist_ok=None` for `False` in
 `_claim`, read only as a truth value. And `"T"` for `"t"` in `own_temp`, the case of a folder's name
 that nothing else spells out.
+A container's run (issue #230, 2026-12-24) adds two in `container.run_harness`: `timeout_retry=None`
+for the agent and `concurrency=None` for the clean-up, both in place of `False`. Inspect's Docker
+sandbox reads each only as a truth value.
 
 ## Not covered, on purpose
 
