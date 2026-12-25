@@ -314,7 +314,11 @@ def test_a_check_that_outlasts_the_hook_says_where_its_answer_will_be(runtime, t
     assert (json.loads(out) if said else out) == ({"systemMessage": watch_client.NOT_SHOWN} if said else "")
 
 
-def test_a_watcher_that_goes_without_answering_prints_nothing(runtime, tmp_path):
-    fake = FakeWatcher(watch_client.socket_path(str(tmp_path)), b"")
-    assert run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": "PostToolUse"})) == (0, "")
+@pytest.mark.parametrize("event, said", [("PostToolUse", True), ("PreToolUse", False)])
+@pytest.mark.parametrize("reply", [b"", b'{"systemMessage": "' + b"m" * (watch_client.MAX_REPLY * 4) + b'"}\n'], ids=["none", "too long"])
+def test_an_answer_that_cant_be_shown_says_where_to_look(runtime, tmp_path, reply, event, said):
+    fake = FakeWatcher(watch_client.socket_path(str(tmp_path)), reply)
+    code, out = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": event}))
     fake.close()
+    assert code == 0
+    assert (json.loads(out) if said else out) == ({"systemMessage": watch_client.NOT_SHOWN} if said else "")

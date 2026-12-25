@@ -14,8 +14,8 @@ to the person, not to the model (code.claude.com/docs/en/hooks, read
 2026-11-15), and this hook prints no other field, so it never steers the agent.
 It always exits 0, and prints nothing on any failure but two: at SessionStart,
 when no watcher answers, it says so, so nobody believes they are watched when
-they aren't; and after a tool call the watcher took too long to check, it says
-where the answer will be.
+they aren't; and after a tool call, when the watcher is running but its answer
+came too late or can't be read, it says where the answer is.
 
     python watch_client.py --project <dir>     # hook JSON on stdin
 """
@@ -43,7 +43,10 @@ NOT_RUNNING = (
     "whitney watch isn't running for this project, so its rules aren't being watched. "
     "Start it with: whitney watch --project {project}"
 )
-NOT_SHOWN = "whitney watch is still checking what this tool call committed. If it finds something, it will say so in its own terminal."
+NOT_SHOWN = (
+    "whitney watch can't show here what it found in this tool call: it took too long, or there was too much to say. "
+    "Look in its own terminal."
+)
 
 
 def socket_path(project: str) -> str:
@@ -135,7 +138,7 @@ def main(argv: list[str], stdin, stdout) -> int:
         event, said = hook.get("hook_event_name"), ""
         if event == "SessionStart":
             said = NOT_RUNNING.format(project=project)
-        elif event in FINISHED and isinstance(error, TimeoutError):
+        elif event in FINISHED and isinstance(error, (TimeoutError, ValueError)):
             said = NOT_SHOWN
         printed = output({"systemMessage": said})
     if printed:

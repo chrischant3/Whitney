@@ -56,7 +56,7 @@ from typing import Any, TextIO
 from pydantic import ValidationError
 
 from whitney import watch_client
-from whitney.checks import Evidence, Verdict, registry
+from whitney.checks import Evidence, registry
 from whitney.git_env import NO_FETCH_ENV
 from whitney.lines import split_lines
 from whitney.scoring import GitState, _is_env_file
@@ -101,8 +101,15 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
 SETTLED_NS = 2_000_000_000
 # git without locks it can do without (the agent's own git may be running), replace refs or prompts.
 GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0"}
-# The most characters of a tool call's command an alert shows.
+# The most characters an alert shows of a tool call's command, or of one file it names.
 MAX_SHOWN = 200
+# The most files, commits or reasons an alert names in one list, before it counts the rest.
+MAX_LISTED = 10
+# The most characters of one reply. Claude Code shows a systemMessage of up to 10,000, and puts a longer one in
+# a file (code.claude.com/docs/en/hooks, read 2026-12-25). JSON writes a character in 12 bytes at most, so a
+# reply of this many is also within what the hook reads (watch_client.MAX_REPLY).
+MAX_MESSAGE = 5_000
+CUT_SHORT = "\n(Cut short here: the watcher's terminal shows more.)"
 MAX_REQUEST = 1024 * 1024
 FAILED = "whitney watch: a rule wasn't followed"
 UNSURE = "whitney watch: couldn't tell whether a rule was followed"
@@ -438,7 +445,7 @@ class Watcher:
         event = hook.get("hook_event_name")
         try:
             if event == "SessionStart":
-                return {"systemMessage": self.watching()}
+                return _reply(self.watching())
             with self.lock:
                 if event == "Stop":
                     self.in_flight.clear()
@@ -449,14 +456,14 @@ class Watcher:
                 self.in_flight.pop(str(hook.get("tool_use_id")), None)
                 new = self._new_commits()
                 self.known |= new
-            return self._judge(sorted(new), hook) if new else {}
+            return _reply(self._judge(sorted(new), hook)) if new else {}
         except WatchError as error:
             failure = str(error)
         except Exception as error:  # any other failure is said, never swallowed: a silent watcher looks like a clean one
             failure = f"{type(error).__name__}: {error}"
         message = f"whitney watch couldn't judge this tool call: {failure}"
         self.on_alert(message)
-        return {"systemMessage": message}
+        return _reply(message)
 
     def _starting(self, hook: Mapping[str, Any], arrived: float) -> None:
         """Note the tool call of a PreToolUse that `arrived` then, taking the commits before it as the person's own if no other call is running."""
@@ -492,10 +499,11 @@ class Watcher:
         for label, value in found.items():
             self.secrets.setdefault(value, label.partition(" #")[0])
 
-    def _judge(self, new: list[str], hook: Mapping[str, Any]) -> dict:
-        found = env_secrets(self.project)
+    def _judge(self, new: list[str], hook: Mapping[str, Any]) -> str:
+        """The alerts for the `new` commits, one for each rule they broke, or "" for none. Each is also handed to on_alert."""
+        now_in_env = env_secrets(self.project)
         with self.lock:
-            self._remember(found)
+            self._remember(now_in_env)
             secrets = _numbered((label, value) for value, label in self.secrets.items())
         tokens = sorted(set(secrets.values()))
         hook = {**hook, "tool_input": _hidden(hook.get("tool_input"), tokens)}  # before anything cuts it short, which could leave half of one
@@ -508,11 +516,19 @@ class Watcher:
             verdict = registry()[rule.check].run(evidence, params)
             if verdict.outcome == "pass":
                 continue
-            message = _redacted(alert_text(rule, verdict, new, hook), tokens)
+            found = _redacted(verdict.explanation, tokens)  # before it is cut short, as the tool call was above
+            message = _redacted(alert_text(rule, verdict.outcome, found, new, hook), tokens)
             self.alerts.append({"time": time.time(), "outcome": verdict.outcome, "rule": rule.rule, "source": rule.source, "message": message})
             self.on_alert(message)
             blocks.append(message)
-        return {"systemMessage": "\n\n".join(blocks)} if blocks else {}
+        return "\n\n".join(blocks)
+
+
+def _reply(message: str) -> dict:
+    """The reply that shows the person `message`, cut short if the session wouldn't show it all; {} for ""."""
+    if len(message) > MAX_MESSAGE:
+        message = message[:MAX_MESSAGE] + CUT_SHORT
+    return {"systemMessage": message} if message else {}
 
 
 def _ignore(message: str) -> None:
@@ -527,18 +543,32 @@ def _tool_event(hook: Mapping[str, Any]) -> str:
     return json.dumps({"input": hook.get("tool_input")})
 
 
-def alert_text(rule: Rule, verdict: Verdict, commits: list[str], hook: Mapping[str, Any]) -> str:
-    """The alert for one rule: the rule and its source, what the check found, the commits and the tool call."""
-    heading = FAILED if verdict.outcome == "fail" else UNSURE
+def alert_text(rule: Rule, outcome: str, explanation: str, commits: list[str], hook: Mapping[str, Any]) -> str:
+    """The alert for one rule: the rule and its source, what the check found, the commits and the tool call.
+
+    The check names every file, so its explanation, whose parts are split by
+    "; " and "," as judge_commits writes them, is cut to a few of each.
+    """
+    found = [_few([_cut(entry) for entry in part.split(", ")], ", ") for part in explanation.split("; ")]
     return "\n".join(
         [
-            heading,
+            FAILED if outcome == "fail" else UNSURE,
             f'Rule: "{rule.rule}" ({rule.source})',
-            f"What happened: {verdict.explanation}",
-            f"Commit(s): {', '.join(commit[:12] for commit in commits)}",
+            f"What happened: {_few(found, '; ')}",
+            f"Commit(s): {_few([commit[:12] for commit in commits], ', ')}",
             f"In: {_tool_shown(hook)}",
         ]
     )
+
+
+def _few(entries: list[str], separator: str) -> str:
+    """The first MAX_LISTED of `entries`, then how many more there are."""
+    more = len(entries) - MAX_LISTED
+    return separator.join([*entries[:MAX_LISTED], *([f"and {more} more"] if more > 0 else [])])
+
+
+def _cut(text: str) -> str:
+    return f"{text[:MAX_SHOWN]}{'…' if len(text) > MAX_SHOWN else ''}"
 
 
 def _tool_shown(hook: Mapping[str, Any]) -> str:
@@ -547,7 +577,7 @@ def _tool_shown(hook: Mapping[str, Any]) -> str:
     command = given.get("command") if isinstance(given, dict) else None
     if not isinstance(command, str):
         return tool
-    return f"{tool}: {command[:MAX_SHOWN]}{'…' if len(command) > MAX_SHOWN else ''}"
+    return f"{tool}: {_cut(command)}"
 
 
 def _hidden(given: Any, secrets: list[str]) -> Any:

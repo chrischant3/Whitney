@@ -64,6 +64,8 @@ Commit `.whitney/watch.json` so your team shares the rules. The hooks file, `.cl
 - **"a rule wasn't followed"**: the check found positive evidence, such as a `.env` file in a commit the agent made during that tool call.
 - **"couldn't tell whether a rule was followed"**: the check couldn't judge, and the alert says why. For example, the tool call ran a command that can erase commits (`git reflog expire`), or a committed file was over 5 MiB and wasn't searched.
 
+An alert names up to ten files, commits or reasons in a list and counts the rest. If one message would be over 5,000 characters, the session shows the start of it, and the watcher's terminal shows more.
+
 An alert names the `.env` file and variable whose value was found, never the value. If the tool call's command contains a value, it is shown as `[secret]`.
 
 Commits you make yourself, between the agent's tool calls, are never judged. Commits made before the watcher started aren't either.
@@ -76,7 +78,7 @@ The watcher keeps the checks loaded, so a hook costs a tool call about 30 to 40 
 
 If the watcher isn't running, the hook prints nothing and the tool call goes ahead. The session's start message is the one place that says so.
 
-The hook waits 5 seconds at most. A very large commit, or a `git pull` of thousands, can take the watcher longer. The hook then says the watcher is still checking, and an alert appears in the watcher's terminal only. The next tool call doesn't wait for it.
+The hook waits 5 seconds at most. A very large commit, or a `git pull` of thousands, can take the watcher longer. The hook then says to look in the watcher's terminal, and an alert appears only there. The next tool call doesn't wait for it.
 
 ## The evidence
 

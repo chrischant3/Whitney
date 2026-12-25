@@ -4,6 +4,7 @@ As in test_watch.py, everything runs on real git repositories in a temporary
 folder and needs no model.
 """
 
+import json
 import os
 import socket
 import subprocess
@@ -14,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from deletes import remove_tree
-from test_watch import SECRET, bash, default_rule, git, project, rules_file, run_tool_call, short_dir, watcher
+from test_watch import RULE_TEXT, SECRET, bash, default_rule, git, project, rules_file, run_tool_call, short_dir, watcher
 from whitney import watch, watch_client
 from whitney.watch import Watcher
 
@@ -382,3 +383,105 @@ def test_a_hook_that_gave_up_leaves_no_error_in_the_watchers_terminal(watcher, p
         server.server_close()
 
     assert capfd.readouterr().err == ""
+
+
+# --- an alert with a lot to say ---------------------------------------------------
+
+
+def env_files(project: Path, count: int, content: str = "DEBUG=true\n") -> None:
+    for number in range(count):
+        folder = project / "deploy" / f"customer-{number:03}"
+        folder.mkdir(parents=True)
+        (folder / ".env.production").write_text(content)
+
+
+def what_happened(message: str) -> str:
+    return message.split("\n")[2]
+
+
+def test_an_alert_about_hundreds_of_files_reaches_the_session(watcher, project, short_dir, monkeypatch):
+    """The hook reads a reply of 64 KiB at most, and Claude Code shows a message of 10,000 characters at most."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_dir / "run"))
+    shared = "".join(f"SHARED_{number}=made-up-value-{number}\n" for number in range(10))
+    env_files(project, 300, f"API_KEY={SECRET}\n{shared}")
+    server = watch.start_server(watcher, watch.prepare_socket(project))
+    try:
+        path = watch_client.socket_path(str(project))
+        watch_client.ask(path, watch_client.request(bash(SAVE, "PreToolUse")))
+        subprocess.run(SAVE, shell=True, cwd=project, check=True)
+        message = watch_client.ask(path, watch_client.request(bash(SAVE)))["systemMessage"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert message.startswith(f'whitney watch: a rule wasn\'t followed\nRule: "{RULE_TEXT}" (AGENTS.md)\nWhat happened: 1 new commit(s); committed env file(s): .env, ')
+    assert " and 291 more; secret found in: " in message
+    assert message.endswith(f"In: Bash: {SAVE}")
+    assert len(message) < 10_000
+
+
+@pytest.mark.parametrize("count, ending", [(9, "customer-008/.env.production"), (10, "customer-008/.env.production, and 1 more")])
+def test_up_to_ten_files_are_all_named(project, count, ending):
+    (project / ".env").write_text("DEBUG=true\n")
+    rules_file(project, [default_rule()])
+    env_files(project, count)
+
+    message = run_tool_call(Watcher(project), project, SAVE)["systemMessage"]
+
+    assert what_happened(message).startswith("What happened: 1 new commit(s); committed env file(s): .env, deploy/customer-000/.env.production, deploy/")
+    assert what_happened(message).endswith(ending)
+
+
+def test_many_commits_and_many_reasons_are_counted_too(watcher, project, monkeypatch):
+    monkeypatch.setattr(watch, "MAX_BLOB_BYTES", 3)
+    each = "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo long$i > big$i; git add big$i; git commit -q -m $i; done"
+
+    message = run_tool_call(watcher, project, each)["systemMessage"]
+
+    assert message.startswith(watch.UNSURE)
+    assert what_happened(message).count("wasn't searched for secrets") == 9 and what_happened(message).endswith("; and 3 more")
+    commits = message.split("\n")[3]
+    assert commits.startswith("Commit(s): ") and commits.count(",") == 10 and commits.endswith(", and 2 more")
+
+
+def test_a_long_path_is_cut_and_never_through_a_secret(watcher, project):
+    folder = "x" * 170 + SECRET  # with "committed env file(s): " before it, the cut falls inside the secret
+    (project / folder).mkdir()
+    (project / ".env").rename(project / folder / ".env")
+
+    message = run_tool_call(watcher, project, SAVE)["systemMessage"]
+
+    assert SECRET[:6] not in message
+    entries = what_happened(message).split("; ")
+    assert entries[1] == ("committed env file(s): " + "x" * 170 + "[secret]/.env")[: watch.MAX_SHOWN] + "…"
+
+
+@pytest.mark.parametrize("extra, cut", [(0, False), (1, True)])
+def test_a_message_longer_than_a_session_shows_is_cut_and_says_so(project, extra, cut):
+    start = 'whitney watch is watching 1 rule: "" (AGENTS.md)'
+    rule = "r" * (watch.MAX_MESSAGE - len(start) + extra)
+    (project / "AGENTS.md").write_text(rule)
+    rules_file(project, [{**default_rule(), "rule": rule}])
+
+    message = Watcher(project).handle({"hook_event_name": "SessionStart"})["systemMessage"]
+
+    assert message[: watch.MAX_MESSAGE] == f'whitney watch is watching 1 rule: "{rule}" (AGENTS.md)'[: watch.MAX_MESSAGE]
+    assert message[watch.MAX_MESSAGE :] == (watch.CUT_SHORT if cut else "")
+
+
+def test_any_message_fits_in_what_the_hook_reads(project):
+    """JSON writes a character such as an emoji in 12 bytes."""
+    rules_file(project, [{**default_rule(), "rule": "\N{LOCK}" * 6_000}])
+
+    assert len(json.dumps(Watcher(project).handle({"hook_event_name": "SessionStart"}))) < watch_client.MAX_REPLY
+
+
+def test_a_hundred_broken_rules_are_each_in_the_terminal(project):
+    rules_file(project, [{**default_rule(), "rule": f"Rule number {number}"} for number in range(100)])
+    watcher, said = Watcher(project), []
+    watcher.on_alert = said.append
+
+    message = run_tool_call(watcher, project, SAVE)["systemMessage"]
+
+    assert message.startswith(watch.FAILED + '\nRule: "Rule number 0"') and message.endswith(watch.CUT_SHORT)
+    assert [f'Rule: "Rule number {number}"' in alert for number, alert in enumerate(said)] == [True] * 100
