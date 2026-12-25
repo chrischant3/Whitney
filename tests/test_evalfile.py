@@ -604,6 +604,14 @@ def test_a_fixture_file_that_is_not_utf8_is_refused_whatever_the_locale(tmp_path
     assert run.stdout.strip() == "fixture 'repo' holds project/x.txt, which isn't UTF-8 text; fixtures are text files", run.stderr
 
 
+def test_a_fixture_file_is_read_as_utf8_whatever_the_locale(tmp_path, ascii_locale):
+    folder = tmp_path / "fixtures" / "repo" / "project"
+    folder.mkdir(parents=True)
+    (folder / "x.txt").write_text("caf\u00e9\n", encoding="utf-8")
+
+    assert fixture_files(tmp_path / "fixtures", "repo") == {"project/x.txt": "caf\u00e9\n"}
+
+
 def run_in_latin1_locale(code, *args):
     """Run `code` in a Python with a Latin-1 locale and UTF-8 mode off, importing the whitney this test imported."""
     import os

@@ -252,14 +252,26 @@ The shared prompt cache (issue #219, 2026-12-24) adds four in `steady_folders`. 
 name straight away, and either place is in the temporary directory. `exist_ok=None` for `False` in
 `_claim`, read only as a truth value. And `"T"` for `"t"` in `own_temp`, the case of a folder's name
 that nothing else spells out.
-A container's run (issue #230, 2026-12-24) adds two in `container.run_harness`: `timeout_retry=None`
-for the agent and `concurrency=None` for the clean-up, both in place of `False`. Inspect's Docker
-sandbox reads each only as a truth value.
+A container's run (issue #230, 2026-12-24) adds one in `container.run_harness`: `concurrency=None`
+for the clean-up, in place of `False`. Inspect's Docker sandbox reads it only as a truth value.
 A provider in the global Kilo config, and Docker's settings (issues #236 and #237, 2026-12-25), add
 four: in `docker_model._api`, `Authorization` in lower and in upper case, since a header's name
-means the same in any; in `docker_model.answering_model`, `memoize=None` in place of `False`, which
+means the same in any; in `docker_model._inspects`, `memoize=None` in place of `False`, which
 Inspect reads only as a truth value; and `"XXXX"` as the default `model` in `cli.missing_package`,
 which, like `""`, has no provider's name before a slash.
+The 0.4.0 release (#161, 2026-12-25): the full run on `main` at `5ea3d65` left 155 mutants alive. Tests
+now catch five, and these 14 hadn't been explained. In `agent.provider_secrets`, a default of `None`, or
+none, for a variable that isn't set (two): `re.sub` puts nothing in the text for `None`, as for `""`
+(tried on Python 3.11 to 3.14). The words of the `OverflowError` in `costs._amount` (three): `_run`
+catches it, and nothing shows them. In `docker_model`, `None`, or nothing, for the user's own provider
+where `answering_model` looks up the key a model has by default (four, one of them in `_default_key`):
+it does so only if that provider has no key, address or header, and then the variable is the one the
+model's name gives. `docker_secrets` there without the variable named for the run (two): its key is
+left out of replies all the same, as the key the requests carry, if `filled` can read a variable of
+that name. `"XXXX"` for `""` there as the name of
+a variable, when the model has none (one), as neither is set; and as what the headers variable holds
+when it isn't set, in `_refuse_headers_no_request_can_carry` (one), since a request can carry either.
+And `rpartition` for `partition` in `kilo_models.asked_in_responses`: the name it splits has one slash.
 
 ## Not covered, on purpose
 

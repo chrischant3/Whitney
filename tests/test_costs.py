@@ -70,6 +70,10 @@ def test_a_run_with_no_usable_figure_has_no_cost(text):
     assert run_cost(text) is None
 
 
+def test_a_figure_is_read_up_to_the_most_that_a_run_can_cost():
+    assert run_cost(stream(result(1e12))) == 1e12
+
+
 def test_a_line_that_isnt_json_doesnt_hide_the_cost_after_it():
     assert run_cost("a warning from the harness\n" + stream(step(0.02))) == 0.02
 

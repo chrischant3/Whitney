@@ -426,6 +426,15 @@ def test_an_address_given_with_base_url_which_the_log_names_anyway_is_kept_in_an
         ask("company/model-a", base_url=proxy.url)
 
 
+def test_an_error_keeps_words_that_only_match_something_short_in_the_config(kilo_config, proxy):
+    """The address's path is `/v1`, and `unused` is the README's key for a proxy that takes its key in a header."""
+    kilo_config(company=company(proxy.url))
+    proxy.replies.append((400, "application/json", b'{"error": {"message": "Call /v1/responses for this model; n is unused"}}'))
+
+    with pytest.raises(Exception, match="Call /v1/responses for this model; n is unused"):
+        ask("company/model-a")
+
+
 def test_an_answer_keeps_its_own_words_and_numbers_where_a_setting_is_like_them(kilo_config, proxy):
     """`not-needed` is what some servers have their users set as a key, and an account's number can be part of the time of a reply."""
     headers = {
@@ -729,7 +738,7 @@ def test_a_provider_the_config_says_nothing_about_connecting_to_is_left_to_inspe
     (company("https://p.example.com/{env:COMPANY_LLM_KEY}/v1"), {}, "company's address in your global Kilo config has a user, password or key in it"),
     (company(), {"COMPANY_LLM_KEY": "a-key\nof-two-lines"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
     (company(), {"COMPANY_LLM_KEY": "a-key-of-us\u00e9rs"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
-    (company(options={"baseURL": "https://p.example.com/v1", "apiKey": "a-key\nof-two-lines"}), {}, "a key, header or address in your global Kilo config has a line break in it"),
+    (company(options={"baseURL": "https://p.example.com/v1", "apiKey": "a-key\nof-two-lines"}), {}, "a key, header or address in your global Kilo config has a line break in it, or another character that a request can't carry\n"),
     (company(options={"baseURL": "https://p.example.com/v1", "headers": {"x-key": "a-key\nof-two-lines"}}), {}, "a key, header or address in your global Kilo config has a line break in it"),
     (company(options={"baseURL": "https://p.example.com/v1", "authToken": "t", "queryParams": {"v": "1"}}), {}, "can't send company's authToken, queryParams from your global Kilo config. Run it locally."),
     (company(options={"baseURL": "https://p.example.com/v1", "organization": "o", "project": "p"}), {}, "can't send company's organization, project from"),
