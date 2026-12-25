@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from phase_times import pytest_report_teststatus, pytest_sessionstart, pytest_unconfigure
+from phase_times import pytest_report_teststatus, pytest_runtest_logreport, pytest_sessionstart, pytest_unconfigure
 import deletes
 import mutmut_runs
 from deletes import pytest_runtest_protocol, remove_tree  # the hook turns the delete guard on around each test

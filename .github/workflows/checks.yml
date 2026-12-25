@@ -64,7 +64,13 @@ jobs:
 
       # Mutation runs in the jobs below, so this run's "mutation testing: skipped" warning is expected here.
       - name: check.py task, without mutation
+        env:
+          FAILED_TESTS: ${{ runner.temp }}/failed.txt
         run: .venv/bin/python scripts/check.py task --skip-mutation 2>&1 | tee check.log; exit "${PIPESTATUS[0]}"
+
+      - name: Say which tests failed (measuring branch only)
+        if: always()
+        run: cat "$RUNNER_TEMP/failed.txt" || echo "none"
 
       # Shows `--junit` in a real job: tests/data/junit/example's fake `kilo` calls no model and gives one
       # passing, one failing and one inconclusive scenario, so `whitney run` must exit 1 (the gate failed).

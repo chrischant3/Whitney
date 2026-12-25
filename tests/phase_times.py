@@ -26,3 +26,10 @@ def pytest_unconfigure(config):
             file.write(json.dumps([phase, config._started, time.time(), len(_tests)]) + "\n")
         if _tests:
             (config.rootpath / f"times-{phase}.json").write_text(json.dumps(_tests))
+
+
+def pytest_runtest_logreport(report):
+    """Which tests failed, and why: check.py prints only how many."""
+    if report.failed and os.environ.get("FAILED_TESTS") and "PYTEST_XDIST_WORKER" not in os.environ:
+        with open(os.environ["FAILED_TESTS"], "a") as file:
+            file.write(f"=== {report.nodeid} ({report.when})\n{report.longreprtext[-3000:]}\n")
