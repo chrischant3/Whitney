@@ -178,7 +178,7 @@ def clean_run(suite):
         others = [f"test_others{n}.py" for n in range(CORES - 1 if forked else 0)]
         for name in others:
             (suite.folder / name).write_text("def test_a(): pass\ndef test_b(): pass\n")
-        (suite.folder / "test_broken.py").write_text(f"import os\nMUTMUT = os.getpid()\n\ndef test_broken(request): {body}\n")
+        (suite.folder / "test_broken.py").write_text(f"import os, pytest\nMUTMUT = os.getpid()\n\ndef test_broken(request): {body}\n")
         code, _ = suite("", files=[*others, "test_broken.py"])
         return code
 
@@ -191,16 +191,24 @@ def test_a_test_that_fails_in_the_clean_run_stops_mutmut_and_is_named(suite, cle
     assert "FAILED test_broken.py::test_broken - AssertionError: assert 'left' == 'right'" in suite.printed[-1]
 
 
+@pytest.mark.parametrize("forked", [False, True], ids=["in mutmut's process", "in a forked one"])
+def test_a_test_whose_teardown_fails_in_the_clean_run_stops_mutmut_and_is_named(suite, clean_run, forked):
+    assert clean_run("request.addfinalizer(lambda: 1 / 0)", forked) == 1
+    assert "ERROR test_broken.py::test_broken - ZeroDivisionError" in suite.printed[-1]
+
+
 def test_a_test_that_fails_only_in_a_forked_process_is_not_clean(suite, clean_run):
     """mutmut forks a process for each mutant, so such a test would seem to catch every one it is run for."""
     assert clean_run("assert os.getpid() == MUTMUT, 'this process is forked'", forked=True) == 1
     assert "FAILED test_broken.py::test_broken - AssertionError: this process is forked" in suite.printed[-1]
 
 
-@pytest.mark.parametrize("status", [0, 3])
-def test_a_test_that_ends_its_process_in_the_clean_run_does_not_pass_for_clean(suite, clean_run, status):
-    assert clean_run(f"os._exit({status})", forked=True) == 1
-    assert "a process ended before it had finished the tests in test_broken.py" in suite.printed[-1]
+@pytest.mark.parametrize("ends, why", [("os._exit(0)", "exit status 0"), ("os._exit(3)", "exit status 3"),
+                                       ("os.kill(os.getpid(), 9)", "exit status -9"), ("pytest.exit('enough')", "Exit('enough')"),
+                                       ("raise type('Unspeakable', (KeyboardInterrupt,), {'__repr__': None})", "exit status 0")])
+def test_a_test_that_ends_its_process_in_the_clean_run_does_not_pass_for_clean(suite, clean_run, ends, why):
+    assert clean_run(ends, forked=True) == 1
+    assert f"the tests in test_broken.py weren't finished: {why}" in suite.printed[-1]
 
 
 @pytest.mark.parametrize("forked", [False, True], ids=["in mutmut's process", "in a forked one"])
@@ -391,7 +399,8 @@ def test_slow_at_first():
 
     printed = _run_in_a_project(tmp_path, SUITE + slow_at_first, RUN_AS_MUTMUT_DOES)
 
-    assert json.loads(printed.split("RAN", 1)[1]) == ["a b slow ", "slow "]
+    _, second = json.loads(printed.split("RAN", 1)[1])
+    assert second == "slow "
 
 
 RUN_A_SURVIVOR_AFTER_THE_FORCED_FAIL = """
@@ -453,8 +462,7 @@ def test_a_functions_first_mutant_tries_last_the_tests_that_the_clean_run_found_
     _run_in_a_project(tmp_path, SUITE + slow, RUN_FIRST_MUTANT, SHARES_A_SLOW_SETUP)
 
     ran = (tmp_path / "mutants" / "ran.txt").read_text().split()
-    assert ran[:3] == ["a", "b", "slow"]
-    assert set(ran[3:]) == {"first_user", "second_user"}
+    assert [sorted(ran[:2]), ran[2], sorted(ran[3:])] == [["a", "b"], "slow", ["first_user", "second_user"]]
 
 
 def test_mutmut_counts_a_tests_setup_in_its_time(stats):

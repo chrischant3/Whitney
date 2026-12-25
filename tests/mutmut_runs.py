@@ -131,17 +131,16 @@ def pytest_runtestloop(session) -> bool | None:
     try:
         run_tests_in_turn(session)
     finally:
-        for child, _, _ in forked:
-            os.waitpid(child, 0)
+        ended = {child: os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) for child, _, _ in forked}
     hook = session.config.hook
-    for _, share, found in forked:
+    for child, share, found in forked:
         found.seek(0)
-        written = found.read()
-        if not written:
+        outcome = json.loads(found.read() or f'"exit status {ended[child]}"')
+        if isinstance(outcome, str):
             files = ", ".join(sorted({test.path.name for test in share}))
-            session.shouldfail = f"a process ended before it had finished the tests in {files}"
+            session.shouldfail = f"the tests in {files} weren't finished: {outcome}"  # check.py shows only the end of it
             raise session.Failed(session.shouldfail)
-        failures, usual = json.loads(written)
+        failures, usual = outcome
         _usual.update(usual)
         for failure in failures:
             report = hook.pytest_report_from_serializable(config=session.config, data=failure)
@@ -171,23 +170,27 @@ def _shares(items) -> list[list]:
 def _run_share(session, share, found) -> NoReturn:
     """Run some of the tests in this forked process, write down which failed and how long each took, and end the process.
 
-    It writes only at the end, even if none failed, so an empty file means that it never got there.
+    It writes only at the end, even if none failed, or why it stopped: an empty file means that it never got there.
     """
     try:
-        capture = session.config.pluginmanager.getplugin("capturemanager")
-        capture.stop_global_capturing()  # the file it captures into is shared with the other processes
-        capture.start_global_capturing()
-        session.items = share
         try:
-            run_tests_in_turn(session)
-        except session.Failed:  # mutmut asks for a stop at the first failure; any other stop has tests left to run
-            if not _failed:
-                raise
-        to_data = session.config.hook.pytest_report_to_serializable
-        json.dump([[to_data(config=session.config, report=report) for report in _failed], _usual], found)
+            capture = session.config.pluginmanager.getplugin("capturemanager")
+            capture.stop_global_capturing()  # the file it captures into is shared with the other processes
+            capture.start_global_capturing()
+            session.items = share
+            try:
+                run_tests_in_turn(session)
+            except session.Failed:  # mutmut asks for a stop at the first failure; any other stop has tests left to run
+                if not _failed:
+                    raise
+            to_data = session.config.hook.pytest_report_to_serializable
+            outcome = json.dumps([[to_data(config=session.config, report=report) for report in _failed], _usual])
+        except BaseException as error:
+            outcome = json.dumps(repr(error))
+        found.write(outcome)
         found.flush()
     finally:
-        os._exit(0)
+        os._exit(0)  # whatever happened: past here is the rest of mutmut's run, which is for its own process alone
 
 
 def pytest_runtest_logreport(report) -> None:
