@@ -205,7 +205,7 @@ Optional extras, installed the same way (`pip install -e ".[dev,ifevalcode,harbo
 | Extra | Needed for |
 |---|---|
 | `ifevalcode` | the `ifevalcode` eval (inspect_evals' IFEvalCode scorer) |
-| `harbor` | the `bigcodebench_hard_complete` eval (Harbor tasks) |
+| `harbor` | the `bigcodebench_hard_complete` eval (Harbor tasks); it needs Python 3.12 or later |
 | `gateway` | `--execution docker`, for either target (Inspect's Kilo Gateway provider, and its bridge's `openai` and `anthropic` formats) |
 
 For CI, or any run whose results you need to reproduce, install every dependency at the versions and hashes in `requirements.lock` instead, then Whitney itself. If `whitney run` stops with a `ModuleNotFoundError`, the plain install picked a version that doesn't fit; this one fixes it:
@@ -214,6 +214,8 @@ For CI, or any run whose results you need to reproduce, install every dependency
 pip install --require-hashes -r requirements.lock
 pip install --no-deps -e .
 ```
+
+The lock needs Python 3.13 or later: some of the versions in it don't support 3.11 or 3.12. On those, use the plain install above.
 
 Installing gives you the `whitney` command; `whitney --version` prints the installed version. In a clone installed before the command existed, run `pip install --no-deps -e .` again to get it.
 
@@ -435,7 +437,7 @@ On Kilo 7.10.0 or later, use `--model anthropic/claude-haiku-4-5 --api-key-env A
 
 ```bash
 # Free: unit tests and template checks (no model, no Docker). The unit tests need every extra, so
-# install from requirements.lock first (Setup, "1. Install").
+# install from requirements.lock first, on Python 3.13 or later (Setup, "1. Install").
 pytest -q
 python -m whitney.static_checks
 

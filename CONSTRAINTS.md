@@ -270,7 +270,7 @@ which, like `""`, has no provider's name before a slash.
 ## How to run
 
 ```bash
-pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # every extra; gitleaks and osv-scanner via brew
+pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # every extra, on Python 3.13 or later; gitleaks and osv-scanner via brew
 python scripts/check.py fast       # after an edit, a few seconds
 python scripts/check.py task --skip-mutation   # before handing work back: the tests, coverage and changed-line coverage; mutation testing is left to CI (below)
 python scripts/check.py task       # the same with mutation of the touched functions, as CI runs it on every pull request; not run locally
@@ -289,7 +289,9 @@ repository. Every pull request into main gets `check.py task`
 run's mutmut results, so it mutates only the functions the diff touches, and reruns the mutants
 that run left alive. Its mutants are dealt out to four jobs that run side by side, beside
 the tests (`check.py mutation-shard`); the `check.py task` job, the required check, merges
-their results and judges them as one run would (`check.py mutation-merge`, #161). Mutation testing runs only in CI (Christopher, 2026-12-18, #151):
+their results and judges them as one run would (`check.py mutation-merge`, #161). That job also needs
+the suite to pass on Python 3.11, the oldest Whitney supports, with a plain install and without
+`tests/test_harbor_tasks.py`, since the `harbor` extra needs 3.12. Mutation testing runs only in CI (Christopher, 2026-12-18, #151):
 on a laptop it competes with every other agent for the cores. Read a pull
 request's mutation result with `gh run view <id> --log | grep -E '\[(warn|pass|fail)\]'`,
 and fix a shortfall before the pull request leaves draft.
