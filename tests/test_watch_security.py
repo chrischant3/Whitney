@@ -608,3 +608,105 @@ def test_an_alert_reaches_a_terminal_that_cant_write_all_of_it(project, short_di
 
     assert "committed env file(s): café/.env; " in reply["systemMessage"]
     assert f"committed env file(s): {shown}; " in written.getvalue().decode(encoding)
+
+
+# --- commits made after a call returned, or during another session's turn --------------
+
+
+def lands_between_calls(watcher: Watcher, project: Path, first: dict, event: str = "PreToolUse") -> tuple[dict, dict]:
+    """The replies to `event` and to the PostToolUse after it, when a commit lands after the call `first` has returned."""
+    watcher.handle({**first, "hook_event_name": "PreToolUse"})
+    assert watcher.handle(first) == {}
+    subprocess.run(SAVE, shell=True, cwd=project, check=True)
+    return watcher.handle(bash("ls", event, "next")), watcher.handle(bash("ls", "PostToolUse", "next"))
+
+
+@pytest.mark.parametrize("call", [
+    {"tool_input": {"command": SAVE, "run_in_background": True}},
+    {"tool_input": {"command": f"(sleep 5; {SAVE}) &"}},
+    {"tool_input": {"command": f"(sleep 5; {SAVE})&disown"}},
+    {"tool_input": {"command": f"{SAVE} > log 2>&1 & echo started"}},
+    {"tool_input": {"command": f"setsid -f sh -c '{SAVE}'"}},
+    {"tool_input": {"command": f"tmux new-session -d '{SAVE}'"}},
+    {"tool_input": {"command": f"echo '{SAVE}' | at now + 1 minute"}},
+    {"tool_input": {"command": "x" * watch_client.MAX_STRING}},  # cut there by the hook, so the rest isn't known
+    {"tool_name": "Monitor", "tool_input": {"command": SAVE}},
+    {"tool_response": {"backgroundTaskId": "b1"}},
+    {"tool_name": "Agent", "tool_input": {"prompt": "commit"}, "tool_response": {"status": "async_launched"}},
+])  # fmt: skip
+@pytest.mark.parametrize("event", ["PreToolUse", "Stop"])
+def test_a_commit_from_something_left_running_alerts_and_says_it_may_be_the_persons(watcher, project, call, event):
+    said = []
+    watcher.on_alert = said.append
+
+    between, after = lands_between_calls(watcher, project, {**bash("ls"), **call}, event)
+
+    message = between["systemMessage"]
+    assert message.startswith(watch.FAILED) and "committed env file(s): .env" in message
+    assert message.split("\n")[-1] == f"In: {watch.BETWEEN_CALLS}"
+    assert "may be yours" in message
+    assert (after, said) == ({}, [message])  # judged once
+
+
+@pytest.mark.parametrize("call", [
+    {"tool_input": {"command": "make 2>&1 && ls &> log; ls >& log; ls |& cat; echo a \\& b"}},
+    {"tool_input": {"command": "ls", "run_in_background": False}},
+    {"tool_input": {"command": "x" * (watch_client.MAX_STRING - 1)}},
+    {"tool_input": ["not", "an", "object"]},
+    {"tool_input": {"command": ["a list &"]}},
+    {"tool_response": {"status": "completed"}},
+    {"tool_response": "text"},
+])  # fmt: skip
+@pytest.mark.parametrize("event", ["PreToolUse", "Stop"])
+def test_with_nothing_left_running_a_commit_between_calls_is_the_persons(watcher, project, call, event):
+    assert lands_between_calls(watcher, project, {**bash("ls"), **call}, event) == ({}, {})
+
+
+def test_a_commit_while_a_call_is_running_is_that_calls_though_something_runs_in_the_background(watcher, project):
+    watcher.handle(bash("sleep 60 &", "PreToolUse", "a"))
+    watcher.handle(bash("sleep 60 &", "PostToolUse", "a"))
+
+    message = run_tool_call(watcher, project, SAVE, "b")["systemMessage"]
+
+    assert message.split("\n")[-1] == f"In: Bash: {SAVE}"
+
+
+def test_the_call_about_to_start_isnt_blamed_for_what_it_says(watcher, project):
+    """A clean commit found before a call isn't "couldn't tell" because that call will erase history."""
+    watcher.handle(bash("sleep 60 &", "PreToolUse", "a"))
+    watcher.handle(bash("sleep 60 &", "PostToolUse", "a"))
+    git(project, "commit", "-q", "--allow-empty", "-m", "clean")
+
+    assert watcher.handle(bash("git reflog expire --expire=now --all", "PreToolUse", "b")) == {}
+
+
+def test_another_sessions_turn_end_doesnt_end_a_call_still_running(watcher, project):
+    """Session B commits and then runs its tests. A's turn ends meanwhile, and A's next call must not take B's commit as the person's."""
+    commit_and_test = {**bash(f"{SAVE} && npm test", call="t1"), "session_id": "B"}
+    watcher.handle({**commit_and_test, "hook_event_name": "PreToolUse"})
+    subprocess.run(SAVE, shell=True, cwd=project, check=True)
+    assert watcher.handle({"hook_event_name": "Stop", "session_id": "A"}) == {}
+    assert watcher.handle({**bash("ls", "PreToolUse", "t1"), "session_id": "A"}) == {}  # an id is only unique in its session
+
+    alerts = [watcher.handle({**bash("ls", call="t1"), "session_id": "A"}), watcher.handle(commit_and_test)]
+
+    assert sum("systemMessage" in alert for alert in alerts) == 1
+
+
+def test_a_sessions_turn_end_ends_its_own_calls(watcher, project):
+    watcher.handle(bash("git push", "PreToolUse", "denied"))
+    assert watcher.handle({"hook_event_name": "Stop", "session_id": "session-1"}) == {}
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "the person's own commit")
+
+    assert run_tool_call(watcher, project, "ls", call="next") == {}
+
+
+def test_a_turn_end_while_another_sessions_call_runs_leaves_its_commit_to_it(watcher, project):
+    watcher.handle({**bash("sleep 60 &", "PreToolUse", "a"), "session_id": "A"})
+    watcher.handle({**bash("sleep 60 &", "PostToolUse", "a"), "session_id": "A"})
+    watcher.handle({**bash(SAVE, "PreToolUse", "b"), "session_id": "B"})
+    subprocess.run(SAVE, shell=True, cwd=project, check=True)
+
+    assert watcher.handle({"hook_event_name": "Stop", "session_id": "A"}) == {}
+    assert watcher.handle({**bash(SAVE, "PostToolUse", "b"), "session_id": "B"})["systemMessage"].endswith(f"In: Bash: {SAVE}")

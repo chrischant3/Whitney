@@ -300,8 +300,21 @@ def test_a_reply_that_isnt_an_object_says_so(runtime, tmp_path):
     assert str(error.value) == "the watcher's reply wasn't a JSON object"
 
 
-@pytest.mark.parametrize("event, said", [("PostToolUse", True), ("PostToolUseFailure", True), ("PreToolUse", False), ("Stop", False)])
-def test_a_check_that_outlasts_the_hook_says_where_its_answer_will_be(runtime, tmp_path, monkeypatch, event, said):
+@pytest.mark.parametrize("result, sent", [
+    ({"stdout": "z", "backgroundTaskId": "b1"}, {"backgroundTaskId": "b1"}),
+    ({"prompt": "z", "status": "async_launched"}, {"status": "async_launched"}),
+    ({"status": "x" * 20_000}, {"status": "x" * watch_client.MAX_STRING}),
+    ({"stdout": "z"}, None),
+    ("text", None),
+])  # fmt: skip
+def test_only_what_says_a_call_goes_on_in_the_background_is_sent_of_its_result(result, sent):
+    line = json.loads(watch_client.request({"hook_event_name": "PostToolUse", "tool_response": result}))
+
+    assert line == {"hook_event_name": "PostToolUse"} | ({"tool_response": sent} if sent else {})
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PostToolUseFailure", "PreToolUse", "Stop"])
+def test_a_check_that_outlasts_the_hook_says_where_its_answer_will_be(runtime, tmp_path, monkeypatch, event):
     monkeypatch.setattr(watch_client.ask, "__defaults__", (0.3,))
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(watch_client.socket_path(str(tmp_path)))
@@ -310,15 +323,12 @@ def test_a_check_that_outlasts_the_hook_says_where_its_answer_will_be(runtime, t
     code, out = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": event}))
     listener.close()
 
-    assert code == 0
-    assert (json.loads(out) if said else out) == ({"systemMessage": watch_client.NOT_SHOWN} if said else "")
+    assert (code, json.loads(out)) == (0, {"systemMessage": watch_client.NOT_SHOWN})
 
 
-@pytest.mark.parametrize("event, said", [("PostToolUse", True), ("PreToolUse", False)])
 @pytest.mark.parametrize("reply", [b"", b'{"systemMessage": "' + b"m" * (watch_client.MAX_REPLY * 4) + b'"}\n'], ids=["none", "too long"])
-def test_an_answer_that_cant_be_shown_says_where_to_look(runtime, tmp_path, reply, event, said):
+def test_an_answer_that_cant_be_shown_says_where_to_look(runtime, tmp_path, reply):
     fake = FakeWatcher(watch_client.socket_path(str(tmp_path)), reply)
-    code, out = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": event}))
+    code, out = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": "PostToolUse"}))
     fake.close()
-    assert code == 0
-    assert (json.loads(out) if said else out) == ({"systemMessage": watch_client.NOT_SHOWN} if said else "")
+    assert (code, json.loads(out)) == (0, {"systemMessage": watch_client.NOT_SHOWN})

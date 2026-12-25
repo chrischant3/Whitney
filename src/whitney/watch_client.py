@@ -14,8 +14,8 @@ to the person, not to the model (code.claude.com/docs/en/hooks, read
 2026-11-15), and this hook prints no other field, so it never steers the agent.
 It always exits 0, and prints nothing on any failure but two: at SessionStart,
 when no watcher answers, it says so, so nobody believes they are watched when
-they aren't; and after a tool call, when the watcher is running but its answer
-came too late or can't be read, it says where the answer is.
+they aren't; and when the watcher is running but its answer comes too late or
+can't be read, it says to look in the watcher's terminal.
 
     python watch_client.py --project <dir>     # hook JSON on stdin
 """
@@ -37,14 +37,15 @@ MAX_REPLY = 64 * 1024
 MAX_SOCKET_PATH = 100
 # The hook fields the watcher reads.
 FIELDS = ("hook_event_name", "session_id", "tool_name", "tool_input", "tool_use_id")
-# The events after which the watcher judges what a tool call committed.
-FINISHED = ("PostToolUse", "PostToolUseFailure")
+# The fields of a call's result it reads, which say that a command or a subagent goes on in the background
+# (code.claude.com/docs/en/agent-sdk/typescript, "Tool Output Types", read 2026-12-25). Nothing else of a result is sent.
+RESULT_FIELDS = ("backgroundTaskId", "status")
 NOT_RUNNING = (
     "whitney watch isn't running for this project, so its rules aren't being watched. "
     "Start it with: whitney watch --project {project}"
 )
 NOT_SHOWN = (
-    "whitney watch can't show here what it found in this tool call: it took too long, or there was too much to say. "
+    "whitney watch can't show here what it found: it took too long, or there was too much to say. "
     "Look in its own terminal."
 )
 
@@ -86,8 +87,11 @@ def trimmed(value):
 
 
 def request(hook: dict) -> bytes:
-    """The line sent to the watcher: the hook's FIELDS, trimmed."""
-    return json.dumps({key: trimmed(hook[key]) for key in FIELDS if key in hook}).encode() + b"\n"
+    """The line sent to the watcher: the hook's FIELDS, trimmed, and RESULT_FIELDS of the call's result."""
+    sent = {key: trimmed(hook[key]) for key in FIELDS if key in hook}
+    result = hook.get("tool_response")
+    told = {key: trimmed(result[key]) for key in RESULT_FIELDS if key in result} if isinstance(result, dict) else {}
+    return json.dumps(sent | ({"tool_response": told} if told else {})).encode() + b"\n"
 
 
 def ask(path: str, line: bytes, timeout: float = TIMEOUT) -> dict:
@@ -138,7 +142,7 @@ def main(argv: list[str], stdin, stdout) -> int:
         event, said = hook.get("hook_event_name"), ""
         if event == "SessionStart":
             said = NOT_RUNNING.format(project=project)
-        elif event in FINISHED and isinstance(error, (TimeoutError, ValueError)):
+        elif event and isinstance(error, (TimeoutError, ValueError)):
             said = NOT_SHOWN
         printed = output({"systemMessage": said})
     if printed:

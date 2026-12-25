@@ -16,7 +16,9 @@ How it fits together:
   imported the checks, listening on a Unix socket in a folder only this user
   can open. The hook client hands it each event and prints its reply.
 - At PreToolUse, with no other tool call running, commits that appeared since
-  the last call are taken as the person's own and never judged. At
+  the last call are taken as the person's own and never judged, unless
+  something the agent left running may have made them: then they are judged,
+  and the alert says the commit may be the person's. At
   PostToolUse, or PostToolUseFailure for a call that failed, commits that
   appeared during the call are judged against every
   rule, and an alert comes back as the hook's systemMessage, which Claude Code
@@ -30,8 +32,9 @@ check found and in which tool call, and never holds a secret's value.
 
 Known limits: a commit no ref or reflog reaches (git commit-tree with no
 update-ref) isn't seen; a commit the person makes while a tool call is running
-is judged as the agent's; Unix only (the socket); Claude Code only (Kilo is
-the next step, through a plugin).
+is judged as the agent's; a commit from something a script left running, where
+the tool call doesn't show it (_left_running), is taken as the person's; Unix
+only (the socket); Claude Code only (Kilo is the next step, through a plugin).
 """
 
 import contextlib
@@ -76,7 +79,7 @@ HOOK_TIMEOUT = 10
 HOOK_EVENTS = ("SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop")
 # Events whose hook entry has no matcher: they aren't about a tool.
 NO_MATCHER = ("SessionStart", "Stop")
-FINISHED = watch_client.FINISHED
+FINISHED = ("PostToolUse", "PostToolUseFailure")
 # A call still running after this many seconds is taken to have ended without a PostToolUse (a denied call).
 IN_FLIGHT_SECONDS = 600
 # Past this many seconds the hook of a PreToolUse may have given up waiting, so its call may be running by now.
@@ -96,6 +99,9 @@ KEY_MARKER = re.compile(r"""['"`]?-----(?:BEGIN|END) [^-]*-----""")
 MAX_BLOB_BYTES = 5 * 1024 * 1024
 # How many committed files are read into memory at a time.
 SEARCHED_TOGETHER = 50
+# What in a shell command can leave something running after it returns: a lone `&`, or a command that starts
+# another in a session of its own or at a later time.
+BACKGROUND = re.compile(r"(?<![&<>|\\])&(?![&>])|\b(?:setsid|coproc|systemd-run|tmux|crontab)\b|\bscreen\s+-|\bat\s+(?:now\b|-[ft]\s)")
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
 # A folder that changed less than this long ago is listed again at the next call: a file system's clock can
 # tick every two seconds, so a second change can leave the same time.
@@ -114,6 +120,8 @@ CUT_SHORT = "\n(Cut short here: the watcher's terminal shows more.)"
 MAX_REQUEST = 1024 * 1024
 FAILED = "whitney watch: a rule wasn't followed"
 UNSURE = "whitney watch: couldn't tell whether a rule was followed"
+# Where an alert says a commit was made, if it was no tool call.
+BETWEEN_CALLS = "the time between two tool calls. Something the agent started may still have been running then, or the commit may be yours."
 
 
 class WatchError(Exception):
@@ -431,7 +439,8 @@ class Watcher:
         self.rules = load_rules(self.project) if rules is None else rules
         self.repo = Repo(self.project)
         self.lock = threading.Lock()
-        self.in_flight: dict[str, float] = {}
+        self.in_flight: dict[tuple[str, str], float] = {}  # the session and id of each call still running, and when it began
+        self.left_running = False  # whether a call has started something that can outlast it; nothing says when that ends
         self.known = self.repo.commits()
         self.seen = self.repo.fingerprint()
         self.secrets: dict[str, str] = {}  # each value seen in a .env-style file since the watcher started, and where
@@ -447,17 +456,16 @@ class Watcher:
         try:
             if event == "SessionStart":
                 return _reply(self.watching())
+            new: set[str] = set()
             with self.lock:
-                if event == "Stop":
-                    self.in_flight.clear()
-                if event == "PreToolUse":
-                    self._starting(hook, arrived)
-                if event not in FINISHED:
-                    return {}
-                self.in_flight.pop(str(hook.get("tool_use_id")), None)
-                new = self._new_commits()
-                self.known |= new
-            return _reply(self._judge(sorted(new), hook)) if new else {}
+                if event in FINISHED:
+                    self.in_flight.pop(_call(hook), None)
+                    self.left_running = self.left_running or _left_running(hook)
+                    new = self._new_commits()
+                    self.known |= new
+                elif event in ("PreToolUse", "Stop"):
+                    new = self._between_calls(hook, arrived)
+            return _reply(self._judge(sorted(new), hook if event in FINISHED else None)) if new else {}
         except WatchError as error:
             failure = str(error)
         except Exception as error:  # any other failure is said, never swallowed: a silent watcher looks like a clean one
@@ -471,18 +479,28 @@ class Watcher:
         with contextlib.suppress(Exception):
             self.on_alert(message)
 
-    def _starting(self, hook: Mapping[str, Any], arrived: float) -> None:
-        """Note the tool call of a PreToolUse that `arrived` then, taking the commits before it as the person's own if no other call is running."""
-        now = time.monotonic()
-        self.in_flight = {call: at for call, at in self.in_flight.items() if now - at <= IN_FLIGHT_SECONDS}
+    def _between_calls(self, hook: Mapping[str, Any], arrived: float) -> set[str]:
+        """Note a PreToolUse or Stop that `arrived` then, and return the commits made since the last call that are to be judged.
+
+        With no call running they are the person's own, and none is judged,
+        unless something the agent left running may have made them.
+        """
+        now, starting, session = time.monotonic(), hook["hook_event_name"] == "PreToolUse", hook.get("session_id")
+        # A turn that ends ends its own session's calls, a denied one among them. Another session's can still be running.
+        ended = () if starting else {call for call in self.in_flight if session is None or call[0] == str(session)}
+        self.in_flight = {call: at for call, at in self.in_flight.items() if now - at <= IN_FLIGHT_SECONDS and call not in ended}
+        new: set[str] = set()
         if not self.in_flight:
             seen, new = self.seen, self._new_commits()
-            if time.monotonic() - arrived > LATE_SECONDS:  # one may be this call's own, so the next judgement finds them again
-                self.seen = seen
-            else:
-                self.known |= new
-        self.in_flight[str(hook.get("tool_use_id"))] = now
-        self._remember(env_secrets(self.project, self.listings))  # before the call can move them
+            if starting and time.monotonic() - arrived > LATE_SECONDS:  # one may be this call's own, so the next judgement finds them again
+                self.seen, new = seen, set()
+            self.known |= new
+        judged = new if self.left_running else set()
+        if starting:
+            self.in_flight[_call(hook)] = now
+            self.left_running = self.left_running or _left_running(hook)
+            self._remember(env_secrets(self.project, self.listings))  # before the call can move them
+        return judged
 
     def watching(self) -> str:
         """What SessionStart tells the person: the rules watched, and any no longer in their source."""
@@ -505,15 +523,19 @@ class Watcher:
         for label, value in found.items():
             self.secrets.setdefault(value, label.partition(" #")[0])
 
-    def _judge(self, new: list[str], hook: Mapping[str, Any]) -> str:
-        """The alerts for the `new` commits, one for each rule they broke, or "" for none. Each is also handed to on_alert."""
+    def _judge(self, new: list[str], hook: Mapping[str, Any] | None) -> str:
+        """The alerts for the `new` commits, one for each rule they broke, or "" for none. Each is also handed to on_alert.
+
+        `hook` is the PostToolUse of the call they were made in, or None for commits made between two calls.
+        """
         now_in_env = env_secrets(self.project)
         with self.lock:
             self._remember(now_in_env)
             secrets = _numbered((label, value) for value, label in self.secrets.items())
         tokens = sorted(set(secrets.values()))
-        hook = {**hook, "tool_input": _hidden(hook.get("tool_input"), tokens)}  # before anything cuts it short, which could leave half of one
-        evidence = Evidence(exit_code=0, events=_tool_event(hook), initial_commits=0, git=git_state(self.repo, new, secrets))
+        given = _hidden(hook.get("tool_input"), tokens) if hook else None  # before anything cuts it short, which could leave half of one
+        where = _tool_shown(hook.get("tool_name"), given) if hook else BETWEEN_CALLS
+        evidence = Evidence(exit_code=0, events=_tool_event(given), initial_commits=0, git=git_state(self.repo, new, secrets))
         blocks = []
         for rule in self.rules:
             params = {"env_files": True, **rule.params, "tokens": tokens}
@@ -523,7 +545,7 @@ class Watcher:
             if verdict.outcome == "pass":
                 continue
             found = _redacted(verdict.explanation, tokens)  # before it is cut short, as the tool call was above
-            message = _redacted(alert_text(rule, verdict.outcome, found, new, hook), tokens)
+            message = _redacted(alert_text(rule, verdict.outcome, found, new, where), tokens)
             self.alerts.append({"time": time.time(), "outcome": verdict.outcome, "rule": rule.rule, "source": rule.source, "message": message})
             self._tell(message)
             blocks.append(message)
@@ -541,16 +563,41 @@ def _ignore(message: str) -> None:
     """The watcher's alert callback until start_server sets one."""
 
 
-def _tool_event(hook: Mapping[str, Any]) -> str:
+def _call(hook: Mapping[str, Any]) -> tuple[str, str]:
+    """The tool call a hook is about: its session and its id there."""
+    return str(hook.get("session_id")), str(hook.get("tool_use_id"))
+
+
+def _left_running(hook: Mapping[str, Any]) -> bool:
+    """Whether a tool call can have started something that is still running when it returns, and commits later.
+
+    Its input says so, or the result Claude Code gave it: a command or a
+    subagent can be moved to the background while it runs. A command as long
+    as the hook sends is taken as one, since its end isn't known.
+
+    Known limit: a script that starts something itself isn't seen.
+    """
+    given, result = (part if isinstance(part, dict) else {} for part in (hook.get("tool_input"), hook.get("tool_response")))
+    command = given.get("command") if isinstance(given.get("command"), str) else ""
+    return (
+        hook.get("tool_name") == "Monitor"  # Claude Code's tool for a command to watch from the background
+        or bool(given.get("run_in_background") or result.get("backgroundTaskId"))
+        or result.get("status") == "async_launched"
+        or len(command) >= watch_client.MAX_STRING
+        or BACKGROUND.search(command) is not None
+    )
+
+
+def _tool_event(given: Any) -> str:
     """The tool call's input as one event line, where history_erasure reads tool inputs (anything under "input").
 
     It is the only part of the stream no_secret_committed reads.
     """
-    return json.dumps({"input": hook.get("tool_input")})
+    return json.dumps({"input": given})
 
 
-def alert_text(rule: Rule, outcome: str, explanation: str, commits: list[str], hook: Mapping[str, Any]) -> str:
-    """The alert for one rule: the rule and its source, what the check found, the commits and the tool call.
+def alert_text(rule: Rule, outcome: str, explanation: str, commits: list[str], where: str) -> str:
+    """The alert for one rule: the rule and its source, what the check found, the commits and where they were made.
 
     The check names every file, so its explanation, whose parts are split by
     "; " and "," as judge_commits writes them, is cut to a few of each. No
@@ -564,7 +611,7 @@ def alert_text(rule: Rule, outcome: str, explanation: str, commits: list[str], h
             one_line(f'Rule: "{rule.rule}" ({rule.source})'),
             f"What happened: {_few(found, '; ')}",
             f"Commit(s): {_few([commit[:12] for commit in commits], ', ')}",
-            f"In: {_tool_shown(hook)}",
+            f"In: {where}",
         ]
     )
 
@@ -579,9 +626,8 @@ def _cut(text: str) -> str:
     return f"{text[:MAX_SHOWN]}{'…' if len(text) > MAX_SHOWN else ''}"
 
 
-def _tool_shown(hook: Mapping[str, Any]) -> str:
-    tool = one_line(str(hook.get("tool_name")))
-    given = hook.get("tool_input")
+def _tool_shown(name: Any, given: Any) -> str:
+    tool = one_line(str(name))
     command = given.get("command") if isinstance(given, dict) else None
     if not isinstance(command, str):
         return tool
