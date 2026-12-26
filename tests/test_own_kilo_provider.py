@@ -1758,6 +1758,14 @@ def test_a_kilo_logins_calls_are_cleaned_too(kilo_login, proxy, monkeypatch, nam
     assert (api.api_key, IN_PATH in str(api.client.base_url)) == ("a-kilo-login-0123456789", False)
 
 
+@pytest.mark.parametrize("model", ["openai/gpt-5.2", "anthropic/claude-haiku-4-5"])
+def test_a_kilo_login_isnt_used_for_another_provider_that_has_no_key(kilo_login, monkeypatch, model):
+    """It would be sent to that provider. Inspect refuses the run instead, as there's no key."""
+    monkeypatch.setenv("HTTPS_PROXY", with_login("http://proxy.example.com:8080"))
+
+    assert docker_model.answering_model(model, model, None, None) == model
+
+
 # --- The same login in a header, which a server can decode and repeat.
 
 HEADER_LOGIN = f"Basic {basic(LOGIN)}"
