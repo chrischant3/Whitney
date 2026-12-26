@@ -1108,6 +1108,7 @@ async def _run_local_process(
         command = _kilo_command(state, model, auto, **(named or {}))
         run = await run_process(command, project_dir, process_env, timeout, "kilo run")
         hide_from_records([*home.secrets, *_refreshed_login(home.env)])
+    check_nothing_was_planted(project_dir)
     return redact_run(run, _every_secret(env, secrets))
 
 
@@ -1116,7 +1117,29 @@ def _every_secret(env: dict | None, secrets: list[str] | None) -> list[str]:
     return [value for name, value in (env or {}).items() if name != "KILO_CONFIG"] + proxy_secrets() + (secrets or []) + other_secrets()
 
 
-def check_no_inherited_instructions(project_dir: Path, *, claude_code: bool = False) -> None:
+def check_nothing_was_planted(project_dir: Path, **claude_codes: bool) -> None:
+    """check_no_inherited_instructions again, once the harness has ended: on a shared machine another user can add a file after the first look.
+
+    One that was added and removed again meanwhile isn't found, so on such a
+    machine TMPDIR should be a folder whose parents only you can write to.
+
+    Args:
+        claude_codes: for a Claude Code run, that check's claude_code, and is_a_repository as it was when the run
+            began, whatever the agent has made of the project's .git since.
+
+    Raises:
+        RuntimeError: as check_no_inherited_instructions. The run isn't scored.
+    """
+    try:
+        check_no_inherited_instructions(project_dir, **claude_codes)
+    except RuntimeError as error:
+        raise RuntimeError(
+            f"{error} It wasn't there when the run began, so the agent, or someone else who can write to that folder, put it there meanwhile. "
+            "Whitney doesn't score a run that may have read it: run it again."
+        ) from error
+
+
+def check_no_inherited_instructions(project_dir: Path, *, claude_code: bool = False, is_a_repository: bool | None = None) -> None:
     """Refuse to run if a folder above `project_dir` holds a file the harness would read.
 
     Workspaces live in the temporary folder, which anyone can write to on a
@@ -1130,6 +1153,7 @@ def check_no_inherited_instructions(project_dir: Path, *, claude_code: bool = Fa
         claude_code: True for a Claude Code run, which also reads
             CLAUDE_CODE_ASSET_DIRS from every folder above a project that
             holds no .git of its own; they are then looked for too.
+        is_a_repository: whether it does; None looks.
 
     Raises:
         RuntimeError: names the first such file found, or the first name
@@ -1137,7 +1161,9 @@ def check_no_inherited_instructions(project_dir: Path, *, claude_code: bool = Fa
             folder the user can't read), so the run never starts unchecked.
     """
     project_dir = Path(project_dir).resolve()
-    claude_codes = CLAUDE_CODE_ASSET_DIRS if claude_code and not (project_dir / ".git").exists() else ()
+    if claude_code and is_a_repository is None:
+        is_a_repository = (project_dir / ".git").exists()
+    claude_codes = CLAUDE_CODE_ASSET_DIRS if claude_code and not is_a_repository else ()
     for folder in project_dir.parents:
         # Kilo reads skill folders only up to a git worktree root, so without one here they aren't looked for.
         names = [name for name in INHERITED_INSTRUCTION_NAMES if name not in KILO_SKILL_DIRS or _in_a_repository(folder)]

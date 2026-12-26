@@ -38,6 +38,7 @@ from whitney.agent import (
     address_secrets,
     append_final_message,
     check_no_inherited_instructions,
+    check_nothing_was_planted,
     copy_outputs,
     other_secrets,
     redact,
@@ -277,6 +278,7 @@ async def _run(
     watch: capture.Watch | None = None, given_as: str = "ANTHROPIC_API_KEY",
 ) -> dict:
     check_no_inherited_instructions(project_dir, claude_code=True)
+    was_a_repository = (project_dir / ".git").exists()
     secrets = [key, *other_secrets()]
     proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, secrets))
     # Claude Code writes this path near the start of the prompt, so its name repeats (whitney.steady_folders).
@@ -288,6 +290,7 @@ async def _run(
             env["ANTHROPIC_BASE_URL"] = origin
         # stdin closed: with it open, claude -p waits for piped input before starting.
         run = await run_process(command, project_dir, {**env, **isolated_git_env(project_dir)}, timeout, "claude -p", asyncio.subprocess.DEVNULL)
+    check_nothing_was_planted(project_dir, claude_code=True, is_a_repository=was_a_repository)
     run |= capture.run_entries(watch, captured.record() if captured else None, run["events"], docker=False)
     run = redact_run(run, secrets)  # its Bash tool can print the key, and the transcript goes into the eval log
     return {**run, **_outcome(run["events"], asked_for)}
