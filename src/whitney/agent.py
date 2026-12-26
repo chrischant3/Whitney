@@ -44,7 +44,7 @@ from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
 from whitney.steady_folders import SteadyFolder, own_temp, settle
-from whitney.version_managers import copy_global_versions, version_manager_env
+from whitney.version_managers import absolute_path, copy_global_versions, program, version_manager_env
 
 PROJECT_DIR = "project"
 # Package data, so an installed Whitney has it too. Docker needs a real file with its Dockerfile beside it,
@@ -838,14 +838,25 @@ async def copy_outputs(sbox, project_dir: Path, targets: dict[str, str]) -> tupl
 
 
 async def run_process(
-    command: list[str], cwd: Path, env: dict[str, str], timeout: int, name: str, stdin: int | None = None
+    command: list[str], cwd: Path, env: dict[str, str] | None, timeout: int, name: str, stdin: int | None = None
 ) -> dict:
     """Run `command` on the host and return {exit_code, events (stdout), stderr}; 124 on timeout.
 
+    `cwd` is a project that isn't trusted to choose what runs, so its files
+    and the PATH entries that would point into it have no say in which
+    program `command` names (whitney.version_managers.program).
+
     Args:
         name: how the timeout message names the command.
+        env: the subprocess's variables; None inherits the caller's.
         stdin: passed to the subprocess; None inherits the caller's.
+
+    Raises:
+        OSError: there is no such program, or it can't be started.
     """
+    env = {**(os.environ if env is None else env)}
+    env["PATH"] = absolute_path(env)
+    command = [*program(command[0], {**os.environ, "PATH": env["PATH"]}), *command[1:]]
     # Not asyncio's create_subprocess_exec. That gives us the process only once its output is connected, when it may
     # have started a tool already, and a cancel before then kills the agent alone and leaves the tool (issue #222).
     with subprocess.Popen(

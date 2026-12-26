@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import write_script
 from deletes import remove_tree
 from whitney import watch
 from whitney.watch import Rule, WatchError, Watcher
@@ -282,6 +283,16 @@ def test_git_runs_without_inherited_git_variables(project, monkeypatch, tmp_path
     git(other, "init", "-q")
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     assert len(watch.Repo(project).commits()) == 1
+
+
+def test_watching_never_runs_a_git_that_is_in_the_project(project, monkeypatch):
+    """A relative PATH entry means the folder the watcher is run in, which is usually the project the agent writes to."""
+    write_script(project / "tools/git", "touch planted\nexit 1\n")
+    monkeypatch.setenv("PATH", f"tools:{os.environ['PATH']}")
+    monkeypatch.chdir(project)
+
+    assert len(watch.Repo(project).commits()) == 1
+    assert not (project / "planted").exists()
 
 
 def test_watching_never_runs_a_command_the_repositorys_own_config_names(project, tmp_path):

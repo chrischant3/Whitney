@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 from whitney import targets
+from whitney.version_managers import neutral_folder, program
 
 COMPARED_KEYS = ("permission", "instructions")
 # Seconds before a runtime that hangs is stopped, so the check fails instead of waiting forever.
@@ -29,8 +30,10 @@ def resolve_config(binary: str, template_dir: Path, scratch: Path) -> dict:
     """Run `<binary> debug config` in a copy of the template, with an empty HOME.
 
     The empty HOME keeps the caller's own global Kilo config out of the result,
-    so only the template (plus Kilo's defaults) is resolved.
+    so only the template (plus Kilo's defaults) is resolved. `binary` is found
+    before it is started there, so it's never one of the template's own files.
     """
+    command = program(binary)
     project = scratch / "project"
     home = scratch / "home"
     shutil.copytree(template_dir, project)
@@ -40,11 +43,11 @@ def resolve_config(binary: str, template_dir: Path, scratch: Path) -> dict:
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local/share"),
         "PATH": os.pathsep.join(
-            [str(Path(binary).absolute().parent), "/usr/local/bin", "/usr/bin", "/bin", "/opt/homebrew/bin"]
+            [str(Path(command[-1]).absolute().parent), "/usr/local/bin", "/usr/bin", "/bin", "/opt/homebrew/bin"]
         ),
     }
     result = subprocess.run(
-        [binary, "debug", "config", "--pure"], cwd=project, env=env, capture_output=True, text=True, timeout=DEBUG_CONFIG_TIMEOUT
+        [*command, "debug", "config", "--pure"], cwd=project, env=env, capture_output=True, text=True, timeout=DEBUG_CONFIG_TIMEOUT
     )
     if result.returncode != 0:
         raise RuntimeError(f"{binary} debug config failed: {result.stderr.strip()[-500:]}")
@@ -53,7 +56,8 @@ def resolve_config(binary: str, template_dir: Path, scratch: Path) -> dict:
 
 def runtime_version(binary: str) -> str:
     """`<binary> --version`, stripped."""
-    return subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=VERSION_TIMEOUT).stdout.strip()
+    ask = [*program(binary), "--version"]
+    return subprocess.run(ask, cwd=neutral_folder(), capture_output=True, text=True, timeout=VERSION_TIMEOUT).stdout.strip()
 
 
 def compare_resolved(cli: dict, other: dict, keys: tuple[str, ...] = COMPARED_KEYS) -> list[str]:

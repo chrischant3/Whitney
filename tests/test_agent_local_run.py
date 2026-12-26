@@ -21,7 +21,7 @@ import strays
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
-from conftest import clear_version_manager_env, install_fake_asdf, remove_reported_home
+from conftest import clear_version_manager_env, install_fake_asdf, install_with_asdf, plant_program, remove_reported_home, write_script
 from whitney import agent as agent_module
 from whitney.agent import RUN_STORE_KEY, kilo, local_config_overlay
 
@@ -937,3 +937,46 @@ def test_an_asdf_tool_runs_in_kilos_home_with_the_users_install_and_global_versi
     project = fake_kilo.sandbox.project
     assert (project / "tool.txt").read_text() == "mix 1.17.3 ran\n"
     assert (project / "home.txt").read_text().splitlines() == ["./.local/share/kilo/auth.json", "./.tool-versions"]
+
+
+def test_a_project_has_no_say_in_which_kilo_runs(fake_kilo, user_home, monkeypatch):
+    monkeypatch.setenv("PATH", install_with_asdf(user_home, fake_kilo.bin / "kilo"))
+    planted = plant_program(fake_kilo.sandbox.project, "kilo")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert not planted.exists()
+    assert (fake_kilo.sandbox.project / "args.txt").read_text().startswith("run\n")
+
+
+def test_kilos_own_commands_get_the_version_the_project_pins(fake_kilo, user_home, monkeypatch):
+    """Kilo itself isn't installed in that version, only in the user's own."""
+    monkeypatch.setenv("PATH", install_with_asdf(user_home, fake_kilo.bin / "kilo"))
+    (fake_kilo.sandbox.project / ".tool-versions").write_text("nodejs 20.0.0\n")
+    fake_kilo.control(FAKE_TOOL="node")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert (fake_kilo.sandbox.project / "tool.txt").read_text() == "node 20.0.0 ran\n"
+
+
+@pytest.mark.parametrize("entry, planted_in", [("tools", "tools"), ("./tools", "tools"), ("", ".")])
+def test_a_path_entry_that_isnt_absolute_finds_nothing_in_the_project(fake_kilo, monkeypatch, entry, planted_in):
+    project = fake_kilo.sandbox.project
+    write_script(project / planted_in / "kilo", "echo ran > planted.txt\n")
+    monkeypatch.setenv("PATH", f"{entry}:{fake_kilo.bin}:/usr/bin:/bin")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert not (project / "planted.txt").exists()
+    assert _env(project)["PATH"] == f"{fake_kilo.bin}:/usr/bin:/bin"  # nor for the agent's own commands
+
+
+def test_a_kilo_that_has_no_version_in_the_users_home_is_an_error_that_says_so(fake_kilo, user_home, monkeypatch):
+    monkeypatch.setenv("PATH", install_with_asdf(user_home, fake_kilo.bin / "kilo"))
+    (user_home / ".tool-versions").unlink()
+    planted = plant_program(fake_kilo.sandbox.project, "kilo")
+
+    with pytest.raises(OSError, match=rf"named no program in {user_home}: No version is set for command kilo\. Set a version there"):
+        _run(kilo(model=MODEL, timeout=30))
+    assert not planted.exists()

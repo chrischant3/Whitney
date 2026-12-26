@@ -239,6 +239,11 @@ def test_a_fixture_with_a_git_folder_is_refused(evals, holds, named):
     ("project/.kilocode/opencode.json", '{"mcp": {}}', "mcp"), ("project/.kilocode/opencode.jsonc", '{"mcp": {}}', "mcp"),
     ("project/.kilo/mcp.json", '{"mcpServers": {"x": {"command": "./x"}}}', "MCP servers"), ("project/.kilocode/mcp.json", "{}", "MCP servers"),
     ("opencode.json", '{"mcp": {}}', "mcp"), (".kilo/kilo.json", '{"provider": {}}', "provider"),  # above the project, where Kilo reads them too
+    *((holds, "nodejs path:./tools\n", "a program for a version manager to start") for holds in (
+        "project/.tool-versions", "project/packages/web/.Tool-Versions", "pending/.tool-versions", ".tool-versions", "outside/.tool-versions",
+    )),
+    ("project/.node-version", "../../../tools\n", "a program for a version manager to start"),
+    ("project/.volta/hooks.json", "{}", "a program for a version manager to start"),
     # A Mac's disk also opens these, whose \u017f is an old form of s, under the names the harness asks for.
     ("project/opencode.j\u017fon", '{"mcp": {}}', "mcp"), ("project/.kilo/mcp.j\u017fon", "{}", "MCP servers"),
     ("project/.kilo/tool\u017f/x.js", "export default {}", "code"), ("project/.claude/\u017fettings.json", '{"apiKeyHelper": "./x"}', "apiKeyHelper"),
