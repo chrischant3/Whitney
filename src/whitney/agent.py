@@ -1292,7 +1292,8 @@ async def copy_outputs(sbox, project_dir: Path, targets: dict[str, str], secrets
         if source_path.is_symlink() or not source_path.is_file():
             missing.append(source_relative)
             continue
-        await sbox.write_file(sandbox_path, redact(source_path.read_text(encoding="utf-8"), secrets))
+        # Any byte that isn't UTF-8 is replaced: an error about it would quote the whole file, before it's redacted.
+        await sbox.write_file(sandbox_path, redact(source_path.read_text(encoding="utf-8", errors="replace"), secrets))
         copied.append(sandbox_path)
     return copied, missing
 

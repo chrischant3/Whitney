@@ -805,6 +805,16 @@ def test_global_config_and_outputs_are_read_as_utf8_whatever_the_locale(tmp_path
     assert sbox.writes == [("/workspace/solution.py", "print('déjà vu')\n")]
 
 
+def test_a_solution_that_isnt_utf8_is_copied_without_the_key_and_raises_nothing_that_quotes_it(tmp_path):
+    from whitney.agent import copy_outputs
+
+    (tmp_path / "solution.py").write_bytes(b"# caf\xe9\nkey = 'made-up-0123'\n")
+    sbox = FakeSandbox(tmp_path)
+    copied = asyncio.run(copy_outputs(sbox, tmp_path, {"solution.py": "/workspace/solution.py"}, ["made-up-0123"]))
+    assert copied == (["/workspace/solution.py"], [])
+    assert sbox.writes == [("/workspace/solution.py", "# caf\ufffd\nkey = '[redacted]'\n")]
+
+
 @pytest.mark.parametrize("planted", [".claude/skills", ".agents/skills"])
 def test_a_skills_folder_kilo_reads_above_the_project_stops_the_run(fake_kilo, user_home, planted):
     # Kilo 7.8.18 reads these from every folder up to the git worktree root when the project
