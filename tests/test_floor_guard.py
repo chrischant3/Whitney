@@ -763,6 +763,39 @@ def test_a_renamed_test_that_loses_an_assertion_or_gains_a_skip_is_flagged(branc
     assert branch.guard()[:2] == (1, ["assertion-removed tests/test_b.py", "test-made-easier tests/test_b.py"])
 
 
+@pytest.mark.parametrize("name, content", [
+    ("tests/conftest.py", 'collect_ignore = ["test_a.py"]\n'),
+    ("tests/conftest.py", 'collect_ignore_glob = ["*_a.py"]\n'),
+    ("tests/conftest.py", "def pytest_ignore_collect(collection_path): return True\n"),
+    ("tests/conftest.py", "def pytest_itemcollected(item): item.add_marker(pytest.mark.skip(reason='later'))\n"),
+    ("conftest.py", 'collect_ignore = ["tests/test_a.py"]\n'),
+    ("tests/helpers.py", "slow = pytest.mark.skipif(True, reason='later')\n"),
+    ("tests/test_b.py", "pytestmark = pytest.mark.xfail\n"),
+    ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = ["--ignore=tests/test_a.py"]\n'),
+    ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-q --ignore-glob tests/*_a.py"\n'),
+    ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = [\n    "--deselect",\n    "tests/test_a.py::test_one",\n]\n'),
+])
+def test_a_test_left_out_from_outside_its_file_needs_a_reason_too(branch, name, content):
+    branch.write(name, content)
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, [f"test-made-easier {name}"])
+
+    branch.git("commit", "-q", "--amend", "-m", f"change\n\nSkip-reason: {name} the service is gone")
+
+    assert branch.guard()[:2] == (0, [])
+
+
+def test_settings_and_helpers_that_leave_no_test_out_are_clean(branch):
+    branch.write("pyproject.toml", '[tool.pytest.ini_options]\n# --ignore is not for here\naddopts = ["-m", "not e2e"]\n\n[tool.x]\nargs = ["--ignore-missing-imports"]\n')
+    branch.write("tests/conftest.py", "import pytest\n\n\n@pytest.fixture\ndef folder(tmp_path):\n    return tmp_path  # fmt: skip\n")
+    branch.write("tests/helpers.py", "CASES = pytest.mark.parametrize('n', [1, 2])\n")
+    branch.write("app.py", "MARK = 'pytest.mark.skip'\n")  # the program's own code, which reads other people's tests
+    branch.commit()
+
+    assert branch.guard()[:2] == (0, [])
+
+
 def test_a_deleted_test_is_reported_once_and_its_reason_covers_its_assertions(branch):
     (branch.folder / "tests/test_a.py").unlink()
     branch.commit()

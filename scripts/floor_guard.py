@@ -5,7 +5,8 @@
     python -I base/scripts/floor_guard.py --repo pr --base <sha>   # CI: main's copy, the PR's files
 
 Looks at everything since the merge base: committed, staged, unstaged and
-untracked. Flags new suppression comments, stubs, skipped or deleted tests,
+untracked. Flags new suppression comments, stubs, skipped or deleted tests
+(left out by a conftest.py, a helper in tests/ or pyproject.toml too),
 removed assertions, new Exceptions rows and lowered thresholds in
 CONSTRAINTS.md, lowered eval-gate thresholds, new `known_gap` scenarios,
 new entries in .constraintsignore or .gitleaksignore, and a new or changed
@@ -37,7 +38,7 @@ glob per line, each citing an Exceptions ID from CONSTRAINTS.md) are exempt
 from the pattern rules (suppressions, stubs, skips), because such files contain
 the strings the patterns look for; a test there still can't lose assertions or
 be deleted. A skip, or a deleted test file, is allowed when a commit since the
-merge base says why, with a trailer line `Skip-reason: <test file> <reason>`;
+merge base says why, with a trailer line `Skip-reason: <file> <reason>`;
 a new Exceptions row, a new ignore-file entry or a new `known_gap` citing that
 ID, or a .gitleaks.toml or .gitattributes with a comment citing it, is allowed
 once a human approves it in a commit message, `Exception-approved: E1, E2`.
@@ -74,7 +75,10 @@ GITLEAKS_ALLOW = re.compile(r"gitleaks:allow")  # gitleaks honours it in every f
 STUBS = re.compile(r"raise NotImplementedError|\bTODO\b|\bFIXME\b")
 APPROVAL = re.compile(r"^Exception-approved:(.*)$", re.M)
 SKIP_REASON = re.compile(r"^Skip-reason:\s*(\S+)", re.M)
-SKIPS = re.compile(r"@pytest\.mark\.(skip|skipif|xfail)\b|pytest\.skip\(|importorskip\(|unittest\.skip")
+SKIPS = re.compile(
+    r"\bpytest\.mark\.(skip|skipif|xfail)\b|pytest\.skip\(|importorskip\(|unittest\.skip|\bcollect_ignore|\bpytest_ignore_collect\b"
+)
+LEAVES_TESTS_OUT = re.compile(r"^(?!\s*#).*--(ignore|ignore-glob|deselect)(?![\w-])")  # pytest's options, in pyproject.toml's addopts
 ASSERTION = re.compile(r"\bassert\b|pytest\.raises\(")
 EXCEPTION_ROW = re.compile(r"^\|\s*E\d+\s*\|")
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
@@ -137,7 +141,7 @@ def find_violations(
         removed: lines removed since the merge base.
         deleted: paths of files deleted since the merge base.
         ignore: path globs to skip (from .constraintsignore in the working tree).
-        skip_reasons: test files whose added skips, or deletion, a commit message explains.
+        skip_reasons: files whose added skips, or deletion, a commit message explains.
         approved_exceptions: Exceptions IDs a commit message approves.
         gitleaksignore_text: the current .gitleaksignore, where an entry cites
             its Exceptions ID in the comment line above it.
@@ -180,12 +184,14 @@ def find_violations(
                 flag("silenced-checker", a)
             if STUBS.search(a.text) or _empty_except(a, checked[i + 1] if i + 1 < len(checked) else None):
                 flag("unfinished-work", a)
-            if _is_test(a.file) and SKIPS.search(a.text) and a.file not in skip_reasons:
+            if _shapes_tests(a.file) and SKIPS.search(a.text) and a.file not in skip_reasons:
                 flag("test-made-easier", a)
             if a.line <= 2 and OTHER_ENCODING.search(a.text):
                 flag("silenced-checker", a)
         elif a.file != CONSTRAINTS and GITLEAKS_ALLOW.search(a.text):
             flag("silenced-checker", a)
+        if a.file == "pyproject.toml" and LEAVES_TESTS_OUT.search(a.text) and a.file not in skip_reasons:
+            flag("test-made-easier", a)
         if a.file == CONSTRAINTS and EXCEPTION_ROW.search(a.text) and _row_key(a.text) not in approved_exceptions:
             flag("new-exception", a)
         if a.file.startswith("evals/") and KNOWN_GAP.search(a.text) and _first_id(a.text) not in approved_exceptions:
@@ -432,6 +438,11 @@ def _is_test(path: str) -> bool:
     return Path(path).name.startswith("test_") and path.endswith(".py")
 
 
+def _shapes_tests(path: str) -> bool:
+    """Whether a skip in this Python file can leave a test out: a test, a conftest.py, or a helper under tests/."""
+    return _is_test(path) or path.startswith("tests/") or Path(path).name == "conftest.py"
+
+
 def _empty_except(line: Line, following: Line | None) -> bool:
     return (
         re.match(r"\s*except\b.*:\s*$", line.text) is not None
@@ -544,7 +555,7 @@ def parse_diff(diff: str) -> tuple[list[Line], list[Line]]:
 
 
 def skip_reasons_from(messages: str) -> set[str]:
-    """Test files named by `Skip-reason:` trailers in commit messages."""
+    """Files named by `Skip-reason:` trailers in commit messages."""
     return set(SKIP_REASON.findall(messages))
 
 
