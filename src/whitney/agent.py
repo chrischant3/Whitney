@@ -128,9 +128,9 @@ SECRET_OPTION_WORDS = {
     "key", "token", "secret", "password", "passphrase", "credential", "credentials", "auth", "authorization", "bearer",
     "session", "cookie",
 }  # fmt: skip
-# The end of a name written in one case with no word breaks (apikey, ACCESSTOKEN), which is one word; not
-# anywhere in it, so tokenizer is kept.
-SECRET_IN_A_NAME = ("apikey", "token", "secret", "password", "passphrase")
+# The end of a last word that is several, run together in one case (apikey, OPENAI_APIKEY, ACCESSTOKEN); not anywhere in it,
+# so tokenizer is kept, and no plain "key", so monkey is.
+SECRET_IN_A_NAME = ("apikey", "secretkey", "accesskey", "accountkey", "privatekey", "token", "secret", "password", "passphrase")
 # And of a setting that holds several secrets, and of one that a container isn't given: those, or where something is.
 SEVERAL_SECRETS = ("keys", "tokens", "secrets", "passwords", "cookies")
 NOT_FOR_A_CONTAINER = (
@@ -693,10 +693,10 @@ def other_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
     Whitney's process (`/proc/<pid>/environ`), whatever the harness is given.
     A variable is a secret by its name, as a setting is, unless its value is
     a few plain words or a path that is there; and so is the login in any
-    address. One whose name doesn't say so, such as a webhook's address,
+    address, and in a proxy variable, which may leave out the scheme. One whose name doesn't say so, such as a webhook's address,
     isn't found.
     """
-    found = sorted(_FOUND)
+    found = sorted(_FOUND) + proxy_secrets(environ)
     for name, value in environ.items():
         if URL_SCHEME.match(value):
             found += url_credentials(value)
@@ -773,11 +773,9 @@ def may_hold_key(headers: dict) -> bool:
 
 
 def _secret_name(name: str) -> bool:
-    """Whether a setting called `name` holds a secret: its last word is in SECRET_OPTION_WORDS, or it is one word ending in one of SECRET_IN_A_NAME."""
+    """Whether a setting called `name` holds a secret: its last word is in SECRET_OPTION_WORDS, or ends in one of SECRET_IN_A_NAME."""
     words = [word.lower() for word in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
-    if not words:
-        return False
-    return words[-1] in SECRET_OPTION_WORDS or (len(words) == 1 and words[0].endswith(SECRET_IN_A_NAME))
+    return bool(words) and (words[-1] in SECRET_OPTION_WORDS or words[-1].endswith(SECRET_IN_A_NAME))
 
 
 def _strings(value: object) -> list[str]:
