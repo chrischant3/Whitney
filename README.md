@@ -56,7 +56,7 @@ Four skills let an agent assess a skill you have and help you improve it. Three 
 | `write-evals` | Drafts Whitney evals for a skill that has none |
 | `eval-driven-development` | Changes a skill, or builds a new one, with evals to show whether each change helped |
 
-**Install Whitney and the skills** from the folder you keep your repositories in. You need Python 3.11+:
+**Install Whitney and the skills.** You need Python 3.11 or later. We recommend 3.13, which the [locked install](#1-install) needs. From the folder you keep your repositories in:
 
 ```bash
 git clone https://github.com/chrischant3/Whitney.git
@@ -186,7 +186,7 @@ There is no default target or model: what to evaluate is your choice, so every r
 
 ### 1. Install
 
-You need Python 3.11+ and the CLI for each target you run: the [Kilo CLI](https://kilo.ai) (`kilo --version`) and/or [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude --version`). Docker is needed for the IFEvalCode and Harbor evals and for `--execution docker`; the core evals run without it.
+You need Python 3.11 or later. We recommend 3.13, which the locked install below needs. You also need the CLI for each target you run: the [Kilo CLI](https://kilo.ai) (`kilo --version`) and/or [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude --version`). Docker is needed for the IFEvalCode and Harbor evals and for `--execution docker`; the core evals run without it.
 
 From the folder you keep your repositories in:
 
