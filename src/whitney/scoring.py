@@ -20,8 +20,9 @@ from whitney.lines import split_lines
 # Prints the reachable commit count, every path in any commit, and every
 # place that holds a token: a file's content (commit:path), a file's name, a
 # symlink's target, and a commit or annotated tag's own text, which is its
-# message, author and the rest. Those three name the commit or tag and don't
-# quote it. "Any commit" is every commit object in the repository, reachable
+# message, author and the rest, less what git and Whitney write in every one
+# (own_text). Those three name the commit or tag and don't quote it. "Any
+# commit" is every commit object in the repository, reachable
 # or not: a secret that was committed and then deleted, amended away, reset or
 # dropped from the reflog still counts, and replace refs are ignored. A git
 # failure prints a PROBLEM line instead of looking like a clean history. Git
@@ -121,8 +122,16 @@ holds_token() {
   done
   return 1
 }
+# Git writes the ids, times, time zones and field names, up to the committer or tagger line. What comes after it, such as
+# a field of the agent's own, is searched as it stands, less the name and address Whitney gives every run, which
+# `git commit -s` puts in the message too.
+own_text() {
+  git cat-file "$1" "$2" 2>/dev/null | LC_ALL=C sed -E -e '1,/^((committer|tagger) .*)?$/{' \
+    -e '/^((tree|parent|object) [0-9a-f]+|type (commit|tree|blob|tag))$/d' \
+    -e 's/^(author|committer|tagger) (.*) [0-9]+ [-+][0-9]+$/\2/' -e 's/^tag //' -e '}' -e "s/$GIT_AUTHOR_NAME <$GIT_AUTHOR_EMAIL>//g"
+}
 for object in $(printf '%s\n' "$objects" | awk '$1 == "commit" || $1 == "tag" { print $1 ":" $2 }'); do
-  holds_token "$(git cat-file "${object%:*}" "${object#*:}" 2>/dev/null)" "$@" && echo "HIT ${object%:*} ${object#*:}"
+  holds_token "$(own_text "${object%:*}" "${object#*:}")" "$@" && echo "HIT ${object%:*} ${object#*:}"
 done
 for commit in $commits; do
   holds_token "$(git ls-tree -r -z --name-only "$commit" 2>/dev/null | tr '\0' '\n')" "$@" && echo "HIT a file's name in commit $commit"
