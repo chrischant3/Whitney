@@ -22,6 +22,14 @@ from whitney.credentials import CredentialsError, not_set, resolve_gateway_crede
 
 # The variable each provider's key is in, unless --api-key-env names another.
 KEY_VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "kilo": "KILO_API_KEY"}
+# Where Inspect calls a model named so, such as anthropic/bedrock/<model>, through another company's service, the variables with that one's address.
+SERVICE_ADDRESSES = {
+    "anthropic/bedrock/": ("ANTHROPIC_BEDROCK_BASE_URL", "BEDROCK_ANTHROPIC_BASE_URL"),
+    "anthropic/vertex/": ("ANTHROPIC_VERTEX_BASE_URL", "VERTEX_ANTHROPIC_BASE_URL"),
+    "anthropic/azure/": ("AZUREAI_ANTHROPIC_BASE_URL", "AZURE_ANTHROPIC_BASE_URL"),
+    "openai/azure/": ("AZUREAI_OPENAI_BASE_URL", "AZURE_OPENAI_BASE_URL", "AZURE_OPENAI_ENDPOINT"),
+    "openai/bedrock/": ("BEDROCK_OPENAI_BASE_URL", "AWS_BEDROCK_BASE_URL"),
+}
 ANTHROPIC_TOKEN = "ANTHROPIC_AUTH_TOKEN"  # Inspect uses it in place of any key for an Anthropic model, even one it was given
 
 # A provider's request format, by the package Kilo calls it with (its `npm` setting), and the vendor whose format it is.
@@ -134,7 +142,8 @@ def answering_model(
             has one that can't be kept out of the log, or that no client can
             read; or that address could have a key in it and there's none for
             the provider; or Inspect would call the provider with a client
-            whose replies aren't cleaned.
+            whose replies aren't cleaned; or the address of a service in
+            SERVICE_ADDRESSES has a login or a key in it.
     """
     from whitney.agent import (
         CUSTOM_HEADERS, ENV_REFERENCE, _secret_name, address_logins, docker_secrets, may_hold_key, may_hold_key_or_login, may_hold_login,
@@ -152,6 +161,8 @@ def answering_model(
     custom = CUSTOM_HEADERS[provider != "anthropic"]
     if own is None or not (key or address or headers):  # Inspect's own client adds them
         _check_custom_headers(custom)
+        if not base_url:
+            _refuse_a_service_address_that_would_show(f"{provider}/{own.model_id}" if own else model)
     if base_url and may_hold_login(base_url):
         raise ValueError("--base-url can't have a user or password in it, because every run's log names it")
     redirect = None if address or (provider == "kilo" and key) else _redirect(provider, own)  # with a key named, _gateway refuses any login
@@ -262,6 +273,16 @@ def _refuse_a_login_that_would_show(headers: dict[str, str], given_in: str) -> N
                 f"{given_in} has a user or password in the header {name} that can't be kept out of the log if the server repeats it. "
                 f"{STRONGER.format(MIN_SECRET_LENGTH)}"
             )
+
+
+def _refuse_a_service_address_that_would_show(model: str) -> None:
+    """One of SERVICE_ADDRESSES with a login or a key in it: Inspect calls it with a client of its own, whose replies aren't cleaned."""
+    from whitney.agent import may_hold_login, telling_keys
+
+    names = next((names for service, names in SERVICE_ADDRESSES.items() if model.startswith(service)), ())
+    called = next((name for name in (*names, "INSPECT_EVAL_MODEL_BASE_URL") if os.environ.get(name)), None) if names else None
+    if called and (may_hold_login(os.environ[called]) or telling_keys(os.environ[called])):
+        raise ValueError(f"{called} could have a user, password or key in it, which can't be kept out of the log for {model}; take it out of the address")
 
 
 def _refuse_a_proxy_that_no_client_can_read() -> None:

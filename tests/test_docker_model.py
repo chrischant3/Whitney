@@ -129,6 +129,69 @@ def test_a_gateway_address_that_a_key_cant_go_to_is_named_by_where_it_was_given(
         docker_model.answering_model(GATEWAY, GATEWAY, "TEAM_KEY", "http://other.example.com/v1")
 
 
+SERVICES = [
+    ("anthropic/bedrock/made-up", "ANTHROPIC_BEDROCK_BASE_URL"), ("anthropic/bedrock/made-up", "BEDROCK_ANTHROPIC_BASE_URL"),
+    ("anthropic/vertex/made-up", "ANTHROPIC_VERTEX_BASE_URL"), ("anthropic/vertex/made-up", "VERTEX_ANTHROPIC_BASE_URL"),
+    ("anthropic/azure/made-up", "AZUREAI_ANTHROPIC_BASE_URL"), ("anthropic/azure/made-up", "AZURE_ANTHROPIC_BASE_URL"),
+    ("openai/azure/made-up", "AZUREAI_OPENAI_BASE_URL"), ("openai/azure/made-up", "AZURE_OPENAI_BASE_URL"), ("openai/azure/made-up", "AZURE_OPENAI_ENDPOINT"),
+    ("openai/bedrock/made-up", "BEDROCK_OPENAI_BASE_URL"), ("openai/bedrock/made-up", "AWS_BEDROCK_BASE_URL"),
+]  # fmt: skip
+
+
+@pytest.fixture
+def no_services(monkeypatch):
+    for _, variable in SERVICES:
+        monkeypatch.delenv(variable, raising=False)
+
+
+@pytest.mark.parametrize("key", [None, "TEAM_KEY"])
+@pytest.mark.parametrize("address", ["https://team:made-up-pw-0123@llm.example.com", "https://llm.example.com/k3y-made-up-0123456789", "https://llm.example.com/?code=k3y0123456789"])
+@pytest.mark.parametrize("model, variable", SERVICES)
+def test_a_login_or_key_in_the_address_of_a_service_that_inspect_calls_by_itself_is_refused(no_services, monkeypatch, model, variable, address, key):
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setenv(variable, address)
+
+    with pytest.raises(ValueError) as refused:
+        docker_model.answering_model(model, model, key, None)
+
+    assert str(refused.value) == (
+        f"{variable} could have a user, password or key in it, which can't be kept out of the log for {model}; take it out of the address"
+    )
+
+
+@pytest.mark.parametrize("address", ["https://llm.example.com", "https://llm.example.com/anthropic/us-east-1/v1", "https://llm.example.com/?api-version=2024-10-21"])
+@pytest.mark.parametrize("model, variable", SERVICES)
+def test_any_other_address_of_such_a_service_still_works(no_services, monkeypatch, model, variable, address):
+    monkeypatch.setenv(variable, address)
+
+    assert docker_model.answering_model(model, model, None, None) == model
+
+
+def test_only_the_address_that_inspect_would_call_counts(no_services, monkeypatch):
+    """It takes the first that is set, and its own variable for any address last."""
+    with_a_key, bedrock = "https://llm.example.com/k3y-made-up-0123456789", "anthropic/bedrock/made-up"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
+    monkeypatch.setenv("BEDROCK_ANTHROPIC_BASE_URL", with_a_key)
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "https://llm.example.com")
+    assert docker_model.answering_model(bedrock, bedrock, None, None) == bedrock
+    assert docker_model.answering_model(HAIKU, HAIKU, None, None) == HAIKU
+
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "")
+    monkeypatch.delenv("BEDROCK_ANTHROPIC_BASE_URL")
+    monkeypatch.setenv("INSPECT_EVAL_MODEL_BASE_URL", with_a_key)
+    with pytest.raises(ValueError, match="^INSPECT_EVAL_MODEL_BASE_URL could have a user, password or key in it"):
+        docker_model.answering_model(bedrock, bedrock, None, None)
+
+
+def test_the_services_and_their_variables_are_inspects(no_services, monkeypatch):
+    from inspect_ai.model._providers import openai
+    from inspect_ai.model._providers.anthropic import AZURE_ANTHROPIC_BASE_URL_VARS
+
+    assert list(docker_model.SERVICE_ADDRESSES["anthropic/azure/"]) == AZURE_ANTHROPIC_BASE_URL_VARS
+    assert list(docker_model.SERVICE_ADDRESSES["openai/azure/"]) == openai.AZURE_OPENAI_BASE_URL_VARS
+    assert list(docker_model.SERVICE_ADDRESSES["openai/bedrock/"]) == openai.BEDROCK_OPENAI_BASE_URL_VARS
+
+
 def test_the_users_kilo_login_is_never_sent_to_an_address_that_isnt_kilos(tmp_path):
     login = tmp_path / "kilo/auth.json"
     login.parent.mkdir()
