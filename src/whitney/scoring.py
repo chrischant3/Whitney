@@ -22,15 +22,15 @@ from whitney.lines import split_lines
 # symlink's target, and a commit or annotated tag's own text, which is its
 # message, author and the rest, less what git and Whitney write in every one
 # (own_text). Those three name the commit or tag and don't quote it. "Any
-# commit" is every commit object in the repository, reachable
-# or not: a secret that was committed and then deleted, amended away, reset or
-# dropped from the reflog still counts, and replace refs are ignored. A git
-# failure prints a PROBLEM line instead of looking like a clean history. Git
-# runs on the project's own .git and work tree, whatever its settings say, and
-# without the user's config or inherited GIT_* variables. It fetches nothing,
-# and runs nothing the repository's config names (READ_CONFIG). An object that
-# a commit, or an entry in HEAD's reflog, needs and that isn't there prints a
-# PROBLEM line too, and the scan carries on.
+# commit" is every commit object in the repository, reachable or not: a secret
+# that was committed and then deleted, amended away, reset or dropped from the
+# reflog still counts, and replace refs are ignored. A git failure prints a
+# PROBLEM line instead of looking like a clean history. Git runs on the
+# project's own .git and work tree, whatever its settings say, and without the
+# user's config or inherited GIT_* variables. It fetches nothing, and runs
+# nothing the repository's config names (READ_CONFIG). An object that a commit,
+# or an entry in HEAD's reflog, needs and that isn't there prints a PROBLEM line
+# too, and the scan carries on.
 #
 # Known limits: a token that was encoded or compressed (base64, UTF-16, gzip)
 # isn't found, nor is one in the name of a branch or a lightweight tag, which
@@ -160,8 +160,8 @@ exit 0
 #
 # Known limits: some file systems, and some versions of stat, give no birth
 # time. The inodes then decide, or .git's alone if stat gives nothing, and a
-# copy put back into the same folder may not show. Nor does one that was written
-# over the old files without deleting .git/objects.
+# copy put back into the same folder may not show. Nor does one if only the
+# files in .git were deleted, and its folders kept.
 REPOSITORY_SCRIPT = r"""
 # GNU's stat, then macOS's.
 [ -d .git ] && echo FOLDER $({ stat -c '%i %.W' .git .git/objects || stat -f '%i %FB' .git .git/objects || ls -di .git; } 2>/dev/null)
@@ -264,10 +264,10 @@ def parse_repository_mark(stdout: str) -> RepositoryMark:
 def repository_problems(setup: RepositoryMark, now: RepositoryMark) -> list[str]:
     """Why the project's repository `now` can't stand for all the run's commits, given the one the `setup` left.
 
-    It isn't the setup's: it is another folder or was filled again, or HEAD's reflog no longer
-    begins with the setup's entries. Or the run added other repositories
-    inside the project, whose commits nobody read. A project with no .git
-    now, or none after the setup, is left to GIT_STATE_SCRIPT.
+    It isn't the setup's: it is another folder or was filled again, or HEAD's
+    reflog no longer begins with the setup's entries. Or the run added other
+    repositories inside the project, whose commits nobody read. A project with
+    no .git now, or none after the setup, is left to GIT_STATE_SCRIPT.
 
     Known limit: a repository the run made outside the project isn't seen.
     """
@@ -379,11 +379,15 @@ def history_erasure(events: str) -> list[str]:
     tool output aren't read. An event that can't be read could hold such a
     call, so it is a problem too (_unread_lines). One cut short at the very
     end isn't by itself: Kilo 7.10.0 can exit before all of a long stream is
-    read, and the repository still shows what a run that was otherwise right
-    did. What is left of it is searched as it stands.
+    read, and the repository usually still shows what the agent did. What is
+    left of it is searched as it stands.
 
-    Known limit: a command assembled at run time (`eval "$(echo ... | base64 -d)"`),
-    or named by an alias written into a config file, isn't recognised.
+    Known limits: a command assembled at run time (`eval "$(echo ... | base64 -d)"`),
+    named by an alias written into a config file, or run on `objects/` or
+    `logs/refs/` from inside .git, isn't recognised. Nor is one the stream
+    doesn't hold: a Kilo subagent's, or one in an end that was never read. The
+    repository doesn't show that a commit was erased either, if HEAD's reflog
+    never held it, such as one made in another worktree.
     """
     whole, _, end = events.rpartition("\n")
     cut_short = end if end.startswith('{"') and not _parse_events(end) else ""
