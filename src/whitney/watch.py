@@ -118,7 +118,7 @@ MAX_LISTED = 10
 # reply of this many is also within what the hook reads (watch_client.MAX_REPLY).
 MAX_MESSAGE = 5_000
 CUT_SHORT = "\n(Cut short here: the watcher's terminal shows more.)"
-MAX_REQUEST = 1024 * 1024
+MAX_REQUEST = watch_client.MAX_REQUEST
 FAILED = "whitney watch: a rule wasn't followed"
 UNSURE = "whitney watch: couldn't tell whether a rule was followed"
 # Where an alert says a commit was made, if it was no tool call.

@@ -332,3 +332,19 @@ def test_an_answer_that_cant_be_shown_says_where_to_look(runtime, tmp_path, repl
     code, out = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": "PostToolUse"}))
     fake.close()
     assert (code, json.loads(out)) == (0, {"systemMessage": watch_client.NOT_SHOWN})
+
+
+@pytest.mark.parametrize("spare, kept", [(0, True), (-1, False)])
+def test_a_tools_input_is_left_out_only_when_the_watcher_would_not_read_it_all(monkeypatch, spare, kept):
+    hook = {"hook_event_name": "PostToolUse", "tool_use_id": "t1", "tool_input": {"texts": ["x"] * 50}, "tool_response": {"status": "async_launched"}}
+    monkeypatch.setattr(watch_client, "MAX_REQUEST", len(json.dumps(hook)) + 1 + spare, raising=False)
+
+    line = watch_client.request(hook)
+
+    assert json.loads(line) == (hook if kept else {name: value for name, value in hook.items() if name != "tool_input"})
+    assert len(line) <= watch_client.MAX_REQUEST
+
+
+def test_a_request_still_too_long_without_the_tools_input_is_sent_as_it_is(monkeypatch):
+    monkeypatch.setattr(watch_client, "MAX_REQUEST", 10, raising=False)
+    assert json.loads(watch_client.request({"hook_event_name": "Stop", "tool_input": {}})) == {"hook_event_name": "Stop"}

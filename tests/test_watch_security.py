@@ -869,3 +869,21 @@ def test_the_messages_of_many_commits_are_read_together(watcher, project, monkey
 
     assert what_happened(message).endswith(": commit message (.env DB_PASSWORD)") and what_happened(message).count("commit message") == 1
     assert ran.count(("cat-file", "--batch")) == 1
+
+
+def test_a_commit_made_by_a_call_with_a_very_large_input_alerts(watcher, project, short_dir, monkeypatch):
+    """The watcher reads 1 MiB of a request at most, so one listing hundreds of long texts was taken for no event at all."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_dir / "run"))
+    call = {"tool_name": "mcp__git__save", "tool_input": {"texts": ["x" * 10_000] * 200}, "tool_use_id": "large"}
+    server = watch.start_server(watcher, watch.prepare_socket(project))
+    try:
+        path = watch_client.socket_path(str(project))
+        assert watch_client.ask(path, watch_client.request({"hook_event_name": "PreToolUse", **call})) == {}
+        subprocess.run(SAVE, shell=True, cwd=project, check=True)
+        message = watch_client.ask(path, watch_client.request({"hook_event_name": "PostToolUse", **call})).get("systemMessage", "")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert "committed env file(s): .env" in message
+    assert message.endswith("In: mcp__git__save")
