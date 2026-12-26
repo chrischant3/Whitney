@@ -200,6 +200,14 @@ def test_five_are_named_and_the_users_own_are_kept(consumer, dotenv, recorded, c
     assert (os.environ["SETTING_1"], os.environ["INSPECT_LOG_DIR"]) == ("my-own", "my-logs")
 
 
+def test_the_version_of_bun_that_an_app_is_built_with_doesnt_stop_a_run(consumer, dotenv, recorded, capsys, monkeypatch):
+    monkeypatch.delenv("BUN_VERSION", raising=False)
+    dotenv("BUN_VERSION=1.3.0\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert left_out(capsys).startswith("BUN_VERSION, which Whitney leaves out of a run.") and "BUN_VERSION" not in os.environ
+
+
 @pytest.mark.parametrize("name", ["AWS_REGION", "AWS_DEFAULT_REGION", "ANTHROPIC_VERTEX_REGION"])
 def test_a_region_is_only_taken_if_it_is_a_name(consumer, dotenv, recorded, capsys, monkeypatch, name):
     """It's written into the address that a call goes to."""
