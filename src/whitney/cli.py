@@ -116,16 +116,18 @@ WEB_ADDRESS = re.compile(r"(https?://)(.*)", re.DOTALL)
 PLAIN_HTTP_ELSEWHERE = re.compile(r"(?i)http://(?!(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$))")  # to another machine than this one
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
 # What a .env can't set (_load_dotenv): a variable that has the dynamic linker, a shell, git, Python, Node, Docker or
-# Inspect load code from where it says. These are the ones known of, not all there could be.
+# Inspect load code from where it says, or has a version manager's shim on PATH start another `kilo` or `claude`
+# (version_managers.py). These are the ones known of, not all there could be.
 LOADS_CODE = re.compile(
     r"((LD|DYLD)_\w+|NODE_OPTIONS|NODE_PATH|BUN_OPTIONS|PATH|SHELL|BASH_ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*"
     r"|PYTHON(PATH|HOME|USERBASE|STARTUP|BREAKPOINT|EXECUTABLE|PLATLIBDIR|PYCACHEPREFIX)|PERL5(LIB|OPT|DB)|RUBY(OPT|LIB)"
     r"|GIT_(CONFIG|SSH)\w*|GIT_(EXEC_PATH|DIR|COMMON_DIR|WORK_TREE|TEMPLATE_DIR|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND)"
-    r"|DOCKER_CONFIG|OPENSSL_(CONF|MODULES|ENGINES)|GCONV_PATH|INSPECT_TELEMETRY|INSPECT_API_KEY_OVERRIDE)=.+"
+    r"|DOCKER_CONFIG|OPENSSL_(CONF|MODULES|ENGINES)|GCONV_PATH|INSPECT_TELEMETRY|INSPECT_API_KEY_OVERRIDE"
+    r"|(ASDF|MISE|RBENV|PYENV|NODENV|NVM|VOLTA|FNM)_\w+|XDG_DATA_HOME|HOME)=.+"
     r"|PYTHONWARNINGS=.*\..*", re.DOTALL
 )  # fmt: skip
 # And what it is warned about: where the run's key is sent, or whose certificate the server there may show. The addresses are Inspect's, in Docker mode.
-MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|XDG_CONFIG_HOME|HOME")
+MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|XDG_CONFIG_HOME")
 MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL")
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (

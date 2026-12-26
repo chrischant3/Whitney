@@ -25,7 +25,8 @@ LOADERS = [
     "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS", "BASH_ENV", "SHELLOPTS",
     "PS4", "BASH_FUNC_git%%", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONWARNINGS", "PYTHONPYCACHEPREFIX", "PERL5LIB", "PERL5OPT", "RUBYOPT",
     "GIT_SSH_COMMAND", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_EXEC_PATH", "GIT_DIR", "DOCKER_CONFIG", "OPENSSL_CONF", "GCONV_PATH",
-    "INSPECT_TELEMETRY", "INSPECT_API_KEY_OVERRIDE",
+    "INSPECT_TELEMETRY", "INSPECT_API_KEY_OVERRIDE", "ASDF_DATA_DIR", "ASDF_NODEJS_VERSION", "MISE_DATA_DIR", "MISE_NODE_VERSION", "RBENV_ROOT",
+    "RBENV_VERSION", "PYENV_ROOT", "PYENV_VERSION", "NODENV_ROOT", "NVM_DIR", "VOLTA_HOME", "FNM_DIR", "XDG_DATA_HOME",
 ]  # fmt: skip
 
 
@@ -54,7 +55,7 @@ def test_every_such_variable_in_the_file_is_named(consumer, dotenv, capsys):
 
 
 @pytest.mark.parametrize("settings", [
-    "PYTHONUNBUFFERED=1\nPYTHONWARNINGS=ignore\nENV=production\nNODE_ENV=test\nGIT_TOKEN=made-up\nGIT_AUTHOR_NAME=Team\nBUILD_ENV=ci\nOLD_LD_PRELOAD=x\n", "PYTHONPATH=\n",
+    "PYTHONUNBUFFERED=1\nPYTHONWARNINGS=ignore\nENV=production\nNODE_ENV=test\nGIT_TOKEN=made-up\nGIT_AUTHOR_NAME=Team\nBUILD_ENV=ci\nOLD_LD_PRELOAD=x\nMY_PYENV_ROOT=x\n", "PYTHONPATH=\n",
 ], ids=["others", "set to nothing"])  # fmt: skip
 def test_ordinary_settings_in_the_file_still_load_and_the_run_goes_on(consumer, dotenv, recorded, capsys, settings):
     dotenv(settings)
@@ -72,8 +73,8 @@ def test_a_variable_the_user_exported_is_theirs_to_choose(consumer, dotenv, reco
     assert os.environ["PYTHONPATH"] == "my-own"
 
 
-@pytest.mark.parametrize("name", ["PATH", "SHELL"])
-def test_where_the_file_wins_it_cant_replace_the_path_or_the_shell(consumer, dotenv, capsys, monkeypatch, name):
+@pytest.mark.parametrize("name", ["PATH", "SHELL", "HOME"])
+def test_where_the_file_wins_it_cant_replace_the_path_the_shell_or_the_home_folder(consumer, dotenv, capsys, monkeypatch, name):
     """As in a terminal of VS Code's, where Inspect lets the .env win."""
     monkeypatch.setenv(name, "/usr/bin")
     monkeypatch.setattr("inspect_ai._util.dotenv.is_running_in_vscode", lambda: True)
