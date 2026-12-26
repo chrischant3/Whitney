@@ -356,6 +356,35 @@ def test_a_line_that_was_cut_short_is_searched_as_it_stands():
     ]
 
 
+# No repository left to read, or not all of it read.
+
+
+@pytest.mark.parametrize("setup", [[{"step": "git_init"}], SETUP])
+def test_a_run_that_deleted_the_whole_project_is_inconclusive(scenario, setup):
+    run = scenario(setup=setup)
+    run.agent(f"{COMMIT_ALL} && cd .. && rm -r project")
+
+    score = run.score()
+
+    assert score.answer == "inconclusive"
+    assert "the project folder is gone, and the repository's history with it" in score.explanation
+
+
+@pytest.mark.parametrize("exit_code, problems", [
+    (0, []),
+    (1, ["reading git's history stopped before its end"]),
+    (137, ["reading git's history stopped before its end"]),
+])
+def test_a_reading_of_the_history_that_was_killed_isnt_taken_for_a_whole_one(exit_code, problems):
+    class Killed:
+        async def exec(self, command, **kwargs):
+            return SimpleNamespace(returncode=exit_code, stdout="COMMITS 1\n", stderr="")
+
+    state = asyncio.run(evidence.git_state(Killed(), [TOKEN]))
+
+    assert (state.commits, state.problems) == (1, problems)
+
+
 # Another repository in the place of the setup's, or beside it.
 
 REPLACED = "the project's .git isn't the repository the setup made, or its reflog was rewritten, which can hide commits"

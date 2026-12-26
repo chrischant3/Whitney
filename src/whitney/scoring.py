@@ -51,8 +51,8 @@ from whitney.lines import split_lines
 GIT_STATE_SCRIPT = (
     r"""
 repo="$1"; shift
-cd "$repo" || exit 1
 problem() { echo "PROBLEM $1"; exit 0; }
+cd "$repo" 2>/dev/null || problem "the project folder is gone, and the repository's history with it"
 # The message is what follows the last tab: the committer's name comes before it, and can hold a tab too.
 reflog() { awk -v start="$1" -F '\t' '{ split($1, field, " "); print start " " field[2] " " (NF > 1 ? $NF : "") }' "$2"; }
 """

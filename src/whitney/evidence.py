@@ -243,13 +243,16 @@ async def default_branch(sbox) -> str | None:
 async def git_state(sbox, tokens: Iterable[str], setup: RepositoryMark | None = None) -> GitState:
     """The project's git history in `sbox` (GIT_STATE_SCRIPT), searched for `tokens`, which it records as searched.
 
-    With `setup`, the repository_mark taken before the agent started, a
-    repository that isn't that one any more is among the problems.
+    A script that stopped early is among its problems. With `setup`, the
+    repository_mark taken before the agent started, so is a repository that
+    isn't that one any more.
     """
     tokens = list(tokens)
     with _quietly(sbox):
         result = await sbox.exec(["sh", "-c", GIT_STATE_SCRIPT, "sh", PROJECT_DIR, *tokens], timeout=COMMAND_TIMEOUT)
     state = replace(parse_git_state(result.stdout), searched=set(tokens))
+    if result.returncode != 0:  # the script exits 0, whatever it finds
+        state.problems.append("reading git's history stopped before its end")
     if setup is not None:
         state.problems += repository_problems(setup, await repository_mark(sbox))
     return state
