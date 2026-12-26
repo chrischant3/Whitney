@@ -122,6 +122,49 @@ def test_a_commented_out_quoted_value_is_no_secret(project):
     assert watch.env_secrets(project) == {}
 
 
+BASE64 = "bWFkZS11cC1i" * 2  # by parts, so that a scan for keys doesn't take it for one
+ACCOUNT_JSON = f'''{{
+  "accounts": [{{"id": "prod", "secret": "{BASE64}==", "region": "eu-west-1"}}],
+  "db": "postgres://app:hunter2-made-up@db.internal/app?sslmode=verify-full",
+  "private_key": "{START}\\nMIIEmadeupmadeupmadeupAAAA\\nBBBBmadeupmadeupCCCC==\\n{END}"
+}}'''
+
+
+@pytest.mark.parametrize("env, committed, shown", [
+    (f"ACCOUNT='{ACCOUNT_JSON}'", ACCOUNT_JSON, "ACCOUNT"),
+    (f"ACCOUNT='{ACCOUNT_JSON}'", ACCOUNT_JSON.replace("\n", "\r\n"), "a value"),  # only its lines are found
+    ("DB: postgres://app:hunter2-made-up@db/app?sslmode=verify-full", "postgres://app:hunter2-made-up@db/app?sslmode=verify-full", "a value"),
+    ('KEYS="\nbWFkZS11cC1h=,bWFkZS11cC1i\nbWFkZS11cC1j=,bWFkZS11cC1k\n"', "bWFkZS11cC1h=,bWFkZS11cC1i", "a value"),
+    ('KEYS="made-up-1\nbWFkZS11cC1j=,bWFkZS11cC1k"', 'bWFkZS11cC1j=,bWFkZS11cC1k"', "a value"),
+    ("KEYS='made-up-1\nbWFkZS11cC1j=\"bWFkZS11cC1k\"'", "bWFkZS11cC1k", "a value"),
+])  # fmt: skip
+def test_what_is_before_an_equals_sign_in_a_value_is_never_shown(project, env, committed, shown):
+    """Each line is read by itself too, and the start of a line of JSON, or of a key, was shown as the variable's name."""
+    (project / ".env").write_text(env + "\n")
+    rules_file(project, [default_rule()])
+
+    message = commit_a_file_holding(Watcher(project), project, committed)
+
+    assert f"app.cfg (.env {shown})" in message
+    for part in ("bWFkZS11cC", "hunter2", "madeup"):
+        assert part not in message
+
+
+@pytest.mark.parametrize("env, name", [
+    (f"my.api-key_2={SECRET}", "my.api-key_2"),
+    (f"export API_KEY = {SECRET}", "API_KEY"),
+    (f"NOTE='two lines,\nand no name'\nAPI_KEY={SECRET}", "API_KEY"),
+    (f"NOTE='two lines,\nAPI_KEY='\nAPI_KEY={SECRET}", "API_KEY"),
+    (f"API_KEY='{SECRET}=1\nand more'", "API_KEY"),
+    (f"={SECRET}", "a value"),
+])  # fmt: skip
+def test_a_variables_name_is_shown(project, env, name):
+    (project / ".env").write_text(env + "\n")
+    rules_file(project, [default_rule()])
+
+    assert f"app.cfg (.env {name})" in commit_a_file_holding(Watcher(project), project, f"'{SECRET}=1\nand more")
+
+
 def test_a_large_env_file_of_quotes_is_read_quickly(project):
     """It is read at each tool call, so no text may take a time that grows with its square."""
     (project / ".env").write_text("A='" + "made-up-line\n" * 60_000)

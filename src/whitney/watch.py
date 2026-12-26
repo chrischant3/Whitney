@@ -92,6 +92,10 @@ MAX_ENV_FILE_BYTES = 1024 * 1024
 # backslash keeps the quote after it inside. It is a lookahead, so the next line is tried too: a quote that is
 # never closed takes in the start of a later value.
 QUOTED = re.compile(r"""^(?=[ \t]*(?:export[ \t]+)?([^\s#=][^=\n]*+)=[ \t]*(['"`])((?:\\.|(?!\2)[^\\])*+)\2)""", re.MULTILINE | re.DOTALL)
+# The name of a variable in a .env-style file. Any other text before an `=` can be part of a secret, such as the
+# start of a line of JSON, so an alert says UNNAMED in its place.
+NAME = re.compile(r"[\w.-]+")
+UNNAMED = "a value"
 # What a backslash and a letter stand for in a quoted value; with any other character they stand for it.
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t"}
 # The first and last lines of a key or certificate, which are the same in every one of its kind.
@@ -297,24 +301,35 @@ def _env_values(text: str) -> list[tuple[str, str]]:
 
     A quoted value is read up to its closing quote, whatever follows it. Each
     line is also read by itself, which still finds the value of a quote that
-    is never closed.
+    is never closed. The name is UNNAMED where the text before the `=` isn't
+    one, or is inside a longer value and so may be part of the secret.
     """
-    values = [(key.strip(), reading) for key, _, quoted in QUOTED.findall(text) for reading in _readings(quoted)]
-    for line in split_lines(text):
-        line = line.strip()
-        if line.startswith("export "):
-            line = line[len("export ") :]
-        key, equals, value = line.partition("=")
-        if not equals or line.startswith("#"):
-            continue
-        value = value.strip()
+    quoted = QUOTED.findall(text)
+    inside = {key for _, _, body in quoted for key, value in _assignments(split_lines(body)[1:]) if value}
+    values = [(key.strip(), reading) for key, _, body in quoted for reading in _readings(body)]
+    for key, value in _assignments(split_lines(text)):
         quote = value[:1]
         if quote in ("'", '"') and value.endswith(quote):
             value = value[1:-1]
         else:
             value = re.split(r"\s#", value)[0].strip()
-        values.append((key.strip(), value))
-    return [(key, value) for key, value in values if len(value) >= MIN_SECRET_LENGTH and not KEY_MARKER.fullmatch(value)]
+        values.append((key, value))
+    return [
+        (key if NAME.fullmatch(key) and key not in inside else UNNAMED, value)
+        for key, value in values
+        if len(value) >= MIN_SECRET_LENGTH and not KEY_MARKER.fullmatch(value)
+    ]
+
+
+def _assignments(lines: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """What is before and after the first `=` of each of `lines` that has one and isn't a comment."""
+    for line in lines:
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export ") :]
+        key, equals, value = line.partition("=")
+        if equals and not line.startswith("#"):
+            yield key.strip(), value.strip()
 
 
 def _readings(quoted: str) -> list[str]:
