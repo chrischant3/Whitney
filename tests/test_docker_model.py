@@ -164,3 +164,17 @@ def test_a_subagents_model_has_the_runs_key_if_it_is_the_same_providers(monkeypa
 ])  # fmt: skip
 def test_the_record_names_what_inspect_used_and_never_a_key(model, given, environ, expected):
     assert docker_model.access(model, *given, None, environ) == expected
+
+
+@pytest.mark.parametrize("address", [
+    "https://p.example.com/path-part-Zq83mLt/v1", "https://p.example.com/v1?region=eu",
+    "https://p.example.com/k3y/v1",  # too short to be found in a reply, but not written here
+])  # fmt: skip
+def test_only_an_address_that_could_have_a_key_in_it_is_recorded_by_its_variable(address):
+    def recorded(address: str, base_url: str | None = None) -> str:
+        return docker_model.access("openai/gpt-5.2", None, base_url, None, {"OPENAI_BASE_URL": address})["base_url"]
+
+    assert recorded(address) == "$OPENAI_BASE_URL"
+    assert recorded(address, base_url=address) == address  # --base-url is recorded as given
+    for ordinary in ("https://p.example.com/openai/v1", "http://127.0.0.1:8080/v1beta/openai/", "https://p.example.com/team-gateway/v1"):
+        assert recorded(ordinary) == ordinary

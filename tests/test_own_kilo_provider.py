@@ -7,9 +7,14 @@ import asyncio
 import functools
 import html
 import json
+import logging
+import re
+import socket
 import threading
+import zipfile
 from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import StreamRequestHandler, ThreadingTCPServer
 from types import SimpleNamespace
 from urllib.parse import quote
 
@@ -19,7 +24,7 @@ from inspect_ai.model._providers.util import hooks
 from inspect_ai.solver import generate
 
 from whitney import cli, docker_model, kilo_models, targets, tasks
-from whitney.agent import docker_secrets, sent_login
+from whitney.agent import address_keys, basic_login, docker_secrets, sent_login
 from whitney.evidence import run_secrets
 from whitney.report import _model_access_label
 
@@ -82,7 +87,7 @@ def kilo_config(tmp_path, monkeypatch):
 def proxy():
     """Answers each of the three request formats, and keeps each request's path, headers and model in `seen`. It refuses a key in `refused`, and quotes it.
 
-    A status, content type and body in `replies` are sent to the next request instead, with any more headers after them.
+    A status, content type and body in `replies` are sent to the next request instead, with any more headers after them. The status can have a reason.
     """
     seen, refused, replies = [], [], []
 
@@ -90,15 +95,16 @@ def proxy():
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["content-length"])))
             seen.append(SimpleNamespace(path=self.path, headers=self.headers, model=request["model"]))
-            streamed = self.path == "/v1/messages" and request.get("stream")
-            body = (STREAMED_MESSAGE if streamed else json.dumps(ANSWERS.get(self.path))).encode()
+            asked = self.path[self.path.find("/v1/"):]  # whatever is before it
+            streamed = asked == "/v1/messages" and request.get("stream")
+            body = (STREAMED_MESSAGE if streamed else json.dumps(ANSWERS.get(asked))).encode()
             quoted = [key for key in refused if key in str(self.headers)]
             if quoted:
                 error = {"error": {"message": f"Key {quoted[0]} may not use this model (refusé)"}}
                 streamed, body = False, json.dumps(error, ensure_ascii=False).encode("latin-1")  # which isn't UTF-8
             reply = 401 if quoted else 200, "text/event-stream" if streamed else "application/json", body
             status, content_type, body, *headers = replies.pop(0) if replies else reply
-            self.send_response(status)
+            self.send_response(*(status if isinstance(status, tuple) else [status]))
             for name, value in [("content-type", content_type), ("content-length", str(len(body))), *headers]:
                 self.send_header(name, value)
             self.end_headers()
@@ -1155,6 +1161,429 @@ def test_the_record_of_either_target_is_redacted_of_the_logins_that_inspect_send
     assert run_secrets("claude-code", "local", None, environ) == [KEY]  # Claude Code is given neither address
 
 
+# --- A key in the path or query of a provider's address, which the vendors' clients write in errors of their own.
+
+IN_PATH = "path-part-Zq83mLt92xVb"
+
+
+def with_a_key(address: str) -> str:
+    return address.replace("/v1", f"/{IN_PATH}/v1")
+
+
+@pytest.fixture
+def behind_a_key(kilo_config, proxy, monkeypatch):
+    """Gives a provider an address with a key in its path, in the user's Kilo config or in a variable, and returns a model of the provider's."""
+
+    def give(model: str, given: str, address_variable: str | None, address: str | None = None) -> str:
+        address = address or with_a_key(proxy.url)
+        if not address_variable:
+            kilo_config(company=company(address, npm=given))
+            return model
+        kilo_config()
+        monkeypatch.setenv(given, KEY)
+        monkeypatch.setenv(address_variable, address.removesuffix("/v1") if model.startswith("anthropic/") else address)
+        return model
+
+    return give
+
+
+IN_THE_CONFIG = [("company/model-a", npm, None) for npm in ("@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic")]
+IN_A_VARIABLE = [
+    ("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_BASE_URL"),
+    ("openai/gpt-5.2", "OPENAI_API_KEY", "INSPECT_EVAL_MODEL_BASE_URL"),
+    ("anthropic/claude-haiku-4-5", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+    ("anthropic/claude-haiku-4-5", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),
+    ("kilo/openai/gpt-5.2", "KILO_API_KEY", "KILO_BASE_URL"),
+]
+BY_ANY_ROUTE = pytest.mark.parametrize("route", IN_THE_CONFIG + IN_A_VARIABLE, ids=[
+    "config, chat", "config, openai", "config, anthropic", "openai", "inspects own", "anthropic", "anthropic token", "gateway",
+])  # fmt: skip
+
+
+def all_it_writes(answering, folder, caplog, capsys, **options) -> str:
+    """Every byte of the log of one call to `answering`, with what Inspect prints and what it writes to its own trace file."""
+    caplog.set_level(logging.DEBUG)
+    inspects = logging.getLogger("inspect_ai")
+    inspects.addHandler(caplog.handler)  # which a process's first run keeps its lines from
+    try:
+        eval(Task(), model=answering, log_dir=str(folder / "logs"), log_format="eval", display="plain", max_retries=0, **options)
+    finally:
+        inspects.removeHandler(caplog.handler)
+    [log] = (folder / "logs").glob("*.eval")
+    with zipfile.ZipFile(log) as entries:
+        logged = [entries.read(name).decode() for name in entries.namelist()]
+    printed = capsys.readouterr()
+    return "\n".join([*logged, printed.out, printed.err, caplog.text])
+
+
+@BY_ANY_ROUTE
+@pytest.mark.parametrize("status, reason, said, headers", [
+    (400, "Bad Request", "The prompt is no good", []),
+    (401, f"No {IN_PATH}", f"{IN_PATH} may not enter", [("x-request-id", f"/{IN_PATH}/v1-17")]),
+], ids=["quotes nothing", "quotes everything"])  # fmt: skip
+def test_a_key_in_an_addresss_path_is_sent_and_left_out_of_an_error(
+    behind_a_key, proxy, tmp_path, caplog, capsys, route, status, reason, said, headers
+):
+    model = behind_a_key(*route)
+    refusal = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": said}})
+    proxy.replies += [((status, reason), "application/json", refusal.encode(), *headers)] * 2
+
+    written = all_it_writes(docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)), tmp_path, caplog, capsys)
+
+    assert proxy.seen[0].path.startswith(f"/{IN_PATH}/v1/")
+    assert proxy.seen[0].headers["host"] == proxy.url.split("/")[2]
+    assert re.search(rf"\b{status}( -)? {re.escape(said.replace(IN_PATH, '[redacted]'))}", written)
+    assert "invalid_request_error" in written
+    assert re.search(r"POST http://\S+/\[redacted\]/", written)  # Inspect's own record of the call
+    assert IN_PATH not in written
+
+
+@pytest.mark.parametrize("said", ["The prompt is no good", f"{IN_PATH} may not enter"], ids=["quotes nothing", "quotes everything"])
+@pytest.mark.parametrize("route", [*IN_THE_CONFIG, IN_A_VARIABLE[2]], ids=["config, chat", "config, openai", "config, anthropic", "anthropic"])
+def test_a_key_in_an_addresss_path_is_left_out_of_an_error_in_a_stream(behind_a_key, proxy, tmp_path, caplog, capsys, route, said):
+    model = behind_a_key(*route)
+    event = {"type": "error", "error": {"type": "invalid_request_error", "message": said}}
+    proxy.replies += [(200, "text/event-stream", f"event: error\ndata: {json.dumps(event)}\n\n".encode())] * 2
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+    setattr(answering.api, "streaming" if hasattr(answering.api, "streaming") else "stream", True)
+
+    written = all_it_writes(answering, tmp_path, caplog, capsys)
+
+    assert said.replace(IN_PATH, "[redacted]") in written
+    assert IN_PATH not in written
+
+
+@pytest.fixture
+def broken_server():
+    """Sends each caller the bytes in `reply`, or nothing until the test ends if that is None."""
+    ended, sent = threading.Event(), SimpleNamespace(reply=b"")
+
+    class Handler(StreamRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            if sent.reply is None:
+                ended.wait(30)
+            else:
+                self.wfile.write(sent.reply)
+
+    server = ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    sent.url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    yield sent
+    ended.set()
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("reply, says", [
+    (b"", "Server disconnected without sending a response"),
+    (f"HTTP/1.1 200 OK\r\nno colon in /{IN_PATH}/v1\r\n\r\n".encode(), "no colon in "),
+    (None, "imed out"),
+], ids=["nothing", "not HTTP", "too late"])  # fmt: skip
+@pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_THE_CONFIG[2], IN_A_VARIABLE[2]], ids=["config, chat", "config, anthropic", "anthropic"])
+def test_a_key_in_an_addresss_path_is_left_out_of_a_failed_call(behind_a_key, broken_server, tmp_path, caplog, capsys, monkeypatch, route, reply, says):
+    """The clients say little of these, but Inspect logs the traceback too, with each error behind them, and every variable if it's asked to."""
+    monkeypatch.setenv("INSPECT_TRACEBACK_LOCALS", "1")
+    model = behind_a_key(*route, with_a_key(broken_server.url))
+    broken_server.reply = reply
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+    answering.api.client.timeout, answering.api.client.max_retries = 0.3, 0
+
+    written = all_it_writes(answering, tmp_path, caplog, capsys)
+
+    assert says in written
+    assert IN_PATH not in written
+    if route in IN_THE_CONFIG:
+        assert "127.0.0.1" not in written
+
+
+@pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_THE_CONFIG[2], IN_A_VARIABLE[2]], ids=["config, chat", "config, anthropic", "anthropic"])
+def test_an_error_still_says_why_nothing_could_be_reached(behind_a_key, tmp_path, caplog, capsys, route):
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+    written = {}
+    for address in (f"http://127.0.0.1:{port}/{IN_PATH}/v1", f"no-scheme/{IN_PATH}/v1"):
+        model = behind_a_key(*route, address)
+        answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+        answering.api.client.max_retries = 0
+        written[address[:4]] = all_it_writes(answering, tmp_path / address[:4], caplog, capsys)
+
+    assert "Connect call failed" in written["http"]
+    assert f"', {port})" not in written["http"]  # which names the machine that a private address is on
+    assert "missing an 'http://' or 'https://' protocol" in written["no-s"]
+    assert IN_PATH not in str(written)
+
+
+@BY_ANY_ROUTE
+def test_a_key_in_an_addresss_path_is_left_out_after_inspect_renews_its_client(behind_a_key, proxy, monkeypatch, route):
+    model = behind_a_key(*route)
+    written = []
+    monkeypatch.setattr(hooks.logger, "log", lambda level, message: written.append(message))
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+
+    async def ask_and_renew() -> list[str]:
+        first = await answering.generate("ping")
+        await answering.api.aclose()
+        answering.api.initialize()  # as Inspect does after some refusals
+        return [first.completion, (await answering.generate("ping")).completion]
+
+    told = "http://private-address.invalid/[redacted]/" if route in IN_THE_CONFIG else proxy.url.replace("/v1", "/[redacted]/")
+    assert asyncio.run(ask_and_renew()) == ["PONG", "PONG"]
+    assert len(written) == len(proxy.seen) and all(f"POST {told}" in line for line in written)
+
+
+@pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_THE_CONFIG[2], IN_A_VARIABLE[0]])
+@pytest.mark.parametrize("moved_to", ["", "http://{host}"], ids=["on the same host", "to a whole address"])
+def test_a_redirect_is_followed_from_the_real_address(behind_a_key, proxy, monkeypatch, route, moved_to):
+    model = behind_a_key(*route)
+    written = []
+    monkeypatch.setattr(hooks.logger, "log", lambda level, message: written.append(message))
+    path = {"@ai-sdk/openai-compatible": "/v1/chat/completions", "@ai-sdk/anthropic": "/v1/messages"}.get(route[1], "/v1/responses")
+    location = f"{moved_to.format(host=proxy.url.split('/')[2])}/{IN_PATH}/moved{path}"
+    proxy.replies.append((307, "text/plain", b"", ("location", location)))
+
+    assert ask(model) == "PONG"
+
+    assert proxy.seen[1].path == f"/{IN_PATH}/moved{path}"
+    assert proxy.seen[1].headers["host"] == proxy.url.split("/")[2]
+    assert written and IN_PATH not in str(written)
+
+
+@pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_THE_CONFIG[2]])
+def test_a_cookie_that_a_private_address_sets_comes_back_to_it(behind_a_key, proxy, monkeypatch, route):
+    """As one that keeps a caller on the same machine behind a load balancer."""
+    model = behind_a_key(*route)
+    written = []
+    monkeypatch.setattr(hooks.logger, "log", lambda level, message: written.append(message))
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+    proxy.replies.append((400, "application/json", b"{}", ("set-cookie", "machine=17; Path=/")))
+
+    async def ask_twice() -> str:
+        with pytest.raises(Exception, match="400"):
+            await answering.generate("ping")
+        return (await answering.generate("ping")).completion
+
+    assert asyncio.run(ask_twice()) == "PONG"
+    assert proxy.seen[1].headers["cookie"] == "machine=17"
+    assert len(written) == 2 and IN_PATH not in str(written)
+
+
+def test_a_host_header_of_the_users_own_is_sent_as_it_is(kilo_config, proxy, monkeypatch):
+    written = []
+    monkeypatch.setattr(hooks.logger, "log", lambda level, message: written.append(message))
+    kilo_config(company=company(with_a_key(proxy.url), options={"baseURL": with_a_key(proxy.url), "headers": {"Host": "llm.example.com"}}))
+
+    assert ask("company/model-a") == "PONG"
+
+    assert proxy.seen[0].headers["host"] == "llm.example.com"
+    assert written and IN_PATH not in str(written)
+
+
+@pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_THE_CONFIG[1], IN_A_VARIABLE[0]])
+def test_a_key_in_an_addresss_query_is_sent_as_before_and_left_out(behind_a_key, proxy, tmp_path, caplog, capsys, route):
+    model = behind_a_key(*route, f"{proxy.url}?code={IN_PATH}")
+    refusal = json.dumps({"error": {"type": "invalid_request_error", "message": f"No code {IN_PATH}"}})
+    proxy.replies += [(400, "application/json", refusal.encode())] * 2
+
+    written = all_it_writes(docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)), tmp_path, caplog, capsys)
+
+    path = proxy.seen[0].path
+    assert path in (f"/v1/?code={IN_PATH}chat/completions", f"/v1/?code={IN_PATH}responses")  # which is what OpenAI's client makes of one
+    assert "No code [redacted]" in written
+    assert IN_PATH not in written
+
+
+def test_a_replys_headers_are_left_out_of_a_log_of_everything(behind_a_key, proxy, tmp_path, caplog, capsys):
+    """`INSPECT_LOG_LEVEL=debug` logs what the library below the clients reads too."""
+    logging.getLogger("httpcore2").setLevel(logging.DEBUG)
+    model = behind_a_key(*IN_THE_CONFIG[0])
+    proxy.replies.append((200, "application/json", json.dumps(ANSWERS["/v1/chat/completions"]).encode(), ("x-served-by", IN_PATH)))
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+
+    written = all_it_writes(answering, tmp_path, caplog, capsys, log_level="debug", log_level_transcript="debug")
+
+    assert "PONG" in written
+    assert IN_PATH not in written and "127.0.0.1" not in written
+
+
+def test_the_name_of_the_model_in_an_addresss_path_is_kept_in_an_answer(kilo_config, proxy):
+    kilo_config(company=company(proxy.url.replace("/v1", f"/deployments/gpt-4o-mini/{IN_PATH}/v1"), models={"gpt-4o-mini": MODEL_A}))
+    answer = json.dumps(ANSWERS["/v1/chat/completions"]).replace("PONG", f"I'm gpt-4o-mini at {IN_PATH}")
+    proxy.replies.append((200, "application/json", answer.encode()))
+
+    assert ask("company/gpt-4o-mini") == "I'm gpt-4o-mini at [redacted]"
+
+
+@pytest.mark.parametrize("url, keys", [
+    (f"https://llm.example.com/{IN_PATH}/v1", [IN_PATH]),
+    ("https://llm.example.com/a%2Fkey-17/v1beta", ["a%2Fkey-17", "a/key-17"]),
+    ("https://llm.example.com/v1?code=Zq83==&region=eu-1", ["Zq83==", "eu-1"]),
+    ("https://llm.example.com/v1?Zq83mLt92", ["Zq83mLt92"]),
+    ("https://llm.example.com/k3y", ["k3y"]),
+    ("https://team:pw-Zq83@llm.example.com:8080/v1", []),
+    ("https://llm.example.com/openai/v1/", []),
+    ("https://api.kilo.ai/api/gateway", []),
+    ("https://llm.example.com/serving-endpoints", ["serving-endpoints"]),  # too long to be sure of
+    ("", []),
+])  # fmt: skip
+def test_what_could_be_a_key_in_an_address(url, keys):
+    assert address_keys(url) == keys
+
+
+def test_the_record_of_a_run_is_redacted_of_the_keys_in_addresses(kilo_config, tmp_path):
+    kilo_config(
+        company=company(f"https://llm.example.com/{IN_PATH}/v1"), older={"api": "https://{env:OLDER_HOST}/older-Zq83mLt/v1"},
+        odd={"options": "none", "api": 17}, odder="none",
+    )  # fmt: skip
+    environ = {"HOME": str(tmp_path), "OLDER_HOST": "o.example.com/filled-Zq83mLt", "ANTHROPIC_BASE_URL": "https://a.example.com/theirs-Zq83mLt/v1"}
+
+    assert {IN_PATH, "older-Zq83mLt", "filled-Zq83mLt", "theirs-Zq83mLt"} <= set(run_secrets("kilo", "docker", None, environ))
+    assert run_secrets("claude-code", "docker", None, environ) == ["theirs-Zq83mLt"]
+
+
+def test_inspects_own_note_of_the_address_names_its_variable(behind_a_key, tmp_path):
+    model = behind_a_key(*IN_A_VARIABLE[4])
+
+    log = logged(model, tmp_path, docker_model.answering_model(model, model, "KILO_API_KEY", None))
+
+    assert json.loads(log)["eval"]["model_base_url"] == "$KILO_BASE_URL"
+    assert IN_PATH not in log
+
+
+def test_a_key_in_the_address_of_a_provider_with_no_key_stops_the_run(kilo_config, monkeypatch):
+    """Whitney gives Inspect only the name of its model, so it never sees the replies."""
+    kilo_config(groq={"npm": "@ai-sdk/openai-compatible", "models": {"model-a": MODEL_A}})
+    monkeypatch.setenv("GROQ_BASE_URL", f"https://llm.example.com/{IN_PATH}/v1")
+    monkeypatch.setenv("OPENAI_BASE_URL", f"https://llm.example.com/{IN_PATH}/v1")
+    could = "could have a key in its path or query, which can't be kept out of the log without a key for"
+
+    for model, says in [
+        ("groq/model-a", f"GROQ_BASE_URL {could} groq; give groq's address and key in your global Kilo config"),
+        ("openai/gpt-5.2", f"OPENAI_BASE_URL {could} openai; set OPENAI_API_KEY"),
+    ]:
+        with pytest.raises(ValueError) as refused:
+            docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+        assert str(refused.value) == says
+
+
+@pytest.fixture
+def kilo_login(tmp_path, monkeypatch):
+    """The user's Kilo login, which Inspect uses for the Kilo Gateway if there's no KILO_API_KEY."""
+    (tmp_path / "data/kilo").mkdir(parents=True)
+    (tmp_path / "data/kilo/auth.json").write_text(json.dumps({"kilo": {"type": "api", "key": "a-kilo-login-0123456789"}}))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+
+
+@pytest.mark.parametrize("name, value", [
+    ("KILO_BASE_URL", f"https://eu.kilo.ai/{IN_PATH}/gateway"), ("OPENAI_CUSTOM_HEADERS", f"X-Proxy-Login: Basic {basic(LOGIN)}"),
+])  # fmt: skip
+def test_a_kilo_logins_calls_are_cleaned_too(kilo_login, proxy, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    model = "kilo/openai/gpt-5.2"
+
+    api = docker_model.answering_model(model, model, None, None).api
+    assert (api.api_key, IN_PATH in str(api.client.base_url)) == ("a-kilo-login-0123456789", False)
+
+
+# --- The same login in a header, which a server can decode and repeat.
+
+HEADER_LOGIN = f"Basic {basic(LOGIN)}"
+IN_A_HEADER = pytest.mark.parametrize("route", [
+    ("company/model-a", "@ai-sdk/openai-compatible", None), ("company/model-a", "@ai-sdk/openai", None), ("company/model-a", "@ai-sdk/anthropic", None),
+    ("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_CUSTOM_HEADERS"), ("anthropic/claude-haiku-4-5", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS"),
+    ("kilo/openai/gpt-5.2", "KILO_API_KEY", "OPENAI_CUSTOM_HEADERS"),
+], ids=["config, chat", "config, openai", "config, anthropic", "openai", "anthropic", "gateway"])  # fmt: skip
+
+
+@pytest.fixture
+def with_a_header(kilo_config, proxy, monkeypatch):
+    """Gives a provider a header, in the user's Kilo config or in a variable, and returns a model of the provider's."""
+
+    def give(model: str, given: str, headers_variable: str | None, value: str = HEADER_LOGIN) -> str:
+        if not headers_variable:
+            kilo_config(company=company(npm=given, options={"baseURL": proxy.url, "apiKey": "unused", "headers": {"X-Proxy-Login": value}}))
+            return model
+        kilo_config()
+        monkeypatch.setenv(given, KEY)
+        monkeypatch.setenv(headers_variable, f"X-Team: Platform\nX-Proxy-Login: {value}")
+        monkeypatch.setenv(f"{model.partition('/')[0].upper()}_BASE_URL", proxy.url.removesuffix("/v1") if model.startswith("anthropic/") else proxy.url)
+        return model
+
+    return give
+
+
+@IN_A_HEADER
+@pytest.mark.parametrize("status", [401, 200])
+def test_a_login_in_a_header_is_left_out_of_a_reply_that_decodes_it(with_a_header, proxy, tmp_path, caplog, capsys, monkeypatch, route, status):
+    model = with_a_header(*route)
+    said = f"The password {PASSWORD} has expired"
+    if status == 401:
+        proxy.replies += [(401, "application/json", json.dumps({"error": {"message": said}}).encode())] * 2
+    for path, answer in ANSWERS.items():
+        monkeypatch.setitem(ANSWERS, path, json.loads(json.dumps(answer).replace("PONG", said)))
+    monkeypatch.setitem(globals(), "STREAMED_MESSAGE", STREAMED_MESSAGE.replace("PONG", said))
+
+    written = all_it_writes(docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)), tmp_path, caplog, capsys)
+
+    assert proxy.seen[0].headers["x-proxy-login"] == HEADER_LOGIN
+    assert "The password [redacted] has expired" in written
+    assert PASSWORD not in written and basic(LOGIN) not in written
+    assert {PASSWORD, basic(LOGIN)} <= set(docker_secrets())
+
+
+@IN_A_HEADER
+@pytest.mark.parametrize("password", ["hunter2", "open-sesame", "mot-de-pass\u00e9-9Zq"], ids=["short", "plain words", "not ASCII"])
+def test_a_login_in_a_header_that_couldnt_be_left_out_stops_the_run_without_quoting_it(with_a_header, route, password):
+    model = with_a_header(*route, f"basic  {basic(f'team:{password}')}")
+
+    with pytest.raises(ValueError) as refused:
+        docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+
+    assert str(refused.value) == (
+        f"{route[2] or 'your global Kilo config'} has a user or password in the header X-Proxy-Login that can't be kept out of the log if the server "
+        "repeats it. Use a password of at least 8 ASCII characters that isn't plain words"
+    )
+
+
+@pytest.mark.parametrize("value, login", [
+    (f"Basic {basic(LOGIN)}", ("team", PASSWORD)), (f"  basic   {basic(LOGIN)} ", ("team", PASSWORD)),
+    (f"Basic {basic('a:b')}", ("a", "b")), (f"Basic {basic('a:b').rstrip('=')}", ("a", "b")),  # some leave its = out
+    (f"Basic {b64encode('t\u00e9am:p:w'.encode('latin-1')).decode()}", ("t\u00e9am", "p:w")),
+    (f"Basic {basic('team:??>>??>>').replace('/', '_').replace('+', '-')}", ("team", "??>>??>>")),
+    (f"Bearer {basic(LOGIN)}", None), (basic(LOGIN), None), ("Basic a", None), ("Basic plan", None), (f"Basic {basic('no-colon')}", None), ("", None),
+])  # fmt: skip
+def test_which_headers_are_a_login(value, login):
+    assert basic_login(value) == login
+
+
+def test_a_weak_login_stops_a_run_on_a_provider_with_only_models_in_the_config(kilo_config, monkeypatch):
+    """Inspect's own client answers it, and adds the headers in the variable."""
+    kilo_config(openai={"models": {"fast": MODEL_A | {"id": "gpt-5.2"}}})
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", f"Authorization: Basic {basic('team:hunter2')}")
+
+    with pytest.raises(ValueError, match="^OPENAI_CUSTOM_HEADERS has a user or password in the header Authorization"):
+        docker_model.answering_model("openai/fast", "openai/fast", None, None, docker_model.own_provider("openai/fast"))
+
+
+@pytest.mark.parametrize("model, key_variable, headers_variable", [
+    ("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_CUSTOM_HEADERS"), ("anthropic/claude-haiku-4-5", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS"),
+])  # fmt: skip
+def test_a_login_in_a_header_to_the_provider_itself_is_left_out_too(kilo_config, proxy, monkeypatch, model, key_variable, headers_variable):
+    """The provider is the stand-in here, since no test calls a real one."""
+    kilo_config()
+    monkeypatch.setenv(key_variable, KEY)
+    monkeypatch.setenv(headers_variable, f"X-Proxy-Login: {HEADER_LOGIN}")
+    proxy.replies += [(401, "application/json", json.dumps({"error": {"message": f"No {PASSWORD}"}}).encode())] * 2
+    answering = docker_model.answering_model(model, model, None, None)
+    assert answering != model  # which Inspect would answer with a client that Whitney never sees
+    answering.api.client.base_url = proxy.url.removesuffix("/v1") if model.startswith("anthropic/") else proxy.url
+
+    with pytest.raises(Exception, match=r"No \[redacted\]"):
+        asyncio.run(answering.generate("ping"))
+
+
 @pytest.fixture
 def whitney_run(proxy, tmp_path, monkeypatch, capsys):
     """`whitney run` in Docker mode, but for the container: a run is one call to the model that Whitney gave Inspect. Returns all it wrote, by kind."""
@@ -1204,3 +1633,32 @@ def test_nothing_that_a_docker_run_writes_holds_the_login_in_an_address(at_the_p
     assert [kind for kind, text in written.items() if PASSWORD in text or basic(LOGIN) in text] == []
     assert all("team:[redacted] may not enter, nor may Basic [redacted]" in written[kind] for kind in ("log", "report"))
     assert f"base URL `${route[2]}`" in written["report"]
+
+
+@pytest.mark.parametrize("target, route", [
+    ("kilo", IN_THE_CONFIG[2]), ("kilo", IN_A_VARIABLE[0]), ("claude-code", IN_A_VARIABLE[2]),
+], ids=["config", "variable", "claude-code"])  # fmt: skip
+def test_nothing_that_a_docker_run_writes_holds_the_key_in_an_address(behind_a_key, proxy, whitney_run, target, route):
+    model = behind_a_key(*route)
+    refusal = {"error": {"type": "invalid_request_error", "message": f"No entry for /{IN_PATH}/v1"}}
+    proxy.replies += [(400, "application/json", json.dumps(refusal).encode())] * 2
+
+    written = whitney_run(target, model)
+
+    assert [kind for kind, text in written.items() if IN_PATH in text] == []
+    assert all("No entry for " in written[kind] for kind in ("log", "report"))
+    assert (f"base URL `${route[2]}`" if route[2] else "global Kilo config") in written["report"]
+
+
+@pytest.mark.parametrize("target, route", [
+    ("kilo", ("company/model-a", "@ai-sdk/openai", None)), ("kilo", ("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_CUSTOM_HEADERS")),
+    ("claude-code", ("anthropic/claude-haiku-4-5", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS")),
+], ids=["config", "variable", "claude-code"])  # fmt: skip
+def test_nothing_that_a_docker_run_writes_holds_the_login_in_a_header(with_a_header, proxy, whitney_run, target, route):
+    model = with_a_header(*route)
+    proxy.replies += [(401, "application/json", json.dumps({"error": {"message": f"No entry with {PASSWORD}"}}).encode())] * 2
+
+    written = whitney_run(target, model)
+
+    assert [kind for kind, text in written.items() if PASSWORD in text or basic(LOGIN) in text] == []
+    assert all("No entry with [redacted]" in written[kind] for kind in ("log", "report"))

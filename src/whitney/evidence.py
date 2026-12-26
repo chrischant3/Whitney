@@ -366,9 +366,9 @@ def run_secrets(
     The same values the agents redact from their own run records: for
     claude-code, its API key (api_key_env, default ANTHROPIC_API_KEY; in
     Docker mode that is Inspect's key on the host, which the container never
-    has, redacted all the same, as is the login in an address Inspect may
-    call, agent.address_secrets); for a local kilo run, the variables its
-    config overlay names as {env:NAME}
+    has, redacted all the same, as are the login in an address Inspect may
+    call and what could be a key there, agent.address_secrets); for a local
+    kilo run, the variables its config overlay names as {env:NAME}
     (those in the global Kilo config's provider settings, and api_key_env),
     the values in the copy of the user's Kilo login, the literal secrets in
     the provider settings it copies (agent.provider_secrets) and the proxy

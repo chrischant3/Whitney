@@ -25,7 +25,7 @@ import signal
 import subprocess
 import tempfile
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
@@ -133,6 +133,9 @@ ID_KEYED_SETTINGS = ("models", "variants")
 URL_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?([^/?#]*)")
 URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 OF_THE_HOSTS = re.compile(rf"{URL_SCHEME.pattern}|\{{(env|file):")  # an address, or a value Kilo reads from a variable or a file
+PATH_PARTS = re.compile(r"[/?#&;](?:[^/?#&;=]+=(?=[^/?#&;=]))?")  # what comes before each part of an address's path or query, a query's `name=` with it
+VERSION = re.compile(r"v\d+(?:[a-z]+\d*)?")  # v1 or v1beta, where an address's path could have a key
+BASIC = re.compile(r"(?i:Basic) +([A-Za-z0-9+/_-]+)=*")  # a header's value that is a user and password, in base64
 # The variables in LOCAL_ENV_PASSTHROUGH that can hold a proxy's user and password.
 PROXY_VARIABLES = tuple(name for name in LOCAL_ENV_PASSTHROUGH if name.lower() in ("http_proxy", "https_proxy", "all_proxy"))
 
@@ -451,8 +454,9 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
     """The host's credentials a Docker Kilo run's record is redacted of.
 
     They are the keys in DOCKER_HOST_KEYS and api_key_env, those in
-    CUSTOM_HEADERS and the user's global provider settings, the logins in the
-    addresses Inspect may call (address_secrets), and the Kilo login.
+    CUSTOM_HEADERS and the user's global provider settings, with the login in
+    a header (header_logins), the logins and keys in the addresses Inspect may
+    call (address_secrets, address_keys), and the Kilo login.
 
     The container is given none of them (Inspect's bridge answers it), so
     this should find nothing; the record goes into the eval log all the same.
@@ -463,7 +467,16 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
     lines = [line.partition(":") for name in CUSTOM_HEADERS if name in environ for line in environ[name].splitlines()]
     headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()})]
     config = [*referenced_env(settings, environ).values(), *provider_secrets(settings, environ)]
-    return [*keys, *headers, *config, *login_secrets(environ), *address_secrets(environ)]
+    in_paths = [key for address in _provider_addresses(settings["provider"], environ) for key in address_keys(address)]
+    return [*keys, *headers, *config, *header_logins([*headers, *config]), *in_paths, *login_secrets(environ), *address_secrets(environ)]
+
+
+def _provider_addresses(providers: dict, environ: Mapping[str, str]) -> list[str]:
+    """Where the global Kilo config says each provider is, with each {env:NAME} filled in. Any but the run's own may be set up wrongly."""
+    each = [settings for settings in providers.values() if isinstance(settings, dict)]
+    options = [settings["options"] for settings in each if isinstance(settings.get("options"), dict)]
+    given = _strings([settings.get("api") for settings in each] + [option.get("baseURL") for option in options])
+    return [ENV_REFERENCE.sub(lambda name: environ.get(name[1], ""), address) for address in given]
 
 
 def login_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
@@ -612,22 +625,57 @@ def sent_login(url: str) -> list[str]:
     `?` or `#` cuts short.
     """
     user, _, password = URL_AUTHORITY.match(url).group(1).rpartition("@")[0].partition(":")
-    written = password or user
-    secret = unquote(written)
+    given_away = login_pieces(unquote(user), unquote(password))
+    return list(dict.fromkeys([password or user, *given_away])) if given_away else []
+
+
+def login_pieces(user: str, password: str) -> list[str]:
+    """What sent_login gives for a login already decoded: the password, and the base64 of both; [] for one it can't tell from the rest of a reply."""
+    secret = password or user
     if len(secret) < MIN_SECRET_LENGTH or plain_words(secret) or not (secret.isascii() and secret.isprintable()):
         return []
-    header = base64.b64encode(f"{unquote(user)}:{unquote(password)}".encode()).decode()
-    return list(dict.fromkeys([written, secret, header]))
+    return [secret, base64.b64encode(f"{user}:{password}".encode()).decode()]
+
+
+def basic_login(value: str) -> tuple[str, str] | None:
+    """The user and password in a header's `value` that is a Basic login, which any server it reaches can read, or None."""
+    found = BASIC.fullmatch(value.strip())
+    try:
+        user, colon, password = base64.urlsafe_b64decode(found[1] + "==").decode("latin-1").partition(":") if found else ("", "", "")
+    except ValueError:  # it isn't base64
+        return None
+    return (user, password) if colon else None
+
+
+def header_logins(values: Iterable[str]) -> list[str]:
+    """What gives away the login in each of `values`, those of headers, that is a Basic one, as login_pieces gives it."""
+    return [piece for login in map(basic_login, values) if login for piece in login_pieces(*login)]
+
+
+def address_keys(url: str) -> list[str]:
+    """Each part of `url`'s path or query that could be a key, as written there and percent-decoded; [] without one.
+
+    That is any part but a version, such as `v1`, and a few plain words. One
+    shorter than MIN_SECRET_LENGTH is given too, and kept out of the log's
+    record of the address, but it can't be told from the rest of a reply.
+    """
+    parts = [part for part in PATH_PARTS.split(url[URL_AUTHORITY.match(url).end():]) if part and not (VERSION.fullmatch(part) or plain_words(part))]
+    return list(dict.fromkeys(text for part in parts for text in (part, unquote(part))))
+
+
+def may_hold_secret(url: str) -> bool:
+    """Whether `url` could have a login, or a key in its path or query, and so isn't written out. Any query counts."""
+    return "@" in url or "?" in url or bool(address_keys(url))
 
 
 def address_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
-    """The login in each address that Inspect may call in Docker mode, or call through, as sent_login gives it.
+    """What gives away the login (sent_login) or a key (address_keys) in each address that Inspect may call in Docker mode, or call through.
 
     They are in the variables that send its calls to another address than the
     provider's own (docker_model.address_variable), and in PROXY_VARIABLES.
     """
     addresses = [value for name, value in environ.items() if name.endswith("_BASE_URL") or name in PROXY_VARIABLES]
-    return [piece for address in addresses for piece in sent_login(address)]
+    return [piece for address in addresses for piece in (*sent_login(address), *address_keys(address))]
 
 
 def without_secrets(value: object, keyed_by_id: bool = False) -> object:

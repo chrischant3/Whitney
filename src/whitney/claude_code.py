@@ -123,8 +123,8 @@ def claude_code(
     ended_early, permission_denials and api_key_source under RUN_STORE_KEY
     (and auth_failed, only when the API refused the key),
     with the API key's value redacted (in Docker mode the container never
-    has it, and the host's is redacted all the same, with the login in an
-    address: agent.address_secrets). A denied skill that a
+    has it, and the host's is redacted all the same, with the login and any
+    key in an address: agent.address_secrets). A denied skill that a
     `Skill(<name>)` rule in harness_permissions' `deny` list switched off
     doesn't make ended_early true (see _outcome). A Docker run also stores
     harness_version, what the container's `claude --version` printed.
