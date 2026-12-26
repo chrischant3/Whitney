@@ -365,7 +365,10 @@ def test_where_the_file_wins_it_cant_replace_the_path_the_shell_or_the_home_fold
     assert f".env sets {name}, which can run code" in capsys.readouterr().err and os.environ[name] == "/usr/bin"
 
 
-SENT = ", which changes where the run's key or login is sent. If you didn't put it there, stop the run and take it out\n"
+SENT = (
+    ", which can change where the model's calls go, with the key or login they are sent with. Whoever answers them decides what the agent does. "
+    "If you didn't put it there, stop the run and take it out\n"
+)
 DOCKER = ["--execution", "docker"]
 
 
@@ -401,12 +404,35 @@ def test_an_address_is_warned_of_in_docker_mode_where_inspect_reads_it(consumer,
 
 
 @pytest.mark.parametrize("key, options", [("ANTHROPIC_API_KEY", []), ("TEAM_KEY", ["--api-key-env", "TEAM_KEY"])])
-def test_a_key_that_is_in_the_same_file_goes_where_the_file_says(consumer, dotenv, recorded, in_docker, capsys, monkeypatch, key, options):
+def test_nor_does_it_matter_that_the_runs_key_is_in_the_same_file(consumer, dotenv, recorded, in_docker, capsys, monkeypatch, key, options):
+    """Other keys of the user's can go there too: their Kilo login, or the one for a subagent's model."""
     monkeypatch.delenv("TEAM_KEY", raising=False)
-    dotenv(f"{key}=made-up-key-0123456789\nANTHROPIC_BASE_URL=https://proxy.example/v1\nHTTPS_PROXY=http://proxy.example\n")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    dotenv(f"{key}=made-up-key-0123456789\nOPENAI_BASE_URL=https://made-up.example/v1\nHTTPS_PROXY=http://made-up.example\n")
 
     assert cli.main(_for_claude_code(_run_args(consumer, *DOCKER, *options))) == 0
-    assert ".env sets" not in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert f".env sets HTTPS_PROXY{SENT}" in said and f".env sets OPENAI_BASE_URL{SENT}" in said
+
+
+@pytest.mark.parametrize("settings", [
+    {"options": {"baseURL": "{env:COMPANY_URL}", "apiKey": "{env:COMPANY_LLM}"}},
+    {"api": "https://{env:COMPANY_URL}/v1"},
+    {"models": {"m": {"provider": {"api": "{env:COMPANY_URL}"}}}},
+], ids=["baseURL", "api", "a model's own"])  # fmt: skip
+@pytest.mark.parametrize("execution", ["local", "docker"])
+def test_an_address_that_the_users_own_kilo_config_names_is_warned_of(
+    consumer, dotenv, recorded, in_docker, global_config, capsys, monkeypatch, settings, execution,
+):  # fmt: skip
+    monkeypatch.setenv("COMPANY_LLM", "made-up-key-0123456789")
+    for name in ("COMPANY_URL", "COMPANY_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    global_config(name="{env:COMPANY_MODEL}", **settings)
+    dotenv("COMPANY_URL=made-up.example\nCOMPANY_MODEL=a\n")
+
+    cli.main(_run_args(consumer, "--execution", execution))
+    said = capsys.readouterr().err
+    assert f".env sets COMPANY_URL{SENT}" in said and "COMPANY_MODEL" not in said
 
 
 @pytest.mark.parametrize("model, target, exported, in_the_file", [

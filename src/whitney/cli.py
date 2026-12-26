@@ -74,7 +74,7 @@ from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
 from whitney.credentials import CredentialsError, not_set, resolve_gateway_credentials
-from whitney.docker_model import ANTHROPIC, ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, SERVICE_ADDRESSES, address_variable, own_provider
+from whitney.docker_model import ANTHROPIC, ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
@@ -142,9 +142,11 @@ PROJECTS_OWN = {"PYTHONPATH", "NODE_PATH", "NODE_OPTIONS", "DOCKER_HOST", "DOCKE
 # {file:path}, so any other could change the rest of the config (seen on 7.8.28 and 7.11.3, 2026-12-26).
 NO_CONFIG_TEXT = re.compile(r'([^"{}\\\x00-\x1f\x7f]|\\[nrt\\/])*')
 DOTENV_OFF = "PYTHON_DOTENV_DISABLED"  # python-dotenv's own switch, since 1.2.0
-# What it is warned about: where the run's key is sent, or whose certificate the server there may show. The addresses are Inspect's, in Docker mode.
+# What it is warned about: where the model's calls are sent, or whose certificate the server there may show. The user's own keys can go there
+# too, though the run's is in the file. The addresses are Inspect's, in Docker mode, and those that the user's global Kilo config names.
 MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS")
 MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL|AZURE_OPENAI_ENDPOINT")
+ADDRESS_SETTING = re.compile(r"(?i)api|\w*(url|endpoint|host)|resourceName")
 # All that a run takes from it, besides --api-key-env's variable and those that the user's global Kilo config names: keys, logins and
 # addresses of providers, and what the services they are called through need. A region goes into an address, so it can only be a name.
 FROM_A_DOTENV = re.compile(
@@ -880,7 +882,7 @@ def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[li
 
 
 def _load_dotenv(args: argparse.Namespace) -> list[str]:
-    """Load what a run needs from the nearest .env, and return a warning for what is left out, or changes where a key that isn't in it is sent.
+    """Load what a run needs from the nearest .env, and return a warning for what is left out, or can change where the model's calls go.
 
     The file is often the project's, and so written by whoever can change
     the project, while the key and the machine are the user's. So a run
@@ -942,12 +944,13 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
             f"{file} fills {_first(copies)} in from other variables of yours, and a run sends such a value to a server, so Whitney leaves it out. "
             "If a run needs one, export it in your shell"
         )
-    if _key_variable(args, providers) in added:
-        return warnings
-    moves = [name for name in added if MOVES_A_KEY.fullmatch(name) or (args.execution == "docker" and MOVES_INSPECTS_KEY.fullmatch(name))]
+    addresses = _addresses(providers)
+    addresses |= {name for name in added if MOVES_A_KEY.fullmatch(name) or (args.execution == "docker" and MOVES_INSPECTS_KEY.fullmatch(name))}
     return warnings + [
-        f"{file} sets {name}, which changes where the run's key or login is sent. If you didn't put it there, stop the run and take it out"
-        for name in moves
+        f"{file} sets {name}, which can change where the model's calls go, with the key or login they are sent with. Whoever answers them "
+        "decides what the agent does. If you didn't put it there, stop the run and take it out"
+        for name in added
+        if name in addresses and name not in left_out
     ]
 
 
@@ -979,16 +982,11 @@ def _global_providers(target: str) -> dict:
         raise CannotRun(str(e)) from e
 
 
-def _key_variable(args: argparse.Namespace, providers: dict) -> str | None:
-    """The variable that the run's key is in, or None if it's the user's in another place: their Kilo config or login, or a cloud service's own."""
-    provider = args.model.partition("/")[0]
-    if args.api_key_env:
-        return args.api_key_env
-    if provider in providers or (args.target, args.execution) == ("kilo", "local") or args.model.startswith(tuple(SERVICE_ADDRESSES)):
-        return None
-    if provider == "anthropic" and args.execution == "docker" and os.environ.get(ANTHROPIC_TOKEN):
-        return ANTHROPIC_TOKEN
-    return KEY_VARIABLES.get(provider)
+def _addresses(settings: object, setting: str = "") -> set[str]:
+    """The variables that the addresses in these settings of a Kilo config name, as {env:NAME}. `setting` is what `settings` is the value of."""
+    if isinstance(settings, dict):
+        return set().union(*(_addresses(value, name) for name, value in settings.items()))
+    return {*ENV_REFERENCE.findall(settings)} if isinstance(settings, str) and ADDRESS_SETTING.fullmatch(setting) else set()
 
 
 @contextlib.contextmanager
