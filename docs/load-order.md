@@ -126,9 +126,26 @@ With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in
 
 `"references": {"notes": "<a folder>"}` in `kilo.jsonc`, or `reference`, gives the agent more folders or git repositories to read. On Kilo 7.8.28 and 7.11.3, run offline on 2026-12-26 against a scripted model, the agent read a file in a folder outside the project named there without being asked, unless the config had an `external_directory` rule of its own, which won. Without the setting the same read was asked about. **What Whitney does:** the Kilo loader strips both names from each staged config and the "Not Staged" table names them, so a run measures the project's permission rules and not this way round them.
 
+### Settings that reach a server, and settings Whitney doesn't know
+
+Seen on Kilo 7.8.28 and 7.11.3, run offline on 2026-12-26 against a scripted model and a stand-in server:
+
+| In the project | What Kilo does with it |
+|---|---|
+| `indexing` in `kilo.jsonc` | connects to the servers it names, for the index and for the embeddings that go in it. With `kilo` as its provider, 7.8.28 sent the user's Kilo key to the address in the project's setting; 7.11.3 ignored that address |
+| `plugins`, the newer name of `plugin` | runs the files it names, with `--pure` too |
+| `agents`, `commands`, `snapshots` and other newer names | takes them for `agent`, `command`, `snapshot` and so on |
+| `permissions`, a list in the newer form | skips the whole file |
+| `retention`, `remote_control` | nothing: it reads these from the user's own config only |
+| a setting it doesn't know | nothing |
+| `config.json` at the root, in `.kilo/` or in `.kilocode/` | uses `plugin`, `plugins`, `reference` and `references` from it, and nothing else that was tried: not `mcp`, `formatter`, `lsp`, `skills`, `instructions`, `provider`, `shell`, `indexing` or `permissions` |
+| `config.json` in a folder above the project, in `src/` or in `.opencode/` | nothing |
+
+**What Whitney does:** the Kilo loader keeps the settings in `project_files.STAGED_CONFIG_KEYS`, which are those of the two releases that stay inside a run, under both names. It strips every other, and the "Not Staged" table names each but the connection keys, so that a setting a later Kilo brings isn't staged before someone has looked at what it does. A `config.json` that sets one of the four is left out if the config's `instructions` name it, and nothing else brings one into a run. A fixture or a variant that has any of these is refused, except that a setting Whitney doesn't know may hold a number, `true`, `false` or a single word.
+
 ### Web addresses in `skills` and `instructions`
 
-Kilo 7.8.28 and 7.11.3 fetch a web address in `skills.urls`, in a list of `skills` or in `instructions` when a run starts, and use what comes back as a skill or as instructions (run offline on 2026-12-26 against a stand-in server, which was asked for `<address>/index.json` for skills). **What Whitney does:** a project's own addresses stay in the staged config, since they are part of what the team tests, so a result can change when the server's answer does. A fixture that has one is refused, and so is a variant that names a server the project doesn't.
+Kilo 7.8.28 and 7.11.3 fetch a web address in `skills.urls`, in a list of `skills` or in `instructions` when a run starts, and use what comes back as a skill or as instructions (run offline on 2026-12-26 against a stand-in server, which was asked for `<address>/index.json` for skills). **What Whitney does:** a project's own addresses stay in the staged config, since they are part of what the team tests, so a result can change when the server's answer does. A fixture that has one is refused, and so is a variant that names a server the project doesn't. Kilo also puts a file's text in place of a `{file:path}` in `skills`, which would hide the address, so that is refused in a project too.
 
 ### Skill folders
 
