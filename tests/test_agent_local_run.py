@@ -733,6 +733,7 @@ def test_kilos_environment_holds_nothing_but_what_the_runner_gives_it(fake_kilo,
     expected = {name for name in LOCAL_ENV_PASSTHROUGH if name in os.environ} | set(ISOLATED_GIT_ENV) | {
         "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
         "GIT_CEILING_DIRECTORIES", "KILO_CONFIG", "KILO_CONFIG_CONTENT", "ANTHROPIC_API_KEY", "PWD", "TMPDIR",
+        "KILO_DISABLE_SHARE",
     }  # fmt: skip
     assert set(_env(fake_kilo.sandbox.project)) - {"SHLVL", "_"} == expected
 
@@ -746,7 +747,8 @@ def test_given_variables_are_those_a_run_has_a_value_for(fake_kilo, user_home, m
 
     has_a_value = {name for name, value in _env(fake_kilo.sandbox.project).items() if value and not name.startswith("GIT_")}
     given = agent_module.given_variables()
-    assert given == has_a_value - {"KILO_CONFIG", "KILO_CONFIG_CONTENT", "SHLVL", "_"}  # the first two are Whitney's own settings for Kilo, not a path
+    whitneys = {"KILO_CONFIG", "KILO_CONFIG_CONTENT", "KILO_DISABLE_SHARE"}  # its own settings for Kilo, not a path
+    assert given == has_a_value - whitneys - {"SHLVL", "_"}
     assert {"HOME", "TMPDIR", "PATH", "NVM_DIR"} <= given
 
 
@@ -1000,3 +1002,11 @@ def test_kilos_own_formatters_and_language_servers_are_off_whatever_the_project_
     _run(kilo(model=MODEL, timeout=30))
 
     assert json.loads(_env(fake_kilo.sandbox.project)["KILO_CONFIG_CONTENT"]) == {"formatter": False, "lsp": False}
+
+
+def test_kilo_never_shares_a_run_whatever_the_projects_config_or_the_users_shell_says(fake_kilo, monkeypatch):
+    monkeypatch.setenv("KILO_DISABLE_SHARE", "0")
+    (fake_kilo.sandbox.project / "kilo.jsonc").write_text('{"share": "auto"}')
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert _env(fake_kilo.sandbox.project)["KILO_DISABLE_SHARE"] == "1"

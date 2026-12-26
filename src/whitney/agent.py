@@ -78,6 +78,9 @@ OWN_FOLDERS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XD
 # formatters and language servers start programs from the project, such as node_modules/.bin/biome, after an edit or a
 # mere read, and ask no permission. They're off unless a config turns them on (seen on 7.8.27 and 7.10.0, 2026-12-26).
 NO_PROJECT_TOOLS = json.dumps({"formatter": False, "lsp": False})
+# Kilo's own switch, which no config can undo: with `share: "auto"` in the project's, Kilo 7.8.28 put each session at
+# a public link, by the user's login (seen 2026-12-26; its source has 7.8.44 and later always refuse to).
+NEVER_SHARED = {"KILO_DISABLE_SHARE": "1"}
 
 # Global Kilo config files whose provider settings a local run keeps, in the
 # order later files override earlier ones. The rest of the global config
@@ -1104,6 +1107,7 @@ async def _run_local_process(
             "PWD": str(project_dir),
             "TMPDIR": own_temp(project_dir),
             "KILO_CONFIG_CONTENT": NO_PROJECT_TOOLS,
+            **NEVER_SHARED,
         }
         command = _kilo_command(state, model, auto, **(named or {}))
         run = await run_process(command, project_dir, process_env, timeout, "kilo run")
