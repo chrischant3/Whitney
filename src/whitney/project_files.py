@@ -378,7 +378,13 @@ def _named_file_reason(root: Path, relative: str, evals: "_EvalsFolder | None", 
         return KILO_SETTINGS_REASON
     if json.dumps(relative) != f'"{relative}"':
         return ESCAPED_PATH_REASON
-    return NOT_UTF8_REASON if _utf8_or_none(root / relative) is None else None
+    try:
+        _decoded(root / relative)
+    except UnicodeDecodeError:
+        return NOT_UTF8_REASON
+    except OSError as error:
+        return f"the Kilo config names it, but it can't be read: {error.strerror}"
+    return None
 
 
 def _refuse_references(relative: str, config: dict) -> None:
@@ -1298,7 +1304,7 @@ def _unsafe_to_stage(root: Path, relative: str, evals: "_EvalsFolder | None") ->
     if _linked_below(root, full):
         return "it is a symlink, or inside a symlinked folder, and nothing is staged through a link"
     if not full.is_file():
-        return "it is a folder, not a file"
+        return "it is a folder, not a file" if full.is_dir() else "it isn't a regular file"
     excluded = next((part for part in PurePosixPath(relative).parts if part.casefold() in EXCLUDED_DIRS), None)  # .GIT is .git to a Mac's disk
     if excluded:
         return f"it is inside {excluded}/, which is never staged"

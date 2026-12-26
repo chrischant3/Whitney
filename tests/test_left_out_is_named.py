@@ -4,7 +4,9 @@ Nothing is staged through a symlink, and no .env file is. The report's "Not
 Staged" table names each, with the reason.
 """
 
+import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -241,6 +243,21 @@ def test_a_file_named_in_a_prompt_too_is_copied(project):
 
     assert load_project_files_for("kilo", project)["style.md"] == "made up\n"
     assert files_not_staged("kilo", project) == []
+
+
+def test_a_pipe_or_a_file_that_cant_be_read_has_a_reason_of_its_own(project, monkeypatch):
+    os.mkfifo(project / "pipe.md")
+    put(project, "locked.md")
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda path: no_permission(path) if path.name == "locked.md" else read(path))  # chmod doesn't stop root
+
+    for name, reason in {"pipe.md": NAMED + "it isn't a regular file", "locked.md": NAMED + "it can't be read: Permission denied"}.items():
+        with_prompt(project, name)
+        assert files_not_staged_reasons("kilo", project) == {name: reason}
+
+
+def no_permission(path):
+    raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
 
 
 def test_a_file_the_config_names_that_is_left_out_already_is_named_once(project):
