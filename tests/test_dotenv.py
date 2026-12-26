@@ -288,6 +288,44 @@ def test_nor_does_one_that_kilos_config_doesnt_name_or_that_the_user_exported(co
     assert os.environ["COMPANY_LLM"] == 'my-own"'
 
 
+COPIED = ", and a run sends such a value to a server, so Whitney leaves it out. If a run needs one, export it in your shell\n"
+
+
+@VS_CODE
+def test_a_users_own_variable_isnt_copied_into_one_that_is_sent(consumer, dotenv, in_the_eval, global_config, capsys, monkeypatch, vs_code):
+    monkeypatch.setattr("inspect_ai._util.dotenv.is_running_in_vscode", lambda: vs_code)
+    for name in ("COMPANY_LLM", "FIRST_API_KEY", "SECOND_API_KEY", "THIRD_API_KEY", "HTTPS_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MY_OWN_LOGIN", "made-up-0123")
+    global_config(options={"apiKey": "{env:COMPANY_LLM}"})
+    dotenv("COMPANY_LLM=${MY_OWN_LOGIN}\nFIRST_API_KEY=x${MY_OWN_LOGIN}\nSECOND_API_KEY=${FIRST_API_KEY}\nFIRST_API_KEY=${MY_OWN_LOGIN:-none}\nHTTPS_PROXY=http://${MY_OWN_LOGIN}@proxy.example\nTHIRD_API_KEY=on\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+
+    said = capsys.readouterr().err
+    assert f".env fills COMPANY_LLM, FIRST_API_KEY, HTTPS_PROXY, SECOND_API_KEY in from other variables of yours{COPIED}" in said and "made-up" not in said
+    [environ] = in_the_eval
+    assert [name for name, value in environ.items() if "made-up-0123" in value] == ["MY_OWN_LOGIN"] and environ["THIRD_API_KEY"] == "on"
+
+
+def test_what_the_file_fills_in_from_itself_is_taken(consumer, dotenv, recorded, capsys, monkeypatch):
+    for name in ("HOST", "OTHER_API_KEY", "LATER_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    dotenv("HOST=made-up\nOTHER_API_KEY=${HOST}-key\nLATER_API_KEY=${MADE_UP_AND_NOT_SET:-none}\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert (os.environ["OTHER_API_KEY"], os.environ["LATER_API_KEY"]) == ("made-up-key", "none") and ".env fills" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "AWS_PROFILE", "no_proxy"])
+def test_a_value_that_is_never_sent_may_name_the_users_folder(consumer, dotenv, recorded, capsys, monkeypatch, name):
+    monkeypatch.delenv(name, raising=False)
+    dotenv(f"{name}=${{HOME}}/team\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert os.environ[name] == f"{os.environ['HOME']}/team" and ".env fills" not in capsys.readouterr().err
+
+
 def test_a_global_kilo_config_that_isnt_json_stops_a_kilo_run_with_its_path(consumer, dotenv, recorded, capsys, monkeypatch, tmp_path):
     (tmp_path / "config/kilo").mkdir(parents=True)
     (tmp_path / "config/kilo/kilo.jsonc").write_text("{")

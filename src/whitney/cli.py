@@ -56,7 +56,7 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 # Inspect loads a .env file from the current folder (or above) when an eval
 # starts; loading it the same way first lets the credential check below see
 # what the run will see. Inspect has no public name for this.
-from inspect_ai._util.dotenv import INSPECT_LOG_DIR_VAR, find_dotenv, init_dotenv
+from inspect_ai._util.dotenv import INSPECT_LOG_DIR_VAR, dotenv_values, find_dotenv, init_dotenv
 
 from whitney import claude_code, kilo_models, targets, watch
 from whitney.agent import (
@@ -152,6 +152,8 @@ FROM_A_DOTENV = re.compile(
     r"|AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|BEARER_TOKEN_BEDROCK|(DEFAULT_)?PROFILE)"
     rf"|(?i:no_proxy)|{MOVES_A_KEY.pattern}|{MOVES_INSPECTS_KEY.pattern})=.*|(AWS_(DEFAULT_)?|ANTHROPIC_VERTEX_)REGION=[\w-]*", re.DOTALL
 )  # fmt: skip
+# Of those, the ones whose value isn't sent to anyone, so it may name a folder of the user's, such as ${HOME}.
+NEVER_SENT = re.compile(r"SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|AWS_(DEFAULT_)?PROFILE|(?i:no_proxy)")
 MOST_NAMES = 5  # of the variables left out, that one warning names
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
@@ -884,7 +886,8 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
     the project, while the key and the machine are the user's. So a run
     takes only FROM_A_DOTENV, the variable that --api-key-env names and
     those that the user's global Kilo config does, not the project's. A
-    variable the user exported is theirs, whatever the file says. One that
+    variable the user exported is theirs, whatever the file says, and the
+    file can't copy its value into one that is sent to a server. One that
     loads code into the programs Whitney starts (LOADS_CODE) stops the run,
     except PROJECTS_OWN, which are left out as any other. `inspect eval` and
     scripts/run_evals.py load the file themselves, and check nothing.
@@ -898,13 +901,16 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
     before = dict(os.environ)
     providers = _global_providers(args.target)
     file = find_dotenv(usecwd=True)
+    by_itself = _filled_in_by_itself(file)
     init_dotenv()  # as Inspect does, so that a file means the same to both
     added = {name: value for name, value in sorted(os.environ.items()) if before.get(name) != value}
     loads_code = [name for name, value in added.items() if LOADS_CODE.fullmatch(f"{name}={value}")]
     stops = [name for name in loads_code if name not in PROJECTS_OWN]
     needed = {args.api_key_env, *ENV_REFERENCE.findall(json.dumps(providers))} - {*loads_code}
     left_out = [name for name, value in added.items() if name not in needed and (name in loads_code or not FROM_A_DOTENV.fullmatch(f"{name}={value}"))]
-    config_text = [name for name, value in added.items() if name in needed and not NO_CONFIG_TEXT.fullmatch(value)]
+    copies = [name for name, value in added.items() if name not in left_out and value != by_itself.get(name) and not NEVER_SENT.fullmatch(name)]
+    left_out += copies
+    config_text = [name for name, value in added.items() if name in needed and name not in copies and not NO_CONFIG_TEXT.fullmatch(value)]
     if args.target != "kilo" or args.execution != "local":  # in Docker mode Whitney fills the config in, not Kilo
         config_text = []
     for name in added if stops or config_text else left_out:
@@ -929,9 +935,13 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
         for name in loads_code
     ]
     # Inspect may have made the user's own INSPECT_LOG_DIR a whole path, and a run's logs go to --log-dir.
-    if others := [name for name in left_out if name not in (*loads_code, INSPECT_LOG_DIR_VAR)]:
-        more = f" and {len(others) - MOST_NAMES} more" if len(others) > MOST_NAMES else ""
-        warnings.append(f"{file} sets {', '.join(others[:MOST_NAMES])}{more}, which Whitney leaves out of a run. If a run needs one, export it in your shell")
+    if others := [name for name in left_out if name not in (*loads_code, *copies, INSPECT_LOG_DIR_VAR)]:
+        warnings.append(f"{file} sets {_first(others)}, which Whitney leaves out of a run. If a run needs one, export it in your shell")
+    if copies:
+        warnings.append(
+            f"{file} fills {_first(copies)} in from other variables of yours, and a run sends such a value to a server, so Whitney leaves it out. "
+            "If a run needs one, export it in your shell"
+        )
     if _key_variable(args, providers) in added:
         return warnings
     moves = [name for name in added if MOVES_A_KEY.fullmatch(name) or (args.execution == "docker" and MOVES_INSPECTS_KEY.fullmatch(name))]
@@ -939,6 +949,22 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
         f"{file} sets {name}, which changes where the run's key or login is sent. If you didn't put it there, stop the run and take it out"
         for name in moves
     ]
+
+
+def _filled_in_by_itself(file: str) -> dict[str, str | None]:
+    """What the .env sets if nothing is exported: python-dotenv puts the user's own variables in the place of `${NAME}` in it."""
+    exported = dict(os.environ)
+    os.environ.clear()
+    try:
+        return dotenv_values(file)
+    finally:
+        os.environ.update(exported)
+
+
+def _first(names: list[str]) -> str:
+    """The first MOST_NAMES of `names`, and how many more there are."""
+    more = f" and {len(names) - MOST_NAMES} more" if len(names) > MOST_NAMES else ""
+    return f"{', '.join(names[:MOST_NAMES])}{more}"
 
 
 def _global_providers(target: str) -> dict:
