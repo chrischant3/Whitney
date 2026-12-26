@@ -12,6 +12,8 @@ from whitney import claude_code, cli, kilo_models
 
 BLOCKING_HOOK = "#!/bin/sh\necho \"blocked by the user's own hook\" >&2\nexit 1\n"
 
+pytest_plugins = ["mutmut_runs"]  # makes mutmut's runs quicker, and does nothing outside them
+
 
 def remove_reported_home(reported: str, prefix: str) -> None:
     """Remove a run's temporary HOME that the stand-in agent reported, if it outlived the run.

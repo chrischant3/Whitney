@@ -1,10 +1,10 @@
 # Runs `check.py task` on every pull request into main: the floor guard,
 # gitleaks, the test suite, changed-line coverage, and mutation testing of the
 # functions the diff touches (CONSTRAINTS.md). The whole mutation suite runs
-# weekly in mutation-full.yml, whose results this job starts warm from.
+# weekly and on demand in mutation-full.yml, whose results this job starts from.
 #
 # `check.py task` is split into jobs that run side by side (#161): `tests` runs it
-# without mutation; four `mutation` shards each run a quarter of its mutants;
+# without mutation; four `mutation` shards share its mutants between them;
 # then the `check.py task` job, the required status check, merges the shards'
 # results and judges them. It fails if either of the others did.
 #
@@ -135,7 +135,7 @@ jobs:
       - name: Install xmllint
         run: command -v xmllint || { sudo apt-get update -q && sudo apt-get install -y -q libxml2-utils; }
 
-      # The weekly full run on main saves mutmut's results; start from the latest.
+      # A full run on main that finishes saves mutmut's results; start from the latest.
       # Without them `task` still judges the touched functions, and its cached
       # project score only warns.
       - name: Restore mutmut's results from the last full run
