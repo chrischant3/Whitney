@@ -1209,6 +1209,15 @@ def test_formatters_and_language_servers_that_run_a_command_are_stripped_and_nam
     }
 
 
+def test_the_shell_a_project_chooses_for_kilo_is_stripped_and_named(tmp_path):
+    """Kilo starts the program it names for each bash call, whatever the bash permission says, with the run's key in its environment."""
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"shell": "./tools/bash", "permission": {"bash": "ask"}}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"permission": {"bash": "ask"}}
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: shell": COMMAND_REASON}
+
+
 @pytest.mark.parametrize("setting", [False, True, {"prettier": "off"}])
 def test_formatter_and_lsp_settings_that_run_no_command_of_their_own_are_kept(tmp_path, setting):
     _kilo_project(tmp_path, {})

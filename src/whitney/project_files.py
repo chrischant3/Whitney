@@ -63,6 +63,7 @@ CONNECTION_CONFIG_KEYS = {"provider", "enabled_providers", "disabled_providers",
 # Kilo runs the `command` of an entry in either of these after an edit, on the machine running the eval, so
 # such an entry is stripped from the staged config, and named in the report. An entry without one is kept.
 COMMAND_CONFIG_KEYS = ("formatter", "lsp")
+SHELL_CONFIG_KEY = "shell"  # the program Kilo starts for each bash call, which can be any file; without it, Kilo uses the user's own
 COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the machine running the eval"
 # Kilo 7.10.0 also takes the settings in these (`kilo debug config`). Whitney stages neither from a project, so only a fixture can bring one.
 OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)) for ending in ("jsonc", "json"))
@@ -279,6 +280,9 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
                 del config[SKILLS_KEY]
         for key in COMMAND_CONFIG_KEYS:
             left_out += [(f"{relative}: {key}.{name}", COMMAND_CONFIG_REASON) for name in _strip_commands(config, key)]
+        if SHELL_CONFIG_KEY in config:
+            del config[SHELL_CONFIG_KEY]
+            left_out.append((f"{relative}: {SHELL_CONFIG_KEY}", COMMAND_CONFIG_REASON))
         files[relative] = json.dumps(config, indent=2)
 
     for pattern in sorted(instruction_patterns):
@@ -340,7 +344,7 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     skills = config.get(SKILLS_KEY)
     paths = [f"{SKILLS_KEY}.{SKILL_PATHS_KEY}"] if isinstance(skills, dict) and SKILL_PATHS_KEY in skills else []
     commands = [f"{key}.{entry}" for key in COMMAND_CONFIG_KEYS for entry in _with_a_command(config, key)]
-    return [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands]
+    return [*(key for key in config if key in CONNECTION_CONFIG_KEYS or key == SHELL_CONFIG_KEY), *paths, *commands]
 
 
 def _with_a_command(config: dict, key: str) -> list[str]:
@@ -848,9 +852,9 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
 
     For kilo: each file in a skill folder that isn't UTF-8 text, each file in
     one of its folders that is named like a key or a login, each file that names
-    a program for a version manager to run, and each config's skills.paths and
-    entries that run a command, named "<config>: skills.paths" and
-    "<config>: formatter.<name>". For claude-code: each of
+    a program for a version manager to run, and each config's skills.paths, shell
+    and entries that run a command, named "<config>: skills.paths",
+    "<config>: shell" and "<config>: formatter.<name>". For claude-code: each of
     CLAUDE_CODE_ROOT_FILES, .claude/CLAUDE.md and .claude/AGENTS.md that
     exists but wasn't staged (see load_claude_code_project_files), each
     `@path` import left out, named "<importing file>: @<path>" as written,

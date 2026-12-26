@@ -120,7 +120,7 @@ Read from `kilo debug config --pure`, keys `command` and `agent`:
 
 ### `skills.paths`
 
-With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in `kilo.jsonc`, `kilo debug skill --pure` listed the skill in `./my-skills/`. The outside folder's skill wasn't listed in this run, but the key can name any folder on the machine. **What Whitney does:** the Kilo loader strips `skills.paths` from each staged config, as it strips the connection keys, and the report's "Not Staged" table names it as `<config>: skills.paths`. Each `formatter` or `lsp` entry with a `command` is stripped and named too, since Kilo would run it.
+With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in `kilo.jsonc`, `kilo debug skill --pure` listed the skill in `./my-skills/`. The outside folder's skill wasn't listed in this run, but the key can name any folder on the machine. **What Whitney does:** the Kilo loader strips `skills.paths` from each staged config, as it strips the connection keys, and the report's "Not Staged" table names it as `<config>: skills.paths`. `shell`, and each `formatter` or `lsp` entry with a `command`, is stripped and named too, since Kilo would run it.
 
 ### Skill folders
 
