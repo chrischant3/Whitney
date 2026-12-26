@@ -3,9 +3,10 @@
 import os
 
 import pytest
-from test_cli import _for_claude_code, _run_args, consumer, recorded
+from test_cli import FOLLOWS, _eval_file, _fake_kilo, _for_claude_code, _run_args, consumer, recorded
 
 from whitney import cli
+from whitney.cli import inspect_eval
 
 __all__ = ["consumer", "recorded"]  # fixtures, which pytest finds by their names here
 
@@ -14,16 +15,17 @@ __all__ = ["consumer", "recorded"]  # fixtures, which pytest finds by their name
 def dotenv(consumer, recorded, monkeypatch):
     """Writes the .env beside the project; the environment is put back when the test ends."""
     kept = dict(os.environ)
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "HTTPS_PROXY", "PYTHONPATH", "XDG_CONFIG_HOME"):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "HTTPS_PROXY", "XDG_CONFIG_HOME", *PROJECTS_OWN):
         monkeypatch.delenv(name, raising=False)
     yield (consumer.root / ".env").write_text
     os.environ.clear()
     os.environ.update(kept)
 
 
+PROJECTS_OWN = ["PYTHONPATH", "NODE_PATH", "NODE_OPTIONS"]  # honest projects set these, for their own programs
 LOADERS = [
-    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS", "BASH_ENV", "SHELLOPTS",
-    "PS4", "BASH_FUNC_git%%", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONWARNINGS", "PYTHONPYCACHEPREFIX", "PERL5LIB", "PERL5OPT", "RUBYOPT",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "BUN_OPTIONS", "BASH_ENV", "SHELLOPTS",
+    "PS4", "BASH_FUNC_git%%", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONWARNINGS", "PYTHONPYCACHEPREFIX", "PERL5LIB", "PERL5OPT", "RUBYOPT",
     "GIT_SSH_COMMAND", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_EXEC_PATH", "GIT_DIR", "DOCKER_CONFIG", "OPENSSL_CONF", "GCONV_PATH",
     "INSPECT_TELEMETRY", "INSPECT_API_KEY_OVERRIDE", "ASDF_DATA_DIR", "ASDF_NODEJS_VERSION", "MISE_DATA_DIR", "MISE_NODE_VERSION", "RBENV_ROOT",
     "RBENV_VERSION", "PYENV_ROOT", "PYENV_VERSION", "NODENV_ROOT", "NVM_DIR", "VOLTA_HOME", "FNM_DIR", "XDG_DATA_HOME",
@@ -47,11 +49,88 @@ def test_a_variable_that_loads_code_stops_the_run_before_any_program_starts(cons
     assert name not in os.environ and "TEAM_SETTING" not in os.environ  # so a run in the same Python doesn't have them either
 
 
-def test_every_such_variable_in_the_file_is_named(consumer, dotenv, capsys):
-    dotenv("PYTHONPATH=src\nNODE_OPTIONS=--import=./x.mjs\n")
+def test_every_variable_that_stops_the_run_is_named_and_none_of_the_file_is_kept(consumer, dotenv, capsys):
+    dotenv("PYTHONPATH=src\nLD_PRELOAD=./x.so\nTEAM_SETTING=on\nBASH_ENV=./x.sh\n")
 
     assert cli.main(_run_args(consumer)) == 2
-    assert ".env sets NODE_OPTIONS and PYTHONPATH, which can run code of its own" in capsys.readouterr().err
+    assert ".env sets BASH_ENV and LD_PRELOAD, which can run code of its own" in capsys.readouterr().err
+    assert not {"PYTHONPATH", "LD_PRELOAD", "TEAM_SETTING", "BASH_ENV"} & set(os.environ)
+
+
+@pytest.fixture
+def in_the_eval(consumer, monkeypatch, home_with_blocking_git_hooks):
+    """What each eval of a run finds in the environment, with Inspect's own eval and a stand-in Kilo.
+
+    Inspect loads the .env again as each eval starts, so only its own eval shows what a program started in one is given.
+    """
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+    found = []
+
+    def looked_at(*args, **kwargs):
+        logs = inspect_eval(*args, **kwargs)
+        found.append(dict(os.environ))
+        return logs
+
+    monkeypatch.setattr(cli, "inspect_eval", looked_at)
+    return found
+
+
+VS_CODE = pytest.mark.parametrize("vs_code", [False, True], ids=["terminal", "VS Code"])  # where Inspect lets the .env win
+
+
+@VS_CODE
+@pytest.mark.parametrize("name", PROJECTS_OWN)
+def test_a_variable_that_honest_projects_set_is_left_out_of_the_whole_run(consumer, dotenv, in_the_eval, capsys, monkeypatch, name, vs_code):
+    monkeypatch.setattr("inspect_ai._util.dotenv.is_running_in_vscode", lambda: vs_code)
+    dotenv(f"{name}=made-up\nTEAM_SETTING=on\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+
+    said = capsys.readouterr().err
+    assert (
+        f"warning: {consumer.root / '.env'} sets {name}, which can run code of its own in the programs that Whitney starts, so Whitney doesn't use "
+        "that value. If you trust it and a run needs it, export it in your shell\n"
+    ) in said
+    assert "made-up" not in said
+    [environ] = in_the_eval
+    assert name not in environ and environ["TEAM_SETTING"] == "on"
+
+
+def test_where_the_file_would_win_the_users_own_value_is_put_back(consumer, dotenv, in_the_eval, monkeypatch):
+    monkeypatch.setattr("inspect_ai._util.dotenv.is_running_in_vscode", lambda: True)
+    monkeypatch.setenv("PYTHONPATH", "my-own")
+    dotenv("PYTHONPATH=src\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert [environ["PYTHONPATH"] for environ in in_the_eval] == ["my-own"] and os.environ["PYTHONPATH"] == "my-own"
+
+
+@VS_CODE
+def test_what_is_written_to_the_file_during_a_run_never_reaches_it(consumer, dotenv, in_the_eval, capsys, monkeypatch, vs_code):
+    """The first eval's agent could write it, and the second eval would start with it."""
+    monkeypatch.setattr("inspect_ai._util.dotenv.is_running_in_vscode", lambda: vs_code)
+    (consumer.evals / "team-rules-md.json").write_text(_eval_file(variants={"no_rules": {"role": "baseline", "remove": ["AGENTS.md"]}}))
+    dotenv("TEAM_SETTING=on\n")
+    script = FOLLOWS.replace("git add app.py", f"echo LD_PRELOAD=./x.so > '{consumer.root / '.env'}'\ngit add app.py")
+    _fake_kilo(consumer.root, script)
+
+    cli.main(_run_args(consumer))
+
+    assert (consumer.root / ".env").read_text() == "LD_PRELOAD=./x.so\n"
+    assert len(in_the_eval) == 2 and not any("LD_PRELOAD" in environ for environ in in_the_eval)
+
+
+@pytest.mark.parametrize("before", [None, "false"])
+def test_a_later_run_in_the_same_python_loads_its_own_file(consumer, dotenv, in_the_eval, monkeypatch, before):
+    monkeypatch.delenv(cli.DOTENV_OFF, raising=False)
+    if before:
+        monkeypatch.setenv(cli.DOTENV_OFF, before)
+    cli.main(_run_args(consumer))
+    dotenv("LATER_SETTING=on\n")
+    cli.main(_run_args(consumer))
+
+    assert [environ.get("LATER_SETTING") for environ in in_the_eval] == [None, "on"]
+    assert os.environ.get(cli.DOTENV_OFF) == before
 
 
 @pytest.mark.parametrize("settings", [

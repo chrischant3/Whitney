@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2,<3",  # scenario validation; already required by inspect-ai
     "psutil>=5.9",  # finds commands an agent left running (steady_folders.py); already required by inspect-ai
     "pyyaml>=6",  # reads an agent file's frontmatter (benchmark_project.py); already required by inspect-ai
+    "python-dotenv>=1.2",  # the first that can be told not to load a .env again (cli.py); already required by inspect-ai
     "agent-client-protocol>=0.12,<1",  # held below 1 by tests/test_packaging.py; inspect-ai stopped importing acp.helpers, which 1.0.0 removed, in 0.3.289
 ]
 

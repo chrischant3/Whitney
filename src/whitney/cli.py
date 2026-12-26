@@ -126,6 +126,9 @@ LOADS_CODE = re.compile(
     r"|(ASDF|MISE|RBENV|PYENV|NODENV|NVM|VOLTA|FNM)_\w+|XDG_DATA_HOME|HOME)=.+"
     r"|PYTHONWARNINGS=.*\..*", re.DOTALL
 )  # fmt: skip
+# Of those, the ones an honest project's .env does set, for its own programs. A run goes on without them; the others stop it.
+PROJECTS_OWN = {"PYTHONPATH", "NODE_PATH", "NODE_OPTIONS"}
+DOTENV_OFF = "PYTHON_DOTENV_DISABLED"  # python-dotenv's own switch, since 1.2.0
 # And what it is warned about: where the run's key is sent, or whose certificate the server there may show. The addresses are Inspect's, in Docker mode.
 MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|XDG_CONFIG_HOME")
 MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL")
@@ -672,8 +675,9 @@ def run(
 
     Before checking credentials it loads a `.env` file from the current
     folder or the nearest one above it into os.environ, as Inspect does and
-    `whitney run` always has, and takes the empty and relative entries out of
-    os.environ's PATH, with a warning.
+    `whitney run` always has. What the file can't set is in _load_dotenv. It
+    also takes the empty and relative entries out of os.environ's PATH, with a
+    warning.
 
     Returns:
         The exit code, the report and where it was written, what validation
@@ -787,7 +791,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
         batches, at_once = [tasks], {"max_tasks": len(tasks), "max_samples": max(runs)}
     for done, batch in enumerate(batches):
         ran, why = [], None
-        with ctrl_c_noticed() as ctrl_c:
+        with ctrl_c_noticed() as ctrl_c, _dotenv_already_read():
             try:
                 ran = inspect_eval(
                     batch if len(batch) > 1 else batch[0],
@@ -859,35 +863,63 @@ def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[li
 
 
 def _load_dotenv(args: argparse.Namespace) -> list[str]:
-    """Load the nearest .env, as Inspect does, and return a warning if it changes where a key that isn't in it is sent.
+    """Load the nearest .env, as Inspect does, and return a warning for each variable left out, or that changes where a key that isn't in it is sent.
 
     The file is often the project's, and so written by whoever can change
     the project, while the key and the machine are the user's. A variable
-    the user exported is theirs, whatever the file says. `inspect eval` and
-    scripts/run_evals.py load the file themselves, and check nothing.
+    the user exported is theirs, whatever the file says. One that loads code
+    into the programs Whitney starts (LOADS_CODE) is never taken from the
+    file: PROJECTS_OWN are left as they were, and any other stops the run.
+    `inspect eval` and scripts/run_evals.py load the file themselves, and
+    check nothing.
 
     Raises:
-        CannotRun: it sets a variable that loads code into the programs
-            Whitney starts (LOADS_CODE). os.environ is then as it was.
+        CannotRun: it sets a variable of LOADS_CODE that isn't one of
+            PROJECTS_OWN. os.environ is then as it was.
     """
     before = dict(os.environ)
     init_dotenv()
     added = {name: value for name, value in sorted(os.environ.items()) if before.get(name) != value}
     loads_code = [name for name, value in added.items() if LOADS_CODE.fullmatch(f"{name}={value}")]
-    if loads_code:
-        os.environ.clear()
-        os.environ.update(before)
+    stops = [name for name in loads_code if name not in PROJECTS_OWN]
+    for name in added if stops else loads_code:
+        del os.environ[name]
+        if name in before:  # the user's own value, which the file replaced
+            os.environ[name] = before[name]
+    if stops:
         raise CannotRun(
-            f"{find_dotenv(usecwd=True)} sets {' and '.join(loads_code)}, which can run code of its own in the programs that Whitney starts. "
+            f"{find_dotenv(usecwd=True)} sets {' and '.join(stops)}, which can run code of its own in the programs that Whitney starts. "
             "Take it out of that file, or, if you trust it, export it in your shell instead"
         )
+    left_out = [
+        f"{find_dotenv(usecwd=True)} sets {name}, which can run code of its own in the programs that Whitney starts, so Whitney doesn't use that value. "
+        "If you trust it and a run needs it, export it in your shell"
+        for name in loads_code
+    ]
     if (args.api_key_env or KEY_VARIABLES.get(args.model.partition("/")[0])) in added:
-        return []
+        return left_out
     moves = [name for name in added if MOVES_A_KEY.fullmatch(name) or (args.execution == "docker" and MOVES_INSPECTS_KEY.fullmatch(name))]
-    return [
+    return left_out + [
         f"{find_dotenv(usecwd=True)} sets {name}, which changes where the run's key or login is sent. If you didn't put it there, stop the run and take it out"
         for name in moves
     ]
+
+
+@contextlib.contextmanager
+def _dotenv_already_read() -> Iterator[None]:
+    """Keep Inspect from loading the .env again, as it does when each eval starts.
+
+    That would put back what _load_dotenv left out, and take in whatever was
+    written to the file since, by an agent say, with no check at all.
+    """
+    before = os.environ.get(DOTENV_OFF)
+    os.environ[DOTENV_OFF] = "1"
+    try:
+        yield
+    finally:
+        del os.environ[DOTENV_OFF]
+        if before is not None:
+            os.environ[DOTENV_OFF] = before
 
 
 def _tasks(selected: list[EvalFile], args: argparse.Namespace, version: str | None) -> list:
