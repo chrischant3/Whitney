@@ -465,7 +465,7 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
 
     They are the keys in DOCKER_HOST_KEYS and api_key_env, those in
     CUSTOM_HEADERS and the user's global provider settings, with the login in
-    a header (header_logins), whatever its name, the logins and keys in the
+    a header (header_logins) of any name, the logins and keys in the
     addresses Inspect may call (address_secrets, telling_keys), and the Kilo login.
 
     The container is given none of them (Inspect's bridge answers it), so
@@ -475,10 +475,10 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
     names = [*DOCKER_HOST_KEYS, *filter(None, [api_key_env])]
     keys = [environ[name] for name in names if environ.get(name)]
     lines = [line.partition(":") for name in CUSTOM_HEADERS if name in environ for line in environ[name].splitlines()]
-    headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()})]
+    headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()}) or basic_login(value)]
     config = [*referenced_env(settings, environ).values(), *provider_secrets(settings, environ)]
     in_paths = [key for address in _provider_addresses(settings["provider"], environ) for key in telling_keys(address)]
-    logins = header_logins([*(value for _, _, value in lines), *config])
+    logins = header_logins([*headers, *config])
     return [*keys, *headers, *config, *logins, *in_paths, *login_secrets(environ), *address_secrets(environ, settings["provider"])]
 
 

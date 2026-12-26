@@ -1778,6 +1778,22 @@ def test_a_login_is_left_out_whatever_its_header_is_called(kilo_config, proxy, m
     assert {PASSWORD, basic(LOGIN)} <= set(docker_secrets()) and "The team's evals" not in docker_secrets()
 
 
+@pytest.mark.parametrize("in_the_config", [True, False], ids=["config", "variable"])
+def test_a_login_in_any_header_is_left_out_of_an_answer_even_if_it_reads_like_a_date(kilo_config, proxy, monkeypatch, in_the_config):
+    login = f"Basic {basic('team:Summer-2026')}"
+    if in_the_config:
+        model, path = "company/model-a", "/v1/chat/completions"
+        kilo_config(company=company(options={"baseURL": proxy.url, "apiKey": "unused", "headers": {"User-Agent": login}}))
+    else:
+        model, path = "openai/gpt-5.2", "/v1/responses"
+        kilo_config()
+        for name, value in [("OPENAI_API_KEY", KEY), ("OPENAI_BASE_URL", proxy.url), ("OPENAI_CUSTOM_HEADERS", f"User-Agent: {login}")]:
+            monkeypatch.setenv(name, value)
+    proxy.replies += [(200, "application/json", json.dumps(ANSWERS[path]).replace("PONG", "Summer-2026 has expired").encode())] * 2
+
+    assert ask(model) == "[redacted] has expired"
+
+
 @IN_A_HEADER
 @pytest.mark.parametrize("password", ["hunter2", "open-sesame", "mot-de-pass\u00e9-9Zq"], ids=["short", "plain words", "not ASCII"])
 def test_a_login_in_a_header_that_couldnt_be_left_out_stops_the_run_without_quoting_it(with_a_header, route, password):
