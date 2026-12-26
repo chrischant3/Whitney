@@ -56,7 +56,7 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 # Inspect loads a .env file from the current folder (or above) when an eval
 # starts; loading it the same way first lets the credential check below see
 # what the run will see. Inspect has no public name for this.
-from inspect_ai._util.dotenv import init_dotenv
+from inspect_ai._util.dotenv import find_dotenv, init_dotenv
 
 from whitney import claude_code, kilo_models, targets, watch
 from whitney.agent import redact, may_hold_key_or_login, may_hold_login
@@ -115,6 +115,18 @@ MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something e
 WEB_ADDRESS = re.compile(r"(https?://)(.*)", re.DOTALL)
 PLAIN_HTTP_ELSEWHERE = re.compile(r"(?i)http://(?!(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$))")  # to another machine than this one
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
+# What a .env can't set (_load_dotenv): a variable that has the dynamic linker, a shell, git, Python, Node, Docker or
+# Inspect load code from where it says. These are the ones known of, not all there could be.
+LOADS_CODE = re.compile(
+    r"((LD|DYLD)_\w+|NODE_OPTIONS|NODE_PATH|BUN_OPTIONS|PATH|SHELL|BASH_ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*"
+    r"|PYTHON(PATH|HOME|USERBASE|STARTUP|BREAKPOINT|EXECUTABLE|PLATLIBDIR|PYCACHEPREFIX)|PERL5(LIB|OPT|DB)|RUBY(OPT|LIB)"
+    r"|GIT_(CONFIG|SSH)\w*|GIT_(EXEC_PATH|DIR|COMMON_DIR|WORK_TREE|TEMPLATE_DIR|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND)"
+    r"|DOCKER_CONFIG|OPENSSL_(CONF|MODULES|ENGINES)|GCONV_PATH|INSPECT_TELEMETRY|INSPECT_API_KEY_OVERRIDE)=.+"
+    r"|PYTHONWARNINGS=.*\..*", re.DOTALL
+)  # fmt: skip
+# And what it is warned about: where the run's key is sent, or whose certificate the server there may show. The addresses are Inspect's, in Docker mode.
+MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|XDG_CONFIG_HOME|HOME")
+MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL")
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
     f"is above {LONG_TIMEOUT} seconds: each agent run may take that long, and one that hangs holds up the run "
@@ -732,7 +744,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
             _print_findings(ValidationResult(problems=problems, warnings=warnings), findings)
 
     selected, not_run, left_out = _validated(args, found)
-    init_dotenv()
+    found(warnings=_load_dotenv(args))
     path = absolute_path()
     if path != os.environ.get("PATH"):  # Whitney's own git and Inspect's commands start in the project too
         found(warnings=[RELATIVE_PATH])
@@ -842,6 +854,38 @@ def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[li
     if project_problems:
         raise CannotRun("the evals don't fit the project; `whitney validate` lists the same problems")
     return selected, not_run, left_out
+
+
+def _load_dotenv(args: argparse.Namespace) -> list[str]:
+    """Load the nearest .env, as Inspect does, and return a warning if it changes where a key that isn't in it is sent.
+
+    The file is often the project's, and so written by whoever can change
+    the project, while the key and the machine are the user's. A variable
+    the user exported is theirs, whatever the file says. `inspect eval` and
+    scripts/run_evals.py load the file themselves, and check nothing.
+
+    Raises:
+        CannotRun: it sets a variable that loads code into the programs
+            Whitney starts (LOADS_CODE). os.environ is then as it was.
+    """
+    before = dict(os.environ)
+    init_dotenv()
+    added = {name: value for name, value in sorted(os.environ.items()) if before.get(name) != value}
+    loads_code = [name for name, value in added.items() if LOADS_CODE.fullmatch(f"{name}={value}")]
+    if loads_code:
+        os.environ.clear()
+        os.environ.update(before)
+        raise CannotRun(
+            f"{find_dotenv(usecwd=True)} sets {' and '.join(loads_code)}, which can run code of its own in the programs that Whitney starts. "
+            "Take it out of that file, or, if you trust it, export it in your shell instead"
+        )
+    if (args.api_key_env or KEY_VARIABLES.get(args.model.partition("/")[0])) in added:
+        return []
+    moves = [name for name in added if MOVES_A_KEY.fullmatch(name) or (args.execution == "docker" and MOVES_INSPECTS_KEY.fullmatch(name))]
+    return [
+        f"{find_dotenv(usecwd=True)} sets {name}, which changes where the run's key or login is sent. If you didn't put it there, stop the run and take it out"
+        for name in moves
+    ]
 
 
 def _tasks(selected: list[EvalFile], args: argparse.Namespace, version: str | None) -> list:
