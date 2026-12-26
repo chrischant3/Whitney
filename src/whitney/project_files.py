@@ -342,7 +342,7 @@ def _refuse_references(relative: str, config: dict) -> None:
                 f"{relative} has the key {key!r}, which Kilo could read as another, such as mcp, so Whitney can't tell what the config sets; "
                 "write the key's own name"
             )
-    if _has_a_loose_reference(json.dumps(config), config):
+    if _has_a_loose_reference(json.dumps(config)):
         raise ValueError(
             f"{relative} has a {{env:...}} or {{file:...}} without its }}, so Kilo would take in the settings after it, up to the next }}; "
             "add the }, or leave it out"
@@ -434,7 +434,7 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
         for key, setting in config.items() if key != KILO_PERMISSION
         for string in keys_and_strings(setting, but_not_under=KILO_PERMISSION)[1] for variable in VARIABLE_START.findall(string)
     ]
-    loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text, config) else []
+    loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text) else []
     found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands, *disguised, *variables, *loose]
     return list(dict.fromkeys(found))
 
@@ -485,17 +485,22 @@ def _file_reference_leaves(relative: str, text: str) -> bool:
     )
 
 
-def _has_a_loose_reference(text: str, config: dict) -> bool:
+def _has_a_loose_reference(text: str) -> bool:
     """True if filling in the references of a Kilo config, `text` as written, changes more than the strings they are in.
 
     Kilo fills them in as text, so one in a comment can end the comment, and
     one without its own } takes in everything up to the next. Either way Kilo
-    could read a setting that `config`, `text` as Whitney reads it, doesn't have.
+    could read a setting that Whitney doesn't see in `text`.
     """
     try:
-        return json.dumps(parse_jsonc(REFERENCE.sub("*/", text))) != REFERENCE_IN_A_STRING.sub("*/", json.dumps(config))
+        return _entries(REFERENCE.sub("*/", text)) != REFERENCE_IN_A_STRING.sub("*/", _entries(text))
     except (ValueError, RecursionError):
         return True
+
+
+def _entries(text: str) -> str:
+    """The parsed JSONC `text` as JSON that numbers the entries of each object, so that two rules whose keys become the same stay two."""
+    return json.dumps(parse_jsonc(text, object_pairs_hook=lambda pairs: dict(enumerate(pairs))))
 
 
 def keys_and_strings(value, *, but_not_under: str | None = None) -> tuple[list[str], list[str]]:

@@ -11,7 +11,9 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from whitney.lines import split_lines
 
@@ -91,13 +93,14 @@ def _check_config(template_dir: Path) -> list[str]:
     return []
 
 
-def parse_jsonc(text: str):
+def parse_jsonc(text: str, *, object_pairs_hook: Callable[[list], Any] | None = None):
     """Parse JSON with comments and trailing commas, as Kilo's kilo.jsonc allows.
 
     Two string-aware passes (strip comments, then trailing commas) so values
-    such as "https://..." are never mistaken for comments.
+    such as "https://..." are never mistaken for comments. `object_pairs_hook`
+    is json.loads's.
     """
-    return json.loads(_drop_trailing_commas(_drop_comments(text)))
+    return json.loads(_drop_trailing_commas(_drop_comments(text)), object_pairs_hook=object_pairs_hook)
 
 
 def _string_end(text: str, start: int) -> int:
