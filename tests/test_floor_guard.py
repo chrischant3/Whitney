@@ -24,6 +24,24 @@ def test_new_suppression_comment_is_a_silenced_checker():
         assert _rules(added=[Line("src/a.py", 1, text)]) == ["silenced-checker"], text
 
 
+@pytest.mark.parametrize("comment", [
+    "# pragma no cover", "# PRAGMA: NO COVER", "# pragma: NO COVER", "#pragma:nocover", "# pragmano cover",
+    "# pragma: trivial, no mutate", "# pragma: no mutate block", "# no mutate  # pragma: trivial",
+])
+def test_every_spelling_that_coverage_or_mutmut_obeys_is_a_silenced_checker(branch, comment):
+    branch.write("app.py", f"x = 1\ny = 2  {comment}\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["silenced-checker app.py"])
+
+
+def test_a_comment_that_neither_tool_obeys_silences_nothing(branch):
+    branch.write("app.py", "x = 1  # a pragmatic default: no cover is given\ny = 2  # pragma: once\nz = 3  # callers do no mutation\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (0, [])
+
+
 def test_stub_and_todo_are_unfinished_work():
     assert _rules(added=[Line("src/a.py", 1, "    raise NotImplementedError")]) == ["unfinished-work"]
     assert _rules(added=[Line("src/a.py", 1, "    # TODO handle this")]) == ["unfinished-work"]

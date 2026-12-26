@@ -69,7 +69,9 @@ ATTRIBUTES_FILE = ".gitattributes"  # in any folder; `-diff` or `binary` there k
 EXCEPTION_ID = re.compile(r"\bE\d+\b")
 
 SUPPRESSIONS = re.compile(
-    r"#\s*noqa|#\s*type:\s*ignore|#\s*pragma:\s*no\s*(cover|mutate)|#\s*nosec|pylint:\s*disable|nosemgrep|gitleaks:allow"
+    r"#\s*noqa|#\s*type:\s*ignore|#\s*nosec|pylint:\s*disable|nosemgrep|gitleaks:allow"
+    r"|(?i:#\s*pragma[:\s]?\s*no\s*(cover|mutate))"  # coverage takes capitals, and no colon
+    r"|#\s*pragma:.*no mutate|no mutate.*#\s*pragma:"  # mutmut takes a comment with both parts in it, whatever is between them
 )
 GITLEAKS_ALLOW = re.compile(r"gitleaks:allow")  # gitleaks honours it in every file type, not just Python
 STUBS = re.compile(r"raise NotImplementedError|\bTODO\b|\bFIXME\b")
