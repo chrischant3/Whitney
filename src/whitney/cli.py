@@ -115,20 +115,20 @@ MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something e
 WEB_ADDRESS = re.compile(r"(https?://)(.*)", re.DOTALL)
 PLAIN_HTTP_ELSEWHERE = re.compile(r"(?i)http://(?!(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$))")  # to another machine than this one
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
-# What a .env can't set (_load_dotenv): a variable that has the dynamic linker, a shell, git, Python, Node, Docker or
-# Inspect load code from where it says, or has a version manager's shim on PATH start another `kilo` or `claude`
-# (version_managers.py). These are the ones known of, not all there could be. Of Bun's, which Kilo is built on, only those that a
-# project sets for a program of its own aren't here.
+# What a .env can't set (_load_dotenv): a variable that has the dynamic linker, a shell, git, Python, Node, Bun (which Kilo
+# is built on), Docker or Inspect load code from where it says, has a version manager's shim on PATH start another `kilo` or
+# `claude` (version_managers.py), or has another machine run a run's containers. These are the ones known of, not all there
+# could be. Bun's own that a project sets for a program of its own, such as BUN_ENV, aren't here.
 LOADS_CODE = re.compile(
     r"((LD|DYLD)_\w+|NODE_OPTIONS|NODE_PATH|BUN_(?!PUBLIC_|(ENV|PORT)=)\w+|PATH|SHELL|BASH_ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*"
     r"|PYTHON(PATH|HOME|USERBASE|STARTUP|BREAKPOINT|EXECUTABLE|PLATLIBDIR|PYCACHEPREFIX)|PERL5(LIB|OPT|DB)|RUBY(OPT|LIB)"
     r"|GIT_(CONFIG|SSH)\w*|GIT_(EXEC_PATH|DIR|COMMON_DIR|WORK_TREE|TEMPLATE_DIR|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND)"
-    r"|DOCKER_CONFIG|OPENSSL_(CONF|MODULES|ENGINES)|GCONV_PATH|INSPECT_TELEMETRY|INSPECT_API_KEY_OVERRIDE"
+    r"|DOCKER_(CONFIG|HOST|CONTEXT)|OPENSSL_(CONF|MODULES|ENGINES)|GCONV_PATH|INSPECT_TELEMETRY|INSPECT_API_KEY_OVERRIDE"
     r"|(ASDF|MISE|RBENV|PYENV|NODENV|NVM|VOLTA|FNM)_\w+|XDG_DATA_HOME|HOME)=.+"
     r"|PYTHONWARNINGS=.*\..*", re.DOTALL
 )  # fmt: skip
 # Of those, the ones an honest project's .env does set, for its own programs. A run goes on without them; the others stop it.
-PROJECTS_OWN = {"PYTHONPATH", "NODE_PATH", "NODE_OPTIONS"}
+PROJECTS_OWN = {"PYTHONPATH", "NODE_PATH", "NODE_OPTIONS", "DOCKER_HOST", "DOCKER_CONTEXT"}
 DOTENV_OFF = "PYTHON_DOTENV_DISABLED"  # python-dotenv's own switch, since 1.2.0
 # And what it is warned about: where the run's key is sent, or whose certificate the server there may show. The addresses are Inspect's, in Docker mode.
 MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|XDG_CONFIG_HOME")

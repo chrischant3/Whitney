@@ -22,7 +22,7 @@ def dotenv(consumer, recorded, monkeypatch):
     os.environ.update(kept)
 
 
-PROJECTS_OWN = ["PYTHONPATH", "NODE_PATH", "NODE_OPTIONS"]  # honest projects set these, for their own programs
+PROJECTS_OWN = ["PYTHONPATH", "NODE_PATH", "NODE_OPTIONS", "DOCKER_HOST", "DOCKER_CONTEXT"]  # honest projects set these, for their own programs
 LOADERS = [
     "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "BUN_OPTIONS", "BUN_INSPECT_PRELOAD", "BUN_INSTALL", "BUN_ENVIRONMENT", "BASH_ENV", "SHELLOPTS",
     "PS4", "BASH_FUNC_git%%", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONWARNINGS", "PYTHONPYCACHEPREFIX", "PERL5LIB", "PERL5OPT", "RUBYOPT",
