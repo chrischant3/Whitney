@@ -103,8 +103,10 @@ def staged_config(load, tmp_path, config: dict) -> tuple[dict, list[str]]:
         ({"*": "allow"}, {}, ["permission.*"]),
         ({"ba*": {"*": "allow", "rm *": "deny", "mv *": "ask"}}, {"ba*": {"rm *": "deny", "mv *": "ask"}}, ["permission.ba*"]),
         ({"webfetch": "allow", "bash": "deny"}, {"bash": "deny"}, ["permission.webfetch"]),
+        # An `ask` takes its place too, and Kilo's own agents allow some commands on top of it.
+        ({"bash": "ask", "external_directory": "ask"}, {"external_directory": "ask"}, ["permission.bash"]),
         # What takes away more than the eval does stays, and so does what the eval allows anyway.
-        ({"bash": "ask", "external_directory": "ask"}, {"bash": "ask", "external_directory": "ask"}, []),
+        ({"bash": "deny", "external_directory": "ask"}, {"bash": "deny", "external_directory": "ask"}, []),
         ({"webfetch": {"*": "deny"}, "*": "ask"}, {"webfetch": {"*": "deny"}, "*": "ask"}, []),
         ({"read": {"*": "allow", "*.env": "deny"}, "edit": "allow"}, {"read": {"*": "allow", "*.env": "deny"}, "edit": "allow"}, []),
     ],

@@ -38,7 +38,7 @@ from whitney.static_checks import parse_jsonc
 PERMISSIONS_REASON = "left out of the staged config: this eval's agent gets no more than the eval's own permissions"
 AGENT_REASON = "it sets permissions for an agent, which would come before this eval's own"
 UNREADABLE_REASON = "its frontmatter can't be read, so it could set permissions for an agent, which would come before this eval's own"
-# What only takes away: an `ask` too, which Kilo turns down where nobody can answer, and False in `tools`, an older form of `permission`.
+# What only takes away: an `ask` too, which Kilo turns down where nobody can answer (but see _held on `bash`), and False in `tools`, an older form of `permission`.
 TAKES_AWAY = ("ask", "deny", False)
 # The files Kilo makes agents and commands of (project_files.KILO_ASSET_DIRS and KILO_WORKFLOW_DIRS), as a Mac's disk reads them.
 AGENT_FILE = re.compile(r"\.kilo(?:code)?/(?:agents?|modes?|commands?|workflows)/.*\.md", re.IGNORECASE | re.DOTALL)
@@ -182,7 +182,12 @@ def _held(permissions: Mapping[str, Any], tool: str, rule: Any) -> Any:
     A set of patterns replaces the benchmark's one action for the tool whole,
     and leaves each command it doesn't name to Kilo's own rules, which allow
     some. So for a tool the benchmark denies, not even a set of denials stays.
+    Nor does an `ask` for `bash`: Kilo's own agents, such as `explore`, add
+    commands that they allow to the project's rules, and only a `deny` comes
+    after those (seen on 7.8.28 and 7.11.3, 2026-12-26).
     """
+    if (tool, rule) == ("bash", "ask") and permissions.get(tool) == "deny":
+        return None
     if rule in TAKES_AWAY or permissions.get(tool) == "allow":
         return rule
     if isinstance(rule, dict) and tool not in permissions:
