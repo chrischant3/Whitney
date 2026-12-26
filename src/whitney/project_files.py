@@ -82,6 +82,7 @@ VARIABLE_START = re.compile(r"\{env:(\w*)")
 FILE_PATH = re.compile(r"\{file:([^}]*)")
 DISGUISED_KEY = re.compile(rf"{REFERENCE_START.pattern}|^__proto__$")
 KILO_PERMISSION = "permission"
+AGENT_SECTIONS = ("agent", "mode", "command")  # the sections of a Kilo config whose entries can have permissions of their own
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
@@ -336,7 +337,7 @@ def _refuse_references(relative: str, config: dict) -> None:
             variable in an address in `skills`, or a {file:...} outside the project. (_instruction_matches refuses a
             variable or a file in `instructions`.)
     """
-    for key in keys_and_strings(config, but_not_under=KILO_PERMISSION)[0]:
+    for key in keys_and_strings(_without_rules(config))[0]:
         if DISGUISED_KEY.search(key):
             raise ValueError(
                 f"{relative} has the key {key!r}, which Kilo could read as another, such as mcp, so Whitney can't tell what the config sets; "
@@ -427,12 +428,12 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     skills = config.get(SKILLS_KEY)
     paths = [f"{SKILLS_KEY}.{SKILL_PATHS_KEY}"] if isinstance(skills, dict) and SKILL_PATHS_KEY in skills else []
     commands = [f"{key}.{entry}" for key in COMMAND_CONFIG_KEYS for entry in _with_a_command(config, key)]
-    disguised = [key for key in keys_and_strings(config, but_not_under=KILO_PERMISSION)[0] if DISGUISED_KEY.search(key)]
+    other_settings = _without_rules(config)
+    disguised = [key for key in keys_and_strings(other_settings)[0] if DISGUISED_KEY.search(key)]
     # One in `skills` is named apart: Kilo sends it to that address, so a variant can't put one there that the project names elsewhere.
     variables = [
         f"{{env:{variable}}}{f' in `{SKILLS_KEY}`' if key == SKILLS_KEY else ''}"
-        for key, setting in config.items() if key != KILO_PERMISSION
-        for string in keys_and_strings(setting, but_not_under=KILO_PERMISSION)[1] for variable in VARIABLE_START.findall(string)
+        for key, setting in other_settings.items() for string in keys_and_strings(setting)[1] for variable in VARIABLE_START.findall(string)
     ]
     loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text) else []
     found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands, *disguised, *variables, *loose]
@@ -503,8 +504,24 @@ def _entries(text: str) -> str:
     return json.dumps(parse_jsonc(text, object_pairs_hook=lambda pairs: dict(enumerate(pairs))))
 
 
-def keys_and_strings(value, *, but_not_under: str | None = None) -> tuple[list[str], list[str]]:
-    """Every key, and every string that is a value, at any depth of a parsed JSON value, leaving out what is under a key of that name."""
+def _without_rules(config: dict) -> dict:
+    """A Kilo config without its permission rules: its own, and those of each agent, mode and command.
+
+    A `permission` anywhere else stays, since it can be the name of an agent
+    or a formatter, and what is under it then isn't a rule.
+    """
+    kept = {key: setting for key, setting in config.items() if key != KILO_PERMISSION}
+    for section in AGENT_SECTIONS:
+        if isinstance(entries := kept.get(section), dict):
+            kept[section] = {
+                name: {key: setting for key, setting in entry.items() if key != KILO_PERMISSION} if isinstance(entry, dict) else entry
+                for name, entry in entries.items()
+            }
+    return kept
+
+
+def keys_and_strings(value) -> tuple[list[str], list[str]]:
+    """Every key, and every string that is a value, at any depth of a parsed JSON value."""
     keys, strings, left = [], [], [value]
     while left:  # not a call for each level: a file can be nested deeper than Python's calls can go
         item = left.pop()
@@ -514,7 +531,7 @@ def keys_and_strings(value, *, but_not_under: str | None = None) -> tuple[list[s
             left += item
         elif isinstance(item, dict):
             keys += item
-            left += [held for key, held in item.items() if key != but_not_under]
+            left += item.values()
     return keys, strings
 
 

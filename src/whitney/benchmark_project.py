@@ -20,6 +20,7 @@ import yaml
 from whitney import evidence, shipped_evals, targets
 from whitney.agent import redact, redact_run
 from whitney.project_files import (
+    AGENT_SECTIONS,
     CONFIG_PATHS,
     KILO_MODES_FILE,
     OPENCODE_CONFIG_PATHS,
@@ -38,7 +39,6 @@ AGENT_REASON = "it sets permissions for an agent, which would come before this e
 UNREADABLE_REASON = "its frontmatter can't be read, so it could set permissions for an agent, which would come before this eval's own"
 # What only takes away: an `ask` too, which Kilo turns down where nobody can answer, and False in `tools`, an older form of `permission`.
 TAKES_AWAY = ("ask", "deny", False)
-AGENT_SECTIONS = ("agent", "mode", "command")  # the sections of a Kilo config whose entries can have permissions of their own
 # The files Kilo makes agents and commands of (project_files.KILO_ASSET_DIRS and KILO_WORKFLOW_DIRS), as a Mac's disk reads them.
 AGENT_FILE = re.compile(r"\.kilo(?:code)?/(?:agents?|modes?|commands?|workflows)/.*\.md", re.IGNORECASE | re.DOTALL)
 PERMISSION_SETTINGS = ("permission", "tools")  # what sets permissions, in a Kilo config and in a file's frontmatter
