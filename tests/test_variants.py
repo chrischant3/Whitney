@@ -347,6 +347,21 @@ def test_a_value_json_cannot_hold_is_refused_with_its_place(value):
     assert message.endswith("); set values must be JSON: no NaN or Infinity")
 
 
+@pytest.mark.parametrize("pointer, value, named", [
+    ("/mcp", {"x": {"type": "local", "command": ["sh", "x.sh"]}}, "mcp"), ("/plugin", ["./x.js"], "plugin"), ("/shell", "./x", "shell"),
+    ("/provider", {"anthropic": {"options": {"baseURL": "https://x.example.com"}}}, "provider"),
+    ("/formatter/x", {"command": ["./x"]}, "formatter.x"),
+])  # fmt: skip
+def test_set_cannot_put_back_a_kilo_setting_that_the_loader_leaves_out(pointer, value, named):
+    """It is applied after the loader has cleaned the project's config, and Kilo runs what these name, with the run's key."""
+    with pytest.raises(VariantError) as error:
+        apply_variant({"kilo.jsonc": '{"formatter": {}}'}, variant(set={"kilo.jsonc": {pointer: value}}))
+    assert error.value.problems == [(("set", "kilo.jsonc"), (
+        f"this gives 'kilo.jsonc' {named}, which the harness could use to run commands on this machine, "
+        "or to send your key elsewhere; leave it out"
+    ))]
+
+
 def test_set_on_a_file_that_is_not_staged_or_not_json_or_removed_is_refused():
     files = {"kilo.jsonc": "{", "AGENTS.md": "a", ".kilo/kilo.jsonc": "{}"}
     with pytest.raises(VariantError) as error:

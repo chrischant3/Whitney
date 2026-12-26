@@ -69,6 +69,7 @@ CONNECTION_CONFIG_KEYS = {"provider", "enabled_providers", "disabled_providers",
 # Kilo runs the `command` of an entry in either of these after an edit, on the machine running the eval, so
 # such an entry is stripped from the staged config, and named in the report. An entry without one is kept.
 COMMAND_CONFIG_KEYS = ("formatter", "lsp")
+SHELL_CONFIG_KEY = "shell"  # the program Kilo starts for each bash call, which can be any file; without it, Kilo uses the user's own
 COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the machine running the eval"
 # Kilo 7.10.0 also takes the settings in these (`kilo debug config`). Whitney stages neither from a project, so only a fixture can bring one.
 OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)) for ending in ("jsonc", "json"))
@@ -330,6 +331,9 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
                 left_out.append((f"{relative}: {key}", REFERENCES_REASON))
         for key in COMMAND_CONFIG_KEYS:
             left_out += [(f"{relative}: {key}.{name}", COMMAND_CONFIG_REASON) for name in _strip_commands(config, key)]
+        if SHELL_CONFIG_KEY in config:
+            del config[SHELL_CONFIG_KEY]
+            left_out.append((f"{relative}: {SHELL_CONFIG_KEY}", COMMAND_CONFIG_REASON))
         _refuse_references(relative, config)
         left_out += [(f"{relative}: {name}", UNSET_VARIABLE_REASON) for name in _strip_unset_allows(config)]
         for named, in_text in _files_named(relative, config):
@@ -517,7 +521,7 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
         for key, setting in other_settings.items() for string in keys_and_strings(setting)[1] for variable in VARIABLE_START.findall(string)
     ]
     loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text) else []
-    found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS or key in REFERENCE_KEYS), *paths, *commands, *disguised, *variables, *loose]
+    found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS or key in (*REFERENCE_KEYS, SHELL_CONFIG_KEY)), *paths, *commands, *disguised, *variables, *loose]
     return list(dict.fromkeys(found))
 
 
@@ -1182,8 +1186,8 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
     each .env file in those folders, each file in a skill folder that isn't
     UTF-8 text, each file in one of its folders that is named like a key or a
     login, each file that names a program for a version manager to run, and
-    each config's skills.paths, references and entries that run a command, named
-    "<config>: skills.paths", "<config>: references" and "<config>: formatter.<name>". For claude-code: each of
+    each config's skills.paths, references, shell and entries that run a command, named
+    "<config>: skills.paths", "<config>: references", "<config>: shell" and "<config>: formatter.<name>". For claude-code: each of
     CLAUDE_CODE_ROOT_FILES, .claude/CLAUDE.md and .claude/AGENTS.md that
     exists but wasn't staged (see load_claude_code_project_files), each
     `@path` import left out, named "<importing file>: @<path>" as written,

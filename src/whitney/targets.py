@@ -9,6 +9,7 @@ Either target can run in Docker, where Inspect's bridge answers for the model.
 """
 
 import os
+import warnings
 from pathlib import Path
 
 from inspect_ai.agent import Agent
@@ -18,6 +19,7 @@ from whitney.agent import kilo
 from whitney.claude_code import claude_code, key_variable
 from whitney.credentials import VARIABLE_NAME, not_set
 from whitney.target_names import TARGETS
+from whitney.version_managers import RELATIVE_PATH, leave_out_relative_path
 TEMPLATE_ROOT = Path(__file__).resolve().parents[2] / "template"
 
 
@@ -59,6 +61,9 @@ def build_agent(
 ) -> Agent:
     """The agent that runs `target`'s harness on `model`.
 
+    Every task is built with it, so it also drops the relative entries of
+    PATH, with a warning. `whitney run` has by then; `inspect eval` hasn't.
+
     Args:
         harness_permissions: the eval's headless permissions keyed by target,
             each in its own harness's format; only `target`'s is used.
@@ -85,6 +90,8 @@ def build_agent(
         raise ValueError(not_set(api_key_env))
     if target != "kilo" and (kilo_agent or kilo_command):
         raise ValueError(f"only the kilo target runs a named agent or command; got them for {target}")
+    if leave_out_relative_path():
+        warnings.warn(RELATIVE_PATH, stacklevel=2)
     given = (("capture_prompt", capture_prompt), ("thinking", thinking), ("capture_texts", capture_texts), ("timeout", timeout))
     watched = {key: value for key, value in given if value}
     if target == "claude-code":

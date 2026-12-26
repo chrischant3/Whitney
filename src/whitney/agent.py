@@ -83,6 +83,10 @@ NO_PROJECT_TOOLS = json.dumps({"formatter": False, "lsp": False})
 # (seen 2026-12-26; 7.11.3 did neither).
 STAYS_HERE = {"KILO_DISABLE_SHARE": "1", "KILO_DISABLE_SESSION_INGEST": "1"}
 
+# Kilo's own runtime, Bun, reads these in the folder Kilo is started in and those above it, and loads Kilo's optional
+# modules from the files they name (seen on 7.8.27 and 7.10.0, 2026-12-26). So a project's could run its code in Kilo.
+MODULE_SETTINGS = ("tsconfig.json", "jsconfig.json")
+
 # Global Kilo config files whose provider settings a local run keeps, in the
 # order later files override earlier ones. The rest of the global config
 # (instructions, MCP servers, permissions, agents) stays out of the run.
@@ -1110,8 +1114,9 @@ async def _run_local_process(
             "KILO_CONFIG_CONTENT": NO_PROJECT_TOOLS,
             **STAYS_HERE,
         }
-        command = _kilo_command(state, model, auto, **(named or {}))
-        run = await run_process(command, project_dir, process_env, timeout, "kilo run")
+        folder = project_dir if _has_module_settings(project_dir) else None  # given only to a Kilo that starts elsewhere
+        command = _kilo_command(state, model, auto, **(named or {}), folder=folder)
+        run = await run_process(command, Path("/") if folder else project_dir, process_env, timeout, "kilo run")
         hide_from_records([*home.secrets, *_refreshed_login(home.env)])
     check_nothing_was_planted(project_dir)
     return redact_run(run, _every_secret(env, secrets))
@@ -1120,6 +1125,11 @@ async def _run_local_process(
 def _every_secret(env: dict | None, secrets: list[str] | None) -> list[str]:
     """What a local run's record and the files copied from it are redacted of: the variables in `env`, the proxy's login, `secrets` and other_secrets."""
     return [value for name, value in (env or {}).items() if name != "KILO_CONFIG"] + proxy_secrets() + (secrets or []) + other_secrets()
+
+
+def _has_module_settings(project_dir: Path) -> bool:
+    """Whether Kilo, started in `project_dir`, would find MODULE_SETTINGS there or above, which anyone may have written."""
+    return any((folder / name).exists() for folder in (project_dir, *project_dir.parents) for name in MODULE_SETTINGS)
 
 
 def check_nothing_was_planted(project_dir: Path, **claude_codes: bool) -> None:
@@ -1380,9 +1390,9 @@ def _kill_process_group(pid: int, number: int | None = None) -> None:
 
 def _kilo_command(
     state: AgentState, model: str, auto: bool, agent_name: str | None = None, command_name: str | None = None,
-    thinking: bool = False,
+    thinking: bool = False, folder: Path | None = None,
 ) -> list[str]:
-    """The `kilo run` command for the state's last message.
+    """The `kilo run` command for the state's last message, for a Kilo that works in `folder` if it's started elsewhere.
 
     `--agent NAME` and `--command NAME` go before the `--`, in the form plan
     Task 16 captured (docs/spike-findings.md, "Case 4"), and so does
@@ -1397,6 +1407,8 @@ def _kilo_command(
         command += ["--command", command_name]
     if thinking:
         command += capture.KILO_THINKING
+    if folder:
+        command += ["--dir", str(folder)]
     # "--" ends the options: without it, a prompt such as "--version" is read as one.
     return [*command, "--", state.messages[-1].text]
 

@@ -230,6 +230,7 @@ def test_a_fixture_with_a_git_folder_is_refused(evals, holds, named):
     ("project/.Kilo/Kilo.json", '{"formatter": {"x": {"command": ["./x"]}, "ruff": {"disabled": true}}, "lsp": {"y": {"command": ["./y"]}}}', "formatter.x, lsp.y"),
     ("pending/kilo.json", '{"skills": {"paths": ["/elsewhere"]}}', "skills.paths"),
     ("project/kilo.json", '{"references": {"x": "../x"}}', "references"), ("project/kilo.json", '{"skills": ["../x"]}', "skills"),
+    ("project/.kilo/kilo.json", '{"shell": "./tools/bash"}', "shell"),
     ("project/kilo.json", '{"mcp": ', "settings that aren't JSON"),
     pytest.param("project/kilo.json", "[" * 100_000, "settings that aren't JSON", id="too deep to read"),
     ("project/.kilo/plugin/x.js", "export default {}", "code"), ("project/.kilocode/tools/x.ts", "export default {}", "code"),

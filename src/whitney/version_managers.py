@@ -37,11 +37,16 @@ ROOT_FOLDERS_IN_HOME = {
 }
 VERSION_PIN_VARIABLES = re.compile(r"ASDF_\w+_VERSION|MISE_\w+_VERSION|RBENV_VERSION|PYENV_VERSION")
 GLOBAL_VERSIONS = ".tool-versions"  # names tool versions and nothing else
+RELATIVE_PATH = (
+    "PATH has an entry that is empty or relative, which in a run would be a folder of the project under test, "
+    "so Whitney leaves it out"
+)
 
 # A shim has the name of the program it stands for. asdf's, nodenv's, pyenv's and rbenv's are scripts that hand over to
-# the manager; mise's and Volta's are links to one program, given here with the manager's name in the same folder.
+# the manager; Volta's are links to one program beside the manager, and mise's to mise, which answers to mise-<anything>
+# and mise.<anything> too. A release's file is called mise-v2026.12.18-linux-x64, and may itself be behind a link.
 SHIM_SCRIPT = re.compile(rb'^exec "?((?:[^"\n]*/)?(?:asdf|nodenv|pyenv|rbenv))"? exec ', re.MULTILINE)
-SHIM_LINKS = {"mise": "mise", "volta-shim": "volta"}
+SHIM_LINK = re.compile(r"(mise(?:[-.].*)?)|(volta)-shim")
 MAX_SHIM_BYTES = 256 * 1024  # asdf's has a line for each version installed; a harness can be hundreds of megabytes
 WHICH_TIMEOUT = 30  # seconds; a manager answers in under 0.1
 # A script that finds its interpreter on PATH: the interpreter, then any options `env -S` would give it.
@@ -94,6 +99,14 @@ def absolute_path(environ: Mapping[str, str] = os.environ) -> str:
     return os.pathsep.join(folders) or os.defpath  # never empty: that means the project's folder too
 
 
+def leave_out_relative_path() -> bool:
+    """Give this process absolute_path for its PATH; True if that changed it. Whitney's git and Inspect's commands start in the project too."""
+    path = absolute_path()
+    changed = path != os.environ.get("PATH")
+    os.environ["PATH"] = path
+    return changed
+
+
 def neutral_folder(environ: Mapping[str, str] = os.environ) -> Path:
     """Where to start a program whose answer no project may decide: the user's home, whose version files are their own."""
     home = _user_home(environ)
@@ -137,17 +150,26 @@ def program(name: str, environ: Mapping[str, str] = os.environ) -> list[str]:
 
 def _shims_manager(file: str) -> str | None:
     """The manager's own program, if `file` is a version manager's shim, or None."""
-    target = Path(os.path.realpath(file))
-    if target.name in SHIM_LINKS:
-        manager = target.with_name(SHIM_LINKS[target.name])
-        return str(manager) if manager.name != Path(file).name else None
+    path, manager = Path(file), None
+    if SHIM_LINK.fullmatch(path.name):
+        return None  # the manager itself
+    while path.is_symlink():
+        path = path.parent / os.readlink(path)
+        if found := SHIM_LINK.fullmatch(path.name):
+            manager = path.with_name(found[1] or found[2])
+    if manager:
+        return str(manager)
     found = SHIM_SCRIPT.search(_start_of(file))
     return os.fsdecode(found[1]) if found else None
 
 
 def _start_of(file: str) -> bytes:
-    with open(file, "rb") as opened:
-        return opened.read(MAX_SHIM_BYTES)
+    """The first of `file`, or nothing for one the user may start but not read, which can't be a script."""
+    try:
+        with open(file, "rb") as opened:
+            return opened.read(MAX_SHIM_BYTES)
+    except PermissionError:
+        return b""
 
 
 def _behind_the_shim(shim: str, manager: str, environ: Mapping[str, str]) -> str:
