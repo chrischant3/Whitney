@@ -201,9 +201,9 @@ def test_five_are_named_and_the_users_own_are_kept(consumer, dotenv, recorded, c
     assert (os.environ["SETTING_1"], os.environ["INSPECT_LOG_DIR"]) == ("my-own", "my-logs")
 
 
-@pytest.mark.parametrize("name", ["BUN_VERSION"])
+@pytest.mark.parametrize("name", ["BUN_VERSION", "NVM_VERSION", "MISE_VERSION", "LD_SDK_KEY", "LD_CLIENT_SIDE_ID"])
 def test_a_variable_of_an_app_that_only_looks_like_one_that_loads_code_doesnt_stop_a_run(consumer, dotenv, recorded, capsys, monkeypatch, name):
-    """The version of a tool that it is built with."""
+    """The version of a tool that it is built with, or a login to LaunchDarkly."""
     monkeypatch.delenv(name, raising=False)
     dotenv(f"{name}=1.3.0\n")
 

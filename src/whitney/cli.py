@@ -129,11 +129,11 @@ VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait m
 # `claude` (version_managers.py), says where the user's own Kilo config is, whose providers can be files that Kilo runs, or
 # has another machine run a run's containers. These are the ones known of. Any other that isn't in FROM_A_DOTENV is left out.
 LOADS_CODE = re.compile(
-    r"((LD|DYLD)_\w+|NODE_OPTIONS|NODE_PATH|BUN_(?!PUBLIC_|(ENV|PORT|VERSION)=)\w+|PATH|SHELL|BASH_ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*"
+    r"(LD_(PRELOAD|LIBRARY_PATH|AUDIT|ORIGIN_PATH|LIBMAP|CONFIG|ELF_HINTS_PATH)\w*|DYLD_\w+|NODE_OPTIONS|NODE_PATH|BUN_(?!PUBLIC_|(ENV|PORT|VERSION)=)\w+|PATH|SHELL|BASH_ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*"
     r"|PYTHON(PATH|HOME|USERBASE|STARTUP|BREAKPOINT|EXECUTABLE|PLATLIBDIR|PYCACHEPREFIX)|PERL5(LIB|OPT|DB)|RUBY(OPT|LIB)"
     r"|GIT_(CONFIG|SSH)\w*|GIT_(EXEC_PATH|DIR|COMMON_DIR|WORK_TREE|TEMPLATE_DIR|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND)"
     r"|DOCKER_(CONFIG|HOST|CONTEXT)|OPENSSL_(CONF|MODULES|ENGINES)|GCONV_PATH|INSPECT_TELEMETRY|INSPECT_API_KEY_OVERRIDE"
-    r"|(ASDF|MISE|RBENV|PYENV|NODENV|NVM|VOLTA|FNM)_\w+|XDG_(DATA|CONFIG)_HOME|HOME)=.+"
+    r"|(RBENV|PYENV|NODENV)_\w+|(ASDF|MISE|VOLTA|FNM)_(?!VERSION=)\w+|NVM_DIR|XDG_(DATA|CONFIG)_HOME|HOME)=.+"
     r"|PYTHONWARNINGS=.*\..*", re.DOTALL
 )  # fmt: skip
 # Of those, the ones an honest project's .env does set, for its own programs. A run goes on without them; the others stop it.
