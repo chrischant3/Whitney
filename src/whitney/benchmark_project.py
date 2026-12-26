@@ -168,7 +168,8 @@ def _hold_config(permissions: Mapping[str, Any], config: dict) -> list[str]:
             written = holder.get(key, "deny")
             if isinstance(written, dict):
                 held = {tool: _held(permissions, tool, rule) for tool, rule in written.items()}
-                taken += [f"{where}{key}.{tool}" for tool in written if held[tool] != written[tool]]
+                # A rule of null is no rule in Kilo, but it replaces the benchmark's all the same.
+                taken += [f"{where}{key}.{tool}" for tool in written if held[tool] is None or held[tool] != written[tool]]
                 holder[key] = {tool: rule for tool, rule in held.items() if rule is not None}
             elif written not in TAKES_AWAY:  # one action for every tool
                 taken.append(f"{where}{key}")

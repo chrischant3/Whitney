@@ -105,6 +105,9 @@ def staged_config(load, tmp_path, config: dict) -> tuple[dict, list[str]]:
         ({"webfetch": "allow", "bash": "deny"}, {"bash": "deny"}, ["permission.webfetch"]),
         # An `ask` takes its place too, and Kilo's own agents allow some commands on top of it.
         ({"bash": "ask", "external_directory": "ask"}, {"external_directory": "ask"}, ["permission.bash"]),
+        # So does a null, though Kilo then reads no rule in it.
+        ({"bash": None, "external_directory": None}, {}, ["permission.bash", "permission.external_directory"]),
+        ({"bash": "deny", "webfetch": None}, {"bash": "deny"}, ["permission.webfetch"]),
         # What takes away more than the eval does stays, and so does what the eval allows anyway.
         ({"bash": "deny", "external_directory": "ask"}, {"bash": "deny", "external_directory": "ask"}, []),
         ({"webfetch": {"*": "deny"}, "*": "ask"}, {"webfetch": {"*": "deny"}, "*": "ask"}, []),
@@ -118,6 +121,7 @@ def test_a_kilo_config_cant_allow_more_than_the_eval_does(load, tmp_path, permis
 def test_one_action_for_every_tool_is_left_out_if_it_allows(load, tmp_path):
     assert staged_config(load, tmp_path, {"permission": "allow", "model": "m/x"}) == ({"model": "m/x"}, ["permission"])
     assert staged_config(load, tmp_path, {"permission": "ask"}) == ({"permission": "ask"}, [])
+    assert staged_config(load, tmp_path, {"permission": None}) == ({}, ["permission"])
 
 
 def test_kilos_newer_list_of_rules_is_left_out(load, tmp_path):

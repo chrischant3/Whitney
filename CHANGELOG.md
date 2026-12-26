@@ -79,7 +79,7 @@ This release refuses more than 0.3.0 did, so a setup that worked can stop. `whit
 - **`no_secret_committed` can fail where it passed,** because it now looks in commit messages, authors, tags, file names and links too. That result is the right one.
 - **A local run can end in an error, unscored, if a file such as `CLAUDE.md` appears in a folder above the project while it runs.** Run it again. On a machine you share, set `TMPDIR` to a folder that only you can write to, with parents that only you can write to.
 - **An eval whose agent fetches a private repository over SSH fails.** Git in a local run doesn't get your SSH keys, agent or `~/.ssh/config` any more. Put what the eval needs in a fixture.
-- **Benchmark results for a Kilo project that sets permissions.** A rule that gives the agent more than the benchmark does, such as `"bash": "allow"` or `"bash": "ask"`, is left out now, and the report's Not Staged table names it. Run the benchmark again before you compare.
+- **Benchmark results for a Kilo project that sets permissions.** A rule that gives the agent more than the benchmark does, such as `"bash": "allow"`, `"bash": "ask"` or `"bash": null`, is left out now, and the report's Not Staged table names it. Run the benchmark again before you compare.
 - **Scripts that read the logs or the report.** The value of each of your own variables named as a secret, such as `GITHUB_TOKEN`, shows as `[redacted]`. A check still judges what the agent really did, and where such a value decided it, its explanation says so and quotes nothing. The raw Markdown has a backslash before markup that it quotes, and a long explanation in the JUnit file has its later lines indented.
 
 **If you run in Docker mode:**
