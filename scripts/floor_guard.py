@@ -197,7 +197,10 @@ def find_violations(
         if len(lost) > len(gained):
             flag("assertion-removed", lost[-1])
 
-    findings += [Finding("test-deleted", path, 0, "") for path in deleted if _is_test(path) and path not in skip_reasons]
+    findings += [
+        Finding("test-deleted", path, 0, f"deleted, or moved to another folder. If that is meant, a commit message says why: Skip-reason: {path} <why>")
+        for path in deleted if _is_test(path) and path not in skip_reasons
+    ]
     findings += _lowered_thresholds(added, removed)
     findings += _lowered_eval_thresholds(added, removed)
     return findings

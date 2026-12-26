@@ -725,6 +725,23 @@ def test_a_test_renamed_to_where_pytest_may_not_look_is_a_deleted_test(branch, n
     assert branch.guard()[:2] == (0, [])
 
 
+def test_a_moved_tests_finding_gives_the_trailer_that_allows_it_and_no_skip_in_it(branch):
+    (branch.folder / "tests/scoring").mkdir()
+    branch.git("mv", "tests/test_a.py", "tests/scoring/test_a.py")
+    branch.write("tests/scoring/test_a.py", TESTS_ON_MAIN.replace('pytest.importorskip("yaml")\n', ""))
+    branch.commit()
+
+    [trailer] = re.findall(r"Skip-reason: \S+ <why>", branch.guard()[2])
+    branch.git("commit", "-q", "--amend", "-m", f"move\n\n{trailer.replace('<why>', 'sorted into a folder')}")
+
+    assert trailer == "Skip-reason: tests/test_a.py <why>"
+    assert branch.guard()[:2] == (0, [])
+
+    branch.write("tests/scoring/test_a.py", TESTS_ON_MAIN)
+
+    assert branch.guard()[:2] == (1, ["test-made-easier tests/scoring/test_a.py"])
+
+
 @pytest.mark.parametrize("folder", ["tests", ":(tests)"])  # git reads a path that starts with `:(` as a pattern, unless told not to
 def test_a_test_renamed_beside_itself_is_not_flagged_for_what_it_already_held(branch, folder):
     branch.git("checkout", "-q", "main")
