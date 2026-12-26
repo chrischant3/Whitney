@@ -1665,6 +1665,23 @@ def test_a_login_in_a_header_is_left_out_of_a_reply_that_decodes_it(with_a_heade
     assert {PASSWORD, basic(LOGIN)} <= set(docker_secrets())
 
 
+@pytest.mark.parametrize("name", ["User-Agent", "Referer"])
+def test_a_login_is_left_out_whatever_its_header_is_called(kilo_config, proxy, monkeypatch, name):
+    """These hold no key as a rule, so nothing else in them is taken for one."""
+    kilo_config()
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setenv("OPENAI_BASE_URL", proxy.url)
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", f"X-Title: The team's evals\n{name}: {HEADER_LOGIN}")
+    refusal = json.dumps({"error": {"message": f"No {PASSWORD} for the team's evals"}})
+    proxy.replies += [(401, "application/json", refusal.encode())] * 2
+
+    with pytest.raises(Exception, match=r"No \[redacted\] for the team's evals"):
+        ask("openai/gpt-5.2")
+
+    assert proxy.seen[0].headers[name] == HEADER_LOGIN
+    assert {PASSWORD, basic(LOGIN)} <= set(docker_secrets()) and "The team's evals" not in docker_secrets()
+
+
 @IN_A_HEADER
 @pytest.mark.parametrize("password", ["hunter2", "open-sesame", "mot-de-pass\u00e9-9Zq"], ids=["short", "plain words", "not ASCII"])
 def test_a_login_in_a_header_that_couldnt_be_left_out_stops_the_run_without_quoting_it(with_a_header, route, password):

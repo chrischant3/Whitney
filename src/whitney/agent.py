@@ -462,8 +462,8 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
 
     They are the keys in DOCKER_HOST_KEYS and api_key_env, those in
     CUSTOM_HEADERS and the user's global provider settings, with the login in
-    a header (header_logins), the logins and keys in the addresses Inspect may
-    call (address_secrets, address_keys), and the Kilo login.
+    a header (header_logins), whatever its name, the logins and keys in the
+    addresses Inspect may call (address_secrets, address_keys), and the Kilo login.
 
     The container is given none of them (Inspect's bridge answers it), so
     this should find nothing; the record goes into the eval log all the same.
@@ -475,7 +475,8 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
     headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()})]
     config = [*referenced_env(settings, environ).values(), *provider_secrets(settings, environ)]
     in_paths = [key for address in _provider_addresses(settings["provider"], environ) for key in address_keys(address)]
-    return [*keys, *headers, *config, *header_logins([*headers, *config]), *in_paths, *login_secrets(environ), *address_secrets(environ)]
+    logins = header_logins([*(value for _, _, value in lines), *config])
+    return [*keys, *headers, *config, *logins, *in_paths, *login_secrets(environ), *address_secrets(environ)]
 
 
 def _provider_addresses(providers: dict, environ: Mapping[str, str]) -> list[str]:
