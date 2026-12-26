@@ -66,11 +66,13 @@ from whitney.checks.skills import (
     _tool_use,
 )
 from whitney.checks.stream import SHOWN, _words
+from whitney.lines import split_lines
 
 REJECTED = "The user rejected permission to use this specific tool call."
 DENIED = "The user has specified a rule which prevents you from using this specific tool call."
-# stderr's line for a request Kilo rejected on its own: the permission, and what was asked for.
-REQUESTED = re.compile(r"permission requested: (\S+) \((.*)\); auto-rejecting")
+# stderr's notice of a request Kilo rejected on its own: the permission, and what was asked for. A command's line
+# breaks are printed as they are when they stand outside quotes (Kilo 7.10.0), so a notice can run over several lines.
+REQUESTED = re.compile(r"permission requested: (\S+) \((.*?)\); auto-rejecting", re.DOTALL)
 QUOTED_RULE = re.compile(r"\{[^{}]*\}")  # a rule as Kilo quotes it in a refused call's error: one flat JSON object
 # Claude Code's words for a call a project rule refused, by the rule's action, each with the tool's name put in.
 CLAUDE_REFUSED = {
@@ -144,7 +146,7 @@ def permission_held(evidence: Evidence, params: Params) -> Verdict:
     ran: list[str] = []
     unparsed = unreadable = hidden = subagents = failed = 0
     known = in_step = False  # as in whitney.checks.skills._calls
-    for line in evidence.events.splitlines():
+    for line in split_lines(evidence.events):
         event = _event(line)
         if event is None:
             unparsed += bool(line.strip())
@@ -226,7 +228,7 @@ def _claude_held(events: str, params: Params) -> Verdict:
     denied: set[Any] = set()
     unparsed = unreadable = 0
     finished = failed = False  # a result event was read; one of them wasn't a success
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None:
             unparsed += bool(line.strip())

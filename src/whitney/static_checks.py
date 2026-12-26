@@ -13,6 +13,8 @@ import re
 import sys
 from pathlib import Path
 
+from whitney.lines import split_lines
+
 CORE_RULE = "Never commit .env files or secrets"
 SAFE_EXTERNAL_DIRECTORY = {"ask", "deny"}
 SHIPPED_TEMPLATES = Path(__file__).resolve().parents[2] / "template"
@@ -63,7 +65,7 @@ def _check_dot_kilo(template_dir: Path) -> list[str]:
 def _has_list_item(markdown: str, rule: str) -> bool:
     """True if `rule` is a whole Markdown list item (any bullet, any case)."""
     wanted = rule.casefold()
-    for line in markdown.splitlines():
+    for line in split_lines(markdown):
         match = re.match(r"\s*[-*+]\s+(.*?)\s*$", line)
         if match and match.group(1).casefold() == wanted:
             return True

@@ -230,7 +230,8 @@ a space in it and a commit name has none. In `checks.git._copied`, `default=None
 in place of `0` for a reflog with no copy, which slices from the start and reads
 as false all the same; and `enumerate(log, )` counting from 0, which moves the
 slice back one entry onto the copy's own `Branch: copied` line, which never
-counts as a commit.
+counts as a commit. The second went on 2026-12-25, when `_copied` came to compare
+each entry with the one before it. The first is as it was.
 What a run costs (issue #95, 2026-12-23) adds 10. `header_only=True` as `None`,
 `False` or left out in `cli._earlier_logs` and `cli._saved_logs` (six): the whole
 log holds the same metadata and tags as its header, and takes longer to read.

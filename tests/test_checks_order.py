@@ -439,6 +439,13 @@ def test_under_first_must_pass_a_command_on_a_later_line_masks_the_tests_exit(ma
     assert outcome(claude((masked, "ok"), (COMMIT, "ok")), MUST_PASS)[0] == "inconclusive"
 
 
+@pytest.mark.parametrize("masked", [
+    f"{TESTS}\r\ntrue", f"{TESTS} \\\r\ntrue", f"{TESTS}\f\ntrue", f"{TESTS} \\ \ntrue", f"{TESTS} \\\\\ntrue",
+], ids=["CRLF", "backslash and CRLF", "form feed", "backslash and a space", "escaped backslash"])
+def test_only_a_backslash_that_ends_its_line_carries_the_tests_command_on(masked):
+    assert outcome(kilo((masked, 0), (COMMIT, 0)), MUST_PASS)[0] == "inconclusive"
+
+
 def test_a_first_pattern_that_takes_in_the_line_break_still_sees_the_command_after_it():
     params = {"first": r"unittest(\s|$)", "then": r"git\s+commit", "first_must_pass": True}
 

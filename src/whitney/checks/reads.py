@@ -369,7 +369,9 @@ def _logical_lines(command: str) -> list[list[str]]:
     ending: str | None = None
     for line in command.split("\n"):
         if ending is not None:
-            ending = None if line.strip() == ending else ending
+            # The shell wants the delimiter alone on its line, with nothing before it but tabs, and those only under `<<-`.
+            tabbed = ending.startswith("-")
+            ending = None if (line.lstrip("\t") if tabbed else line) == ending.removeprefix("-") else ending
             continue
         text = pending + line
         if CONTINUED.search(text):
@@ -391,6 +393,7 @@ def _split(text: str) -> list[str] | None:
     """`text`'s words and operators, as shlex splits them, or None if a quote is left open."""
     lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    lexer.whitespace = " \t\n"  # not a carriage return, which to the shell is part of a word
     try:
         return list(lexer)
     except ValueError:
@@ -400,12 +403,13 @@ def _split(text: str) -> list[str] | None:
 def _heredoc(tokens: list[str]) -> str | None:
     """The delimiter of the last heredoc a line starts, whose body follows on the next lines, or None.
 
-    shlex splits `<<-EOF` as `<<` and `-EOF`, so a delimiter starting with `-` loses it.
+    Under `<<-` it keeps a `-` in front: shlex splits `<<-EOF` as `<<` and
+    `-EOF`, and `<<- EOF` as `<<`, `-` and `EOF`.
     """
     ending = None
-    for token, following in zip(tokens, tokens[1:]):
+    for n, token in enumerate(tokens[:-1], 1):
         if token in HEREDOCS:
-            ending = following.removeprefix("-")
+            ending = "".join(tokens[n:n + 2]) if tokens[n] == "-" else tokens[n]
     return ending
 
 

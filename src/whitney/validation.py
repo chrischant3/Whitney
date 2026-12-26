@@ -62,6 +62,7 @@ from whitney.evalfile import (
     location,
     under_test,
 )
+from whitney.lines import split_lines
 from whitney.project_files import (
     AGENTS_MD,
     CLAUDE_PERMISSIONS,
@@ -700,7 +701,7 @@ def frontmatter_value(text: str, key: str) -> str | None:
     YAML: a plain or quoted value on the key's line, a `>` or `|` block, and
     indented lines that continue any of them.
     """
-    lines = text.removeprefix(BOM).splitlines()
+    lines = split_lines(text.removeprefix(BOM))
     if not lines or lines[0].strip() != "---":
         return None
     try:

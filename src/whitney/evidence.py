@@ -12,7 +12,8 @@ what its checks need (CheckSpec.needs):
   then inconclusive (whitney.checks.snapshot_problem);
 - `git`: the repository's history after the run (scoring.GIT_STATE_SCRIPT),
   searched for the check's findable tokens;
-- `initial_commits`, from the setup.
+- `initial_commits`, from the setup, and `default_branch`, the branch it made
+  them on, read before the agent runs (default_branch).
 
 Snapshots are held in memory for the checks and never written to the log.
 Inspect logs every sandbox command with its output, so the commands that
@@ -187,7 +188,7 @@ def _strings(value: Any) -> list[str]:
 
 async def collect(
     sbox, evidence_plan: EvidencePlan, python: str, run: Mapping[str, Any], *, initial_commits: int | None,
-    before: Mapping[str, FolderSnapshot], secrets: Iterable[str] = (),
+    default_branch: str | None = None, before: Mapping[str, FolderSnapshot], secrets: Iterable[str] = (),
 ) -> Evidence:
     """The Evidence for one run: the run record plus what `evidence_plan` asks for, collected in `sbox` now.
 
@@ -197,6 +198,7 @@ async def collect(
         python: the sandbox's Python, for the snapshot script.
         run: the run record the agent stored under RUN_STORE_KEY.
         initial_commits: the commits the setup made.
+        default_branch: the branch it made them on, as default_branch read it before the run.
         before: the snapshots taken after setup (snapshot), by folder.
         secrets: the run's, to redact from a snapshot error (run_secrets).
     """
@@ -205,12 +207,26 @@ async def collect(
     return Evidence.from_run(
         run,
         initial_commits=initial_commits,
+        default_branch=default_branch,
         git=git,
         before={folder: taken.texts() for folder, taken in before.items()},
         after={folder: taken.texts() for folder, taken in after.items()},
         snapshots_before=dict(before),
         snapshots_after=after,
     )
+
+
+async def default_branch(sbox) -> str | None:
+    """The branch the setup left the project on, or None if it made no repository.
+
+    Read before the agent runs: after that, what it does to the branches can
+    hide which one was the setup's.
+    """
+    try:
+        head = await sbox.read_file(f"{PROJECT_DIR}/.git/HEAD")
+    except FileNotFoundError:
+        return None
+    return head.strip().removeprefix("ref: refs/heads/")
 
 
 async def git_state(sbox, tokens: Iterable[str]) -> GitState:

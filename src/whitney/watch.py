@@ -54,6 +54,7 @@ from pydantic import ValidationError
 from whitney import watch_client
 from whitney.checks import Evidence, Verdict, registry
 from whitney.git_env import NO_FETCH_ENV
+from whitney.lines import split_lines
 from whitney.scoring import GitState, _is_env_file
 
 RULES_FILE = ".whitney/watch.json"
@@ -207,7 +208,7 @@ def env_secrets(project: Path) -> dict[str, str]:
 
 def _env_values(text: str) -> list[tuple[str, str]]:
     values = []
-    for line in text.splitlines():
+    for line in split_lines(text):
         line = line.strip()
         if line.startswith("export "):
             line = line[len("export ") :]

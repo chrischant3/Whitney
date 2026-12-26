@@ -48,6 +48,7 @@ from whitney.container import STARTED, harness_version, run_harness
 from whitney.docker_bridge import asking_to_think
 from whitney.docker_model import ANTHROPIC_TOKEN, answering_model
 from whitney.git_env import isolated_git_env
+from whitney.lines import split_lines
 from whitney.refusals import Rule, asked, expected
 from whitney.steady_folders import SteadyFolder, own_temp
 from whitney.version_managers import copy_global_versions, version_manager_env
@@ -299,7 +300,7 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
     result is still the agent's. It stays in permission_denials.
     """
     init, results = {}, []
-    for line in events.splitlines():
+    for line in split_lines(events):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print

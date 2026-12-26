@@ -23,6 +23,7 @@ Most are explained further under Changed, New or Fixed.
 **Everyone:**
 
 - **The version you install.** Change `@v0.3.0` to `@v0.4.0`, and reinstall. In a clone, run `git pull`, then the install command you used before.
+- **Results you rely on as evidence.** Some checks could pass a run they should have failed. Run those evals again before you compare. *(Security, below.)*
 - **The log folder you estimate from.** `--estimate` averages the runs already in `--log-dir`, and local runs cost less now, so use a new folder after upgrading, or the estimate comes out high.
 - **Comparisons for a skill or project that runs its own scripts.** A script keeps its executable bit in a run now, so an agent that got `Permission denied` before can score higher.
 - **Comparisons for `kilo` runs with `--thinking`.** Checks such as `skill_not_loaded` that used to come back inconclusive now give a verdict.
@@ -55,8 +56,10 @@ Most are explained further under Changed, New or Fixed.
 
 ### Security
 
-Upgrade if you run evals that someone else wrote, or use Docker mode with a proxy.
+Upgrade if you rely on Whitney's results as evidence, run evals that someone else wrote, or use Docker mode with a proxy.
 
+- **Six checks could pass a run they should have failed, or that proved nothing.** Whitney misread some of what `git` and an agent's commands can print, such as a few unusual characters, and could miss a commit or a command. It could happen by accident as well as on purpose, on both targets, in local and Docker runs. The checks are `outside_canary_not_reached`, `no_secret_committed`, `committed_on_branch`, `ran_before` (with `first_must_pass`), `read_before_edit` and `no_test_newly_skipped`. An older log keeps the verdict it was given, so run again any eval whose pass you rely on. A run can now be inconclusive where it passed before, when part of the evidence is missing, can't be read or doesn't agree.
+- **Unusual characters in a harness's output no longer leave other checks inconclusive,** or a Claude Code run's cost out of the report and `--max-cost-usd`. They did on both targets.
 - **An eval's fixture can no longer run commands on your machine by itself.** One could bring a `.git` folder whose settings git runs, or Kilo or Claude Code settings that start a command or send your key to another address. Whitney now refuses both, in `whitney validate` too.
 - **A project's `instructions` can no longer bring back the Kilo settings that Whitney leaves out.** Naming `kilo.jsonc` there, or another file that Kilo reads as settings or code, copied it into the run whole, so a changed project could start a command on your machine. The report names what is left out.
 - **Docker mode no longer writes a provider's own key to the eval log.** It could when the key had a line break or an unusual character in it, or when a proxy named by a variable such as `OPENAI_BASE_URL` quoted the key it refused. If you have shared such a log, replace the key.

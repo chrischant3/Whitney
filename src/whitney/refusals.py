@@ -30,6 +30,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from whitney.lines import split_lines
+
 CLAUDE_RULE = re.compile(r"(Skill|Agent)\(([^()\s*]+)\)")
 CLAUDE_KINDS = {"Skill": "skill", "Agent": "agent"}
 AGENT_TOOL = "Agent"  # Claude Code's tool for handing work to a subagent
@@ -105,7 +107,7 @@ def expected(rules: Sequence[Rule], denial: dict) -> bool:
 def _events(run: dict) -> list[dict]:
     """The run's stream as objects, leaving out any line that isn't one."""
     out = []
-    for line in str(run.get("events") or "").splitlines():
+    for line in split_lines(str(run.get("events") or "")):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
