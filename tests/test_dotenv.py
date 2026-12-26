@@ -201,12 +201,27 @@ def test_five_are_named_and_the_users_own_are_kept(consumer, dotenv, recorded, c
     assert (os.environ["SETTING_1"], os.environ["INSPECT_LOG_DIR"]) == ("my-own", "my-logs")
 
 
-def test_the_version_of_bun_that_an_app_is_built_with_doesnt_stop_a_run(consumer, dotenv, recorded, capsys, monkeypatch):
-    monkeypatch.delenv("BUN_VERSION", raising=False)
-    dotenv("BUN_VERSION=1.3.0\n")
+@pytest.mark.parametrize("name", ["BUN_VERSION"])
+def test_a_variable_of_an_app_that_only_looks_like_one_that_loads_code_doesnt_stop_a_run(consumer, dotenv, recorded, capsys, monkeypatch, name):
+    """The version of a tool that it is built with."""
+    monkeypatch.delenv(name, raising=False)
+    dotenv(f"{name}=1.3.0\n")
 
     assert cli.main(_run_args(consumer)) == 0
-    assert left_out(capsys).startswith("BUN_VERSION, which Whitney leaves out of a run.") and "BUN_VERSION" not in os.environ
+    assert left_out(capsys).startswith(f"{name}, which Whitney leaves out of a run.") and name not in os.environ
+
+
+@pytest.mark.parametrize("content", [
+    "LATER_API_KEY=on\n".encode("utf-16"), "LATER_API_KEY=on\nNAME=caf\xe9\n".encode("latin-1"), b"LATER_API_KEY=on\nLD_PRELOAD=./made-up.so\n'a=b'=1\n",
+], ids=["utf-16", "latin-1", "a name with ="])  # fmt: skip
+def test_a_file_that_cant_be_loaded_stops_the_run_and_nothing_of_it_is_kept(consumer, dotenv, recorded, capsys, monkeypatch, content):
+    monkeypatch.delenv("LD_PRELOAD", raising=False)
+    (consumer.root / ".env").write_bytes(content)
+    before = dict(os.environ)
+
+    assert cli.main(_run_args(consumer)) == 2
+    assert f"whitney: error: {consumer.root / '.env'} can't be loaded: " in capsys.readouterr().err
+    assert dict(os.environ) == before and recorded.calls == []
 
 
 @pytest.mark.parametrize("name", ["AWS_REGION", "AWS_DEFAULT_REGION", "ANTHROPIC_VERTEX_REGION"])

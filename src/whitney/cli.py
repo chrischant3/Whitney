@@ -897,14 +897,19 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
     Raises:
         CannotRun: it sets a variable of LOADS_CODE that isn't one of
             PROJECTS_OWN, or one that a local run's Kilo config names to
-            what isn't a value alone (NO_CONFIG_TEXT), or the user's global
-            Kilo config can't be read. os.environ is then as it was.
+            what isn't a value alone (NO_CONFIG_TEXT), or it or the user's
+            global Kilo config can't be read. os.environ is then as it was.
     """
     before = dict(os.environ)
     providers = _global_providers(args.target)
     file = find_dotenv(usecwd=True)
-    by_itself = _filled_in_by_itself(file)
-    init_dotenv()  # as Inspect does, so that a file means the same to both
+    try:
+        by_itself = _filled_in_by_itself(file)
+        init_dotenv()  # as Inspect does, so that a file means the same to both
+    except (OSError, ValueError) as e:  # it isn't UTF-8 say, or sets a name that no variable can have after it has set others
+        os.environ.clear()
+        os.environ.update(before)
+        raise CannotRun(f"{file} can't be loaded: {e}. Correct it, or move it out of this folder and those above it") from e
     added = {name: value for name, value in sorted(os.environ.items()) if before.get(name) != value}
     loads_code = [name for name, value in added.items() if LOADS_CODE.fullmatch(f"{name}={value}")]
     stops = [name for name in loads_code if name not in PROJECTS_OWN]
