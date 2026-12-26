@@ -451,8 +451,11 @@ def _lowered_thresholds(added: list[Line], removed: list[Line]) -> list[Finding]
         key = _row_key(r.text)
         matches = [a for a in after if _row_key(a.text) == key]
         if not matches:
-            if r.text.lstrip().startswith(("- ", "|")) and not EXCEPTION_ROW.search(r.text):  # an exception that ends lowers nothing
-                findings.append(Finding("threshold-lowered", r.file, r.line, f"removed: {r.text.strip()[:110]}"))
+            row = r.text.lstrip().startswith("|")
+            drawn = not r.text.strip(" |:-")  # the dashes under a table's header, which a formatter changes
+            if (row or r.text.lstrip().startswith("- ")) and not drawn and not EXCEPTION_ROW.search(r.text):  # an exception that ends lowers nothing
+                kept = f"  (to change a rule, keep its first cell, `{key}`)" if row else ""
+                findings.append(Finding("threshold-lowered", r.file, r.line, f"removed: {r.text.strip()[:110]}{kept}"))
             continue
         old = NUMBER.findall(r.text)
         lower = next((m for m in matches if any(float(n) < float(o) for o, n in zip(old, NUMBER.findall(m.text)))), None)

@@ -781,6 +781,31 @@ def test_a_rules_row_taken_out_of_constraints_md_is_flagged_and_an_exceptions_ro
     assert _rules(removed=[exception, Line("CONSTRAINTS.md", 40, "Some prose about 80%.")]) == []
 
 
+def test_a_table_laid_out_again_is_no_lowered_rule(branch):
+    table = "| Rule | Bar |\n|------|:---:|\n| Coverage | 80% |\n"
+    branch.git("checkout", "-q", "main")
+    branch.write("CONSTRAINTS.md", CONSTRAINTS_ON_MAIN + table)
+    branch.commit("a table on main")
+    branch.git("checkout", "-q", "-B", "change")
+    branch.write("CONSTRAINTS.md", CONSTRAINTS_ON_MAIN + "| Rule     | Bar   |\n| -------- | :---: |\n| Coverage | 80%   |\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (0, [])
+
+
+def test_a_rules_row_that_is_gone_says_what_to_keep_to_reword_it():
+    row = Line("CONSTRAINTS.md", 12, "| Coverage: changed lines | ≥ 80% covered | diff-cover |")
+    reworded = Line("CONSTRAINTS.md", 12, "| Coverage of changed lines | ≥ 85% covered | diff-cover |")
+    bullet = Line("CONSTRAINTS.md", 6, "- No secrets in source")
+
+    found = [f.text for f in find_violations([reworded], [row, bullet], [])]
+
+    assert found == [
+        "removed: | Coverage: changed lines | ≥ 80% covered | diff-cover |  (to change a rule, keep its first cell, `Coverage: changed lines`)",
+        "removed: - No secrets in source",
+    ]
+
+
 @pytest.mark.parametrize("old, new", [("lib.txt", "lib.py"), ("tests/cases.txt", "tests/test_cases.py")])
 def test_a_file_renamed_to_python_is_read_as_python(branch, old, new):
     branch.git("checkout", "-q", "main")
