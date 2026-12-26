@@ -270,7 +270,7 @@ which, like `""`, has no provider's name before a slash.
 ## How to run
 
 ```bash
-pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # every extra; gitleaks and osv-scanner via brew
+pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # every extra, on Python 3.13 or later; gitleaks and osv-scanner via brew
 python scripts/check.py fast       # after an edit, a few seconds
 python scripts/check.py task --skip-mutation   # before handing work back: the tests, coverage and changed-line coverage; mutation testing is left to CI (below)
 python scripts/check.py task       # the same with mutation of the touched functions, as CI runs it on every pull request; not run locally
@@ -305,6 +305,9 @@ the `check.py task` job, the required check, merges their results and judges the
 on a laptop it competes with every other agent for the cores. Read a pull
 request's mutation result with `gh run view <id> --log | grep -E '\[(warn|pass|fail)\]'`,
 and fix a shortfall before the pull request leaves draft.
+The `check.py task` job also needs the suite to pass on Python 3.11, the oldest that Whitney supports.
+A job of its own runs it there, with a plain install, since the lock needs 3.13, and without
+`tests/test_harbor_tasks.py`, since the `harbor` extra needs 3.12.
 Each `mutmut run` gets a HOME made for that run, and `check.py` records
 `real HOME kept` as an error if any entry at the top of the real HOME went
 while it ran: a mutant can hand the code under test the caller's

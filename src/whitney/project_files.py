@@ -926,7 +926,8 @@ def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
 
 def code_span(text: str) -> str:
     """`text` as a Markdown code span: on one line, with no backtick to close it early."""
-    return f"`{one_line(text).replace('`', "'") or '(empty)'}`"
+    shown = one_line(text).replace("`", "'") or "(empty)"
+    return f"`{shown}`"
 
 
 def one_line(text: str) -> str:

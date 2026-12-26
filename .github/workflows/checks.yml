@@ -6,7 +6,8 @@
 # `check.py task` is split into jobs that run side by side (#161): `tests` runs it
 # without mutation; four `mutation` shards share its mutants between them;
 # then the `check.py task` job, the required status check, merges the shards'
-# results and judges them. It fails if either of the others did.
+# results and judges them. `oldest-python` runs the test suite on Python 3.11.
+# `check.py task` fails if any of the others did.
 #
 # This runs the pull request's own code, so it uses `pull_request` (not
 # `pull_request_target`): a read-only token and no secrets, so code from a fork
@@ -105,6 +106,43 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The other jobs run on Python 3.13. Whitney must also work on the oldest one that pyproject.toml allows.
+  oldest-python:
+    name: "Python 3.11: install, start and tests"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      # The README's plain install, since requirements.lock needs Python 3.13. As on a user's machine, pip takes the
+      # newest versions that pyproject.toml allows, so a new release of a dependency can fail this job.
+      # The harbor extra is left out: inspect-harbor needs Python 3.12.
+      - name: Install Whitney without the lock
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet -e ".[dev,ifevalcode,gateway]"
+
+      - name: Whitney starts, and validates the consumer example
+        run: |
+          .venv/bin/whitney --version
+          for target in kilo claude-code; do
+            .venv/bin/whitney validate --target "$target" --project-path examples/consumer --evals-path examples/consumer/evals
+          done
+
+      # tests/test_junit.py validates Whitney's JUnit XML against tests/data/junit/JUnit.xsd with xmllint.
+      - name: Install xmllint
+        run: command -v xmllint || { sudo apt-get update -q && sudo apt-get install -y -q libxml2-utils; }
+
+      # tests/test_harbor_tasks.py loads its tasks through inspect-harbor, which isn't installed here (above).
+      - name: Run the tests
+        run: .venv/bin/python -m pytest -n auto --ignore=tests/test_harbor_tasks.py
+
   mutation:
     name: "check.py task: mutation shard ${{ matrix.shard }}/4"
     runs-on: ubuntu-latest
@@ -167,17 +205,17 @@ jobs:
 
   task:
     name: check.py task
-    needs: [tests, mutation]
+    needs: [tests, oldest-python, mutation]
     # Runs even when a job it needs failed, so this required check fails rather than being skipped,
     # which GitHub would count as passing.
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: The tests and every mutation shard passed
+      - name: The tests, Python 3.11 and every mutation shard passed
         run: |
-          echo "tests: ${{ needs.tests.result }}; mutation shards: ${{ needs.mutation.result }}"
-          test "${{ needs.tests.result }}" = success && test "${{ needs.mutation.result }}" = success
+          echo "tests: ${{ needs.tests.result }}; Python 3.11: ${{ needs.oldest-python.result }}; mutation shards: ${{ needs.mutation.result }}"
+          test "${{ needs.tests.result }}" = success && test "${{ needs.oldest-python.result }}" = success && test "${{ needs.mutation.result }}" = success
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
