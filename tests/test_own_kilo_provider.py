@@ -1636,7 +1636,7 @@ def test_a_login_in_a_header_that_couldnt_be_left_out_stops_the_run_without_quot
 @pytest.mark.parametrize("value, login", [
     (f"Basic {basic(LOGIN)}", ("team", PASSWORD)), (f"  basic   {basic(LOGIN)} ", ("team", PASSWORD)),
     (f"Basic {basic('a:b')}", ("a", "b")), (f"Basic {basic('a:b').rstrip('=')}", ("a", "b")),  # some leave its = out
-    (f"Basic {b64encode('t\u00e9am:p:w'.encode('latin-1')).decode()}", ("t\u00e9am", "p:w")),
+    ("Basic " + b64encode("t\u00e9am:p:w".encode("latin-1")).decode(), ("t\u00e9am", "p:w")),
     (f"Basic {basic('team:??>>??>>').replace('/', '_').replace('+', '-')}", ("team", "??>>??>>")),
     (f"Bearer {basic(LOGIN)}", None), (basic(LOGIN), None), ("Basic a", None), ("Basic plan", None), (f"Basic {basic('no-colon')}", None), ("", None),
 ])  # fmt: skip
