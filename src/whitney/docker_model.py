@@ -327,8 +327,9 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
     async def clean(response) -> None:
         cleaned = in_an_error if response.is_error else in_an_answer
         response.request = response.request.extensions.get(ASKED, response.request)
-        # A redirect is still to be followed, to where `location` says, and nothing logs that.
-        headers = [(name, value if name.lower() == b"location" else cleaned(value)) for name, value in response.headers.raw]
+        # A redirect is still to be followed, to where `location` says, and nothing logs that one.
+        kept = b"location" if response.has_redirect_location else None
+        headers = [(name, value if name.lower() == kept else cleaned(value)) for name, value in response.headers.raw]
         response.headers = type(response.headers)(headers)
         response.extensions["reason_phrase"] = cleaned(response.reason_phrase.encode())  # what follows the status
         response._content = cleaned(await response.aread())

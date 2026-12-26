@@ -1428,7 +1428,7 @@ def test_a_redirect_is_followed_from_the_real_address(behind_a_key, proxy, monke
     monkeypatch.setattr(hooks.logger, "log", lambda level, message: written.append(message))
     path = {"@ai-sdk/openai-compatible": "/v1/chat/completions", "@ai-sdk/anthropic": "/v1/messages"}.get(route[1], "/v1/responses")
     location = f"{moved_to.format(host=proxy.url.split('/')[2])}/{IN_PATH}/moved{path}"
-    proxy.replies.append((307, "text/plain", b"", ("location", location)))
+    proxy.replies.append((307, "text/plain", b"", ("Location", location)))
 
     assert ask(model) == "PONG"
 
@@ -1504,6 +1504,21 @@ def test_a_replys_headers_are_left_out_of_a_log_of_everything(behind_a_key, prox
 
     assert "PONG" in written
     assert IN_PATH not in written and "127.0.0.1" not in written
+
+
+@pytest.mark.parametrize("status", [200, 300, 401])
+def test_where_a_reply_that_isnt_followed_points_to_is_left_out_of_a_log_of_everything(behind_a_key, proxy, tmp_path, caplog, capsys, status):
+    """Anthropic's client logs a reply's headers at that level."""
+    model = behind_a_key(*IN_A_VARIABLE[2])
+    answer = json.dumps(ANSWERS["/v1/messages"] if status == 200 else {"error": {"message": "Not here"}}).encode()
+    proxy.replies += [(status, "application/json", answer, ("location", f"/{IN_PATH}/login"))] * 2
+
+    written = all_it_writes(
+        docker_model.answering_model(model, model, None, None), tmp_path, caplog, capsys, log_level="debug", log_level_transcript="debug",
+    )  # fmt: skip
+
+    assert "/[redacted]/login" in written
+    assert IN_PATH not in written
 
 
 def test_the_name_of_the_model_in_an_addresss_path_is_kept_in_an_answer(kilo_config, proxy):
