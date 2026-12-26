@@ -1482,6 +1482,17 @@ def test_a_key_in_an_addresss_query_is_sent_as_before_and_left_out(behind_a_key,
     assert key not in written
 
 
+@pytest.mark.parametrize("route, path", [(IN_THE_CONFIG[0], "/v1#"), (IN_THE_CONFIG[2], "/#"), (IN_A_VARIABLE[0], "/v1#"), (IN_A_VARIABLE[2], "/#")])
+def test_what_follows_a_hash_in_an_address_is_never_sent_and_is_left_out(behind_a_key, proxy, tmp_path, caplog, capsys, route, path):
+    model = behind_a_key(*route, proxy.url.replace("/v1", f"{path}{IN_PATH}/v1"))
+
+    written = all_it_writes(docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)), tmp_path, caplog, capsys)
+
+    assert "PONG" in written
+    assert proxy.seen[0].path.startswith("/v1/") and IN_PATH not in proxy.seen[0].path
+    assert IN_PATH not in written
+
+
 def test_a_replys_headers_are_left_out_of_a_log_of_everything(behind_a_key, proxy, tmp_path, caplog, capsys):
     """`INSPECT_LOG_LEVEL=debug` logs what the library below the clients reads too."""
     logging.getLogger("httpcore2").setLevel(logging.DEBUG)

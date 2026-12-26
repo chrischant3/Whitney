@@ -338,7 +338,7 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
         client.event_hooks["response"].insert(0, clean)  # before Inspect's own, which logs a header and the reason
         if address.userinfo:
             client.auth = (address.username, address.password)
-            api.client.base_url = address = address.copy_with(userinfo=b"")
+        api.client.base_url = address = address.copy_with(userinfo=b"", fragment=None)  # what follows a `#` is never sent
         if source == GLOBAL_CONFIG:
             api.client.base_url = address.copy_with(host=TOLD_HOST, port=None, raw_path=TOLD_PATH)
         elif source and may_hold_secret(str(address)):
