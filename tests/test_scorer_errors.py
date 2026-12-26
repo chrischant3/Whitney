@@ -95,8 +95,17 @@ def test_an_error_that_quotes_the_key_is_raised_without_it(run_step, step, make,
 
 
 @pytest.mark.parametrize("step", ["setup", "scorer"])
-def test_an_error_that_quotes_no_secret_is_raised_as_it_was(run_step, step):
-    error = Custom("no secret here")
+def test_a_key_with_a_colour_code_in_it_is_out_of_the_error_too(run_step, step):
+    # The report takes the code out of the error it quotes, which would join the key.
+    error = run_step(step, ValueError(f"can't read \x1b[1m{KEY[:9]}\x1b[0m{KEY[9:]}"))
+
+    assert (type(error), str(error)) == (RuntimeError, "ValueError: can't read [redacted]")
+
+
+@pytest.mark.parametrize("step", ["setup", "scorer"])
+@pytest.mark.parametrize("message", ["no secret here", "\x1b[31mno secret here\x1b[0m"], ids=["plain", "coloured"])
+def test_an_error_that_quotes_no_secret_is_raised_as_it_was(run_step, step, message):
+    error = Custom(message)
 
     assert run_step(step, error) is error
 

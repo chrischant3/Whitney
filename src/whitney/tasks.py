@@ -56,6 +56,7 @@ from whitney.project_files import (
     load_project_files_for,
     project_hooks,
 )
+from whitney.report_text import printable
 from whitney.scenarios import _default_fixtures_dir, load_scenarios
 from whitney.scoring import GIT_STATE_SCRIPT, OUTSIDE_DIR, RepositoryMark, parse_git_state, run_completed, run_timed_out
 from whitney.setup_steps import SetupError, SetupStep
@@ -807,8 +808,17 @@ def _raise_redacted(error: Exception, secrets: list[str]) -> None:
     key.
     """
     logged = "\n".join([repr(error), str(getattr(error, "message", "")), *traceback.format_exception(error)])
-    if redact(logged, secrets) != logged:
-        raise RuntimeError(redact(f"{type(error).__name__}: {error}", secrets)) from None
+    if _quotable(logged, secrets) != printable(logged):
+        raise RuntimeError(_quotable(f"{type(error).__name__}: {error}", secrets)) from None
+
+
+def _quotable(text: str, secrets: list[str]) -> str:
+    """`text` as the log keeps it for the report to quote: without what a terminal obeys (report_text.printable), and with `secrets` redacted.
+
+    Redacted again once its colour codes are out, since one can stand inside
+    a key, and the report, which takes them out, would show the key whole.
+    """
+    return redact(printable(redact(text, secrets)), secrets)
 
 
 def _checks_scorer(
@@ -866,7 +876,7 @@ def _scenario_score(
     check reported it). The explanation is the one check's, or one line per
     check naming it and its label, then the agent's exit code and stderr
     tail. The metadata lists each check's outcome, label, explanation and details.
-    Every explanation goes through agent.redact with `secrets`, because a
+    Every explanation goes through _quotable with `secrets`, because a
     check can quote a file the agent wrote, and the agent can write its key.
 
     For a file that tests a skill or an agent (`under_test`, its kind and
@@ -907,7 +917,7 @@ def _scenario_score(
     return Score(
         value={word: float(word == answer) for word in labels} | values,
         answer=answer,
-        explanation=redact(f"{judged}\n{_summary(run)}", secrets),
+        explanation=_quotable(f"{judged}\n{_summary(run)}", secrets),
         metadata={
             "checks": [_check_record(spec, verdict, secrets) for spec, verdict in verdicts],
             **used,
@@ -923,7 +933,7 @@ def _scenario_score(
 def _redacted_refusal(refusal: dict, secrets: list[str]) -> dict:
     """One rule's refusals for the score's metadata, with the harness's words redacted."""
     said = refusal["said"]
-    return {**refusal, "said": redact(said, secrets) if said else said}
+    return {**refusal, "said": _quotable(said, secrets) if said else said}
 
 
 def _check_record(spec: CheckSpec, verdict: Verdict, secrets: list[str]) -> dict:
@@ -932,7 +942,7 @@ def _check_record(spec: CheckSpec, verdict: Verdict, secrets: list[str]) -> dict
         "check": spec.name,
         "outcome": verdict.outcome,
         "label": spec.label(verdict.outcome),
-        "explanation": redact(verdict.explanation, secrets),
+        "explanation": _quotable(verdict.explanation, secrets),
     }
     if verdict.details:
         record["details"] = {name: [redact(value, secrets) for value in values] for name, values in verdict.details.items()}

@@ -877,6 +877,25 @@ def test_the_score_keeps_what_each_check_recorded_with_secrets_redacted():
     assert "sk-live-SECRET-9" not in json.dumps(score.metadata)
 
 
+@pytest.mark.parametrize("secret, quoted, kept", [
+    ("made-up-key-0123456789", "made-up-\x1b[0mkey-0123456789", "[redacted]"),  # the report takes the code out, and would join the key
+    ("made-up-key-0123456789", "made-up-\x1b\x1b[0m[0mkey-0123456789", "made-up-?[0mkey-0123456789"),  # taking one code out can't leave another
+    ("made-up-key\r", "made-up-key\r", "[redacted]"),  # as .env gives it when its lines end as on Windows
+    ("made-up-key-0123456789", "\x1b[93mcaf\u00e9\x1b[0m\n\t\U0001f469\u200d\U0001f4bb", "caf\u00e9\n\t\U0001f469\u200d\U0001f4bb"),
+], ids=["coloured-part-way", "a-code-in-a-code", "ends-in-a-return", "no-key"])
+def test_the_score_holds_the_words_the_report_will_quote_and_no_key_in_them(secret, quoted, kept):
+    from whitney.checks import Verdict, registry
+
+    score = tasks_module._scenario_score(
+        [(registry()["skill_loaded"], Verdict("fail", f"read {quoted}."))], ["pass", "fail", "inconclusive"], [],
+        {"exit_code": 0, "stderr": f"saw {quoted}."}, [secret], refused=[{"rule": "skill: notes", "calls": 1, "said": f"no {quoted}."}],
+    )
+
+    assert score.explanation == f"read {kept}.\nagent exit=0; stderr tail: saw {kept}."
+    assert score.metadata["checks"][0]["explanation"] == f"read {kept}."
+    assert score.metadata["refusals"][0]["said"] == f"no {kept}."
+
+
 def test_the_wrappers_record_the_files_own_minimum_pass_rate(tmp_path, monkeypatch):
     import shutil
 
