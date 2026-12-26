@@ -7,9 +7,10 @@
 Looks at everything since the merge base: committed, staged, unstaged and
 untracked. Flags new suppression comments, stubs, skipped or deleted tests,
 removed assertions, new Exceptions rows and lowered thresholds in
-CONSTRAINTS.md, lowered eval-gate thresholds, new `known_gap` scenarios, and
-new entries in .constraintsignore or .gitleaksignore. Tightening is silent;
-loosening is loud.
+CONSTRAINTS.md, lowered eval-gate thresholds, new `known_gap` scenarios,
+new entries in .constraintsignore or .gitleaksignore, and a new or changed
+.gitleaks.toml or .gitattributes, either of which can turn the secret scan off.
+Tightening is silent; loosening is loud.
 
 The eval-gate thresholds are also read by parsing the watched files at the
 merge base and now (eval_threshold_findings), because a line-by-line diff
@@ -17,17 +18,31 @@ can't see a second `MIN_HELD = 0.1` lower in thresholds.py, an indented
 decoy, a value written as an expression, or a `--min-*` default split over
 several lines.
 
+What the change itself holds doesn't decide what the guard sees of it. git is
+asked for every file as text, whatever .gitattributes or a NUL byte makes of
+it, and with none of the person's own display settings; a hunk is read by the
+line counts in its header, so a line can't pass for the diff's own; and a test
+that is renamed counts as deleted unless it is still a test_*.py in the same
+folder. Python in another encoding than UTF-8, or read through a symlink, is
+flagged, since the guard can't read it as Python will.
+
+It matches text line by line, so it doesn't see what code written to dodge a
+pattern does, such as a skip or a JSON key built or escaped in pieces, or a
+rule in CONSTRAINTS.md reworded round the number it had. That takes a reader.
+
 Exit codes: 0 clean, 1 at least one violation (block), 2 the guard couldn't
-run (not a git repo, no merge base). Paths in .constraintsignore (one glob per
-line, each citing an Exceptions ID from CONSTRAINTS.md) are exempt from the
-pattern rules (suppressions, stubs, skips), because such files contain the
-strings the patterns look for; a test there still can't lose assertions or be
-deleted. A skip, or a deleted test file, is allowed when a commit since the
+run (not a git repo, no merge base, a git command that failed, or an ignore
+file or .gitleaks.toml that is a symlink). Paths in .constraintsignore (one
+glob per line, each citing an Exceptions ID from CONSTRAINTS.md) are exempt
+from the pattern rules (suppressions, stubs, skips), because such files contain
+the strings the patterns look for; a test there still can't lose assertions or
+be deleted. A skip, or a deleted test file, is allowed when a commit since the
 merge base says why, with a trailer line `Skip-reason: <test file> <reason>`;
 a new Exceptions row, a new ignore-file entry or a new `known_gap` citing that
-ID, is allowed once a human approves it in a commit message,
-`Exception-approved: E1, E2`. Until then a new .constraintsignore glob doesn't
-take effect, so it can't hide what it covers.
+ID, or a .gitleaks.toml or .gitattributes with a comment citing it, is allowed
+once a human approves it in a commit message, `Exception-approved: E1, E2`.
+Until then a new .constraintsignore glob doesn't take effect, so it can't hide
+what it covers.
 
 Python port of the agent-skills constraint-driven-development floor-guard
 reference; keep its contract if you change the patterns.
@@ -36,6 +51,7 @@ reference; keep its contract if you change the patterns.
 import argparse
 import ast
 import fnmatch
+import os
 import re
 import subprocess
 import sys
@@ -47,6 +63,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONSTRAINTS = "CONSTRAINTS.md"
 IGNORE_FILE = ".constraintsignore"
 GITLEAKS_IGNORE_FILE = ".gitleaksignore"
+GITLEAKS_CONFIG_FILE = ".gitleaks.toml"  # gitleaks loads it by itself, and with no rules in it finds nothing
+ATTRIBUTES_FILE = ".gitattributes"  # in any folder; `-diff` or `binary` there keeps a file's lines out of git's diffs
 EXCEPTION_ID = re.compile(r"\bE\d+\b")
 
 SUPPRESSIONS = re.compile(
@@ -78,6 +96,10 @@ THRESHOLD_NAME = re.compile(r"MIN_[A-Z_]+")
 OPTION_NAME = re.compile(r"--min-[a-z-]+")
 # The modules a watched file may import a MIN_* name from, under its own name.
 THRESHOLD_SOURCES = {"whitney.thresholds", "whitney.report"}
+# PEP 263's pattern for a Python file's own encoding, for one that isn't UTF-8.
+OTHER_ENCODING = re.compile(r"^[ \t\f]*#.*?coding[:=][ \t]*(?!utf[-_]?8)[-\w.]+", re.I)
+# diff-index and not `git diff`, which follows the person's own settings: colours, prefixes, renames, an external viewer.
+PATCH = ("diff-index", "--patch", "--unified=0", "--text", "--no-ext-diff")
 
 
 @dataclass(frozen=True)
@@ -160,6 +182,8 @@ def find_violations(
                 flag("unfinished-work", a)
             if _is_test(a.file) and SKIPS.search(a.text) and a.file not in skip_reasons:
                 flag("test-made-easier", a)
+            if a.line <= 2 and OTHER_ENCODING.search(a.text):
+                flag("silenced-checker", a)
         elif a.file != CONSTRAINTS and GITLEAKS_ALLOW.search(a.text):
             flag("silenced-checker", a)
         if a.file == CONSTRAINTS and EXCEPTION_ROW.search(a.text) and _row_key(a.text) not in approved_exceptions:
@@ -167,7 +191,7 @@ def find_violations(
         if a.file.startswith("evals/") and KNOWN_GAP.search(a.text) and _first_id(a.text) not in approved_exceptions:
             flag("new-exception", a)
 
-    for path in sorted({r.file for r in removed if _is_test(r.file)}):
+    for path in sorted({r.file for r in removed if _is_test(r.file)} - set(deleted)):
         lost = [r for r in removed if r.file == path and ASSERTION.search(r.text)]
         gained = [a for a in added if a.file == path and ASSERTION.search(a.text)]
         if len(lost) > len(gained):
@@ -395,7 +419,7 @@ def _cited_exception(entry: Line, gitleaksignore_text: str | None) -> str | None
     if entry.file == IGNORE_FILE:
         comments = [entry.text.partition("#")[2]]
     else:
-        above = (gitleaksignore_text or "").splitlines()[: entry.line - 1]
+        above = (gitleaksignore_text or "").split("\n")[: entry.line - 1]  # as git numbers lines
         comments = [line for line in reversed(above) if line.lstrip().startswith("#")][:1]
     ids = [found for comment in comments for found in EXCEPTION_ID.findall(comment)]
     return ids[0] if ids else None
@@ -410,7 +434,7 @@ def _empty_except(line: Line, following: Line | None) -> bool:
         re.match(r"\s*except\b.*:\s*$", line.text) is not None
         and following is not None
         and following.file == line.file
-        and following.line == line.line + 1
+        and following.line in (line.line, line.line + 1)  # the same, where a lone carriage return ends the line
         and following.text.strip() == "pass"
     )
 
@@ -457,29 +481,59 @@ def _row_key(text: str) -> str:
     return cells[0] if cells else ""
 
 
+def _lines(file: str, number: int, text: str) -> list[Line]:
+    """Line `number` of `file` as git counts them, split where a program that reads the file ends a line and git doesn't.
+
+    Python also ends one at a lone carriage return. str.splitlines, with which this script and
+    check.py read the ignore files and CONSTRAINTS.md, does so at a form feed and others too. What
+    follows is a line of its own, not the end of a harmless one.
+    """
+    pieces = text.removesuffix("\r").split("\r") if file.endswith(".py") else text.splitlines() or [""]
+    return [Line(file, number, piece) for piece in pieces]
+
+
+def _diff_path(name: str) -> str | None:
+    """The path in a diff's `--- ` or `+++ ` line; None for /dev/null, the missing side of a new or deleted file.
+
+    git ends a name that has a space in it with a tab, and writes one that has a quote, a
+    backslash, a control character or (unless set not to) anything outside ASCII in quotes, with C's escapes.
+    """
+    name = name.removesuffix("\t")
+    if name.startswith('"'):
+        name = name[1:-1].encode("utf-8", "surrogateescape").decode("unicode_escape").encode("latin-1").decode("utf-8", "surrogateescape")
+    return None if name == "/dev/null" else name[2:]
+
+
 def parse_diff(diff: str) -> tuple[list[Line], list[Line]]:
-    """Split a unified diff into added and removed lines, each with its file and line number."""
+    """Split a unified diff into added and removed lines, each with its file and line number.
+
+    A hunk's header says how many lines follow, so none of them is taken for a header, whatever
+    it says. A deleted file's lines keep its name.
+
+    Raises:
+        ValueError: a line in a hunk is neither added, removed nor context, so this isn't the diff asked for.
+    """
     added: list[Line] = []
     removed: list[Line] = []
     file = ""
-    old_no = new_no = 0
-    for raw in diff.splitlines():
-        if raw.startswith("+++ "):
-            file = raw[6:] if raw.startswith("+++ b/") else raw[4:]
-        elif raw.startswith("--- "):
-            continue
-        elif raw.startswith("@@"):
-            m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", raw)
-            old_no, new_no = int(m.group(1)), int(m.group(2))
-        elif raw.startswith("+"):
-            added.append(Line(file, new_no, raw[1:]))
-            new_no += 1
-        elif raw.startswith("-"):
-            removed.append(Line(file, old_no, raw[1:]))
-            old_no += 1
-        elif raw.startswith(" "):
-            old_no += 1
-            new_no += 1
+    old_no = new_no = old_left = new_left = 0
+    for raw in diff.split("\n"):
+        if old_left > 0 or new_left > 0:
+            if raw.startswith("+"):
+                added += _lines(file, new_no, raw[1:])
+                new_no, new_left = new_no + 1, new_left - 1
+            elif raw.startswith("-"):
+                removed += _lines(file, old_no, raw[1:])
+                old_no, old_left = old_no + 1, old_left - 1
+            elif raw.startswith(" ") or not raw:  # git can be set to leave the space off an empty line
+                old_no, old_left = old_no + 1, old_left - 1
+                new_no, new_left = new_no + 1, new_left - 1
+            elif not raw.startswith("\\"):  # "\ No newline at end of file"
+                raise ValueError("git's diff has a line in a hunk that isn't added, removed or context")
+        elif raw.startswith(("--- ", "+++ ")):
+            file = _diff_path(raw[4:]) or file
+        elif m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?", raw):
+            old_no, old_left, new_no, new_left = int(m[1]), int(m[2] or 1), int(m[3]), int(m[4] or 1)
     return added, removed
 
 
@@ -494,24 +548,53 @@ def approvals_from(messages: str) -> set[str]:
 
 
 def _git(root: Path, *args: str) -> str | None:
-    result = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
-    return result.stdout if result.returncode == 0 else None
+    """What git prints, with its line ends and any bytes that aren't UTF-8 kept; None if it fails."""
+    result = subprocess.run(["git", *args], cwd=root, capture_output=True)
+    return result.stdout.decode("utf-8", "surrogateescape") if result.returncode == 0 else None
+
+
+def _still_a_test(old: str, new: str) -> bool:
+    """Whether a test file's new name keeps it where pytest finds it: a test_*.py in the same folder."""
+    return _is_test(old) and _is_test(new) and Path(old).parent == Path(new).parent
 
 
 def collect(base: str, root: Path = ROOT) -> tuple[list[Line], list[Line], list[str]] | None:
-    """Added lines, removed lines and deleted files in `root` since the merge base with `base`; None if git can't say."""
-    merge_base = _git(root, "merge-base", base, "HEAD")
+    """Added lines, removed lines and deleted files in `root` since the merge base with `base`; None if git can't say.
+
+    A renamed file is a deleted one and a new one, except for a test that is still one under its new
+    name: only what changed in it counts. A file replaced by a link or a submodule counts as deleted.
+    """
+    merge_base = (_git(root, "merge-base", base, "HEAD") or "").strip()
     if not merge_base:
         return None
-    merge_base = merge_base.strip()
-    added, removed = parse_diff(_git(root, "diff", "--unified=0", merge_base, "--") or "")
-    for path in filter(None, (_git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines()):
+    patch = _git(root, *PATCH, "--no-renames", merge_base, "--")
+    changes = _git(root, "diff-index", "--raw", "-z", "--find-renames", merge_base, "--")
+    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    if patch is None or changes is None or untracked is None:
+        return None
+    added, removed = parse_diff(patch)
+    deleted = []
+    fields = iter(changes.split("\0")[:-1])
+    for entry in fields:  # ":<old mode> <new mode> <old id> <new id> <status>", then the path, then a renamed file's new one
+        _, mode, _, _, status = entry.split(" ")
+        path = next(fields)
+        new = next(fields) if status.startswith("R") else path
+        if new != path and _still_a_test(path, new):
+            renamed = _git(root, "--literal-pathspecs", *PATCH, "--find-renames", merge_base, "--", path, new)
+            if renamed is None:
+                return None
+            more_added, more_removed = parse_diff(renamed)
+            added = [a for a in added if a.file != new] + more_added
+            removed = [r for r in removed if r.file != path] + more_removed
+        elif status[0] in "DR" or (status == "T" and not mode.startswith("100")):
+            deleted.append(path)
+    for path in filter(None, untracked.split("\0")):
+        file = root / path
         try:
-            text = (root / path).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+            text = os.readlink(file) if file.is_symlink() else file.read_bytes().decode("utf-8", "surrogateescape")
+        except OSError:
             continue
-        added += [Line(path, i, t) for i, t in enumerate(text.splitlines(), 1)]
-    deleted = (_git(root, "diff", "--name-only", "--diff-filter=D", merge_base, "--") or "").split()
+        added += [line for i, t in enumerate(text.removesuffix("\n").split("\n"), 1) for line in _lines(path, i, t)]
     return added, removed, deleted
 
 
@@ -536,12 +619,48 @@ def _unique(findings: list[Finding]) -> list[Finding]:
     return kept
 
 
+def _settings_text(root: Path, name: str) -> str | None:
+    """The text of one of the files that set what the guard or gitleaks leaves out; None if there is none.
+
+    Raises:
+        ValueError: it's a symlink. The diff then shows the name of the file it points to, not what that file says.
+    """
+    if (root / name).is_symlink():
+        raise ValueError(f"{name} is a symlink, so the diff doesn't show what it says; put the file itself there")
+    return (root / name).read_bytes().decode("utf-8", "surrogateescape") if (root / name).is_file() else None
+
+
 def load_ignore(root: Path = ROOT) -> list[str]:
     """Globs from .constraintsignore; text after '#' is the Exceptions ID it cites."""
-    path = root / IGNORE_FILE
-    if not path.is_file():
-        return []
-    return [g for g in (_glob(line) for line in path.read_text().splitlines()) if g]
+    return [g for g in (_glob(line) for line in (_settings_text(root, IGNORE_FILE) or "").splitlines()) if g]
+
+
+def file_findings(changed: set[str], root: Path, approved_exceptions: set[str]) -> list[Finding]:
+    """What a file with added or removed lines is, where those lines alone don't say it lowers the bar.
+
+    A .gitleaks.toml, or a .gitattributes in any folder, is flagged however it changed, unless a
+    comment in it cites an approved Exceptions ID: what either turns off depends on the whole file.
+    Taking one away is fine. So is a symlink, unless it is Python or an eval file, which would be
+    read through it while the guard sees only the name it points to.
+    """
+    findings = []
+    if _settings_text(root, GITLEAKS_CONFIG_FILE) == "":  # an empty one has no lines to show, and no rules
+        changed = changed | {GITLEAKS_CONFIG_FILE}
+    for path in sorted(changed):
+        if path == GITLEAKS_CONFIG_FILE or Path(path).name == ATTRIBUTES_FILE:
+            text = _settings_text(root, path)
+            comments = [line for line in (text or "").splitlines() if line.lstrip().startswith("#")]
+            if text is not None and not approved_exceptions & set(EXCEPTION_ID.findall("\n".join(comments))):
+                findings.append(Finding("new-exception", path, 1, "can turn the secret scan off: cite its Exceptions ID in a comment in it"))
+        evals = f"{path}/".startswith("evals/") and not path.startswith("evals/fixtures/")
+        if (path.endswith(".py") or evals) and (root / path).is_symlink():
+            findings.append(Finding("silenced-checker", path, 1, "a symlink, so the guard can't read what it holds: put the file itself there"))
+    return findings
+
+
+def _shown(text: str) -> str:
+    """`text` with control characters escaped, so a file's name or line can't start a line of the guard's own output."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -556,24 +675,26 @@ def main(argv: list[str] | None = None) -> int:
     diff = collect(args.base, root)
     sources = watched_sources(args.base, root)
     if diff is None or sources is None:
-        print(f"floor-guard: no merge base against {args.base}", file=sys.stderr)
+        print(f"floor-guard: couldn't compare with {args.base}: no merge base, or a git command failed. Try `git fetch`, then "
+              f"`git diff {args.base}...HEAD`, which says why", file=sys.stderr)
         return 2
     messages = _git(root, "log", "--format=%B", f"{args.base}..HEAD") or ""
-    gitleaks_ignore = root / GITLEAKS_IGNORE_FILE
+    approved = approvals_from(messages)
     findings = find_violations(
         *diff,
         ignore=load_ignore(root),
         skip_reasons=skip_reasons_from(messages),
-        approved_exceptions=approvals_from(messages),
-        gitleaksignore_text=gitleaks_ignore.read_text() if gitleaks_ignore.is_file() else None,
+        approved_exceptions=approved,
+        gitleaksignore_text=_settings_text(root, GITLEAKS_IGNORE_FILE),
     )
-    findings = _unique(findings + eval_threshold_findings(*sources))
+    changed = {line.file for line in diff[0] + diff[1]}
+    findings = _unique(findings + file_findings(changed, root, approved) + eval_threshold_findings(*sources))
     if not findings:
         print("floor-guard: clean")
         return 0
     print(f"floor-guard: {len(findings)} floor violation(s):", file=sys.stderr)
     for f in findings:
-        print(f"  [{f.rule}] {f.file}:{f.line}: {f.text}", file=sys.stderr)
+        print(f"  [{f.rule}] {_shown(f.file)}:{f.line}: {_shown(f.text)}", file=sys.stderr)
     print("\nEach lowers the bar. Fix the code, or route it through an Exceptions row in CONSTRAINTS.md.", file=sys.stderr)
     return 1
 

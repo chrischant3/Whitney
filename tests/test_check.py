@@ -952,3 +952,19 @@ def test_without_skip_mutation_the_stage_runs_mutation(recorded_stages, stage):
 
     assert "mutation" in recorded_stages[0].ran
     assert _result(recorded_stages[0], "mutation testing") is None
+
+
+def test_a_diff_git_cannot_make_is_an_error_not_one_that_touches_no_function(monkeypatch):
+    _diff(monkeypatch, found=False)
+    checks = _checks(None)
+
+    assert checks.touched_prefixes() == set()
+    assert checks.exit_code() == 2
+    assert "origin/main" in _result(checks, "touched functions")[2]
+
+
+def test_a_diff_that_touches_no_function_is_not_an_error(monkeypatch):
+    _diff(monkeypatch, added=["docs/a.md"])
+    checks = _checks(None)
+
+    assert (checks.touched_prefixes(), checks.exit_code()) == (set(), 0)

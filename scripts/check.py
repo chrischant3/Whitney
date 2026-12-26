@@ -745,6 +745,7 @@ class Checks:
 
         diff = collect(self.base)
         if diff is None:
+            self.record("touched functions", ERROR, f"git couldn't compare with {self.base}, so which functions to judge isn't known")
             return set()
         lines_by_file: dict[str, set[int]] = {}
         for line in diff[0]:
