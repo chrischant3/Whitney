@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -798,6 +799,42 @@ def test_a_secret_with_an_accent_and_a_quote_in_it_is_redacted_from_an_event():
     event = json.dumps({"output": f"KEY={secret}"}, ensure_ascii=False)
 
     assert redact_run({"events": event}, [secret]) == {"events": '{"output": "KEY=[redacted]"}'}
+
+
+@pytest.mark.parametrize("code", ["\x1b[0m", "\x1b[38;5;1m\x1b[1m", "\x9b31m", "\x1b(B"])
+def test_a_secret_with_a_colour_code_in_it_is_redacted_whole(code):
+    """A report takes the codes out, and would show the key joined up. What cuts a text short after this can't leave half of it either."""
+    secret = 'made-up"key-0123456789'
+    coloured = f"a{code} {secret[:9]}{code}{secret[9:]}{code} b"
+    printed = json.dumps({"output": coloured}, ensure_ascii=False)
+    twice = json.dumps({"output": printed}, ensure_ascii=False)
+
+    cleaned = redact_run({"events": f"{printed}\n{twice}\n{json.dumps(coloured).replace('u001b', 'u001B')}", "stderr": coloured}, [secret])
+
+    assert cleaned["stderr"] == "a [redacted] b"
+    assert cleaned["events"].count("[redacted]") == 3
+    assert "0123" not in cleaned["events"] and "made" not in cleaned["events"]
+    assert json.loads(json.loads(cleaned["events"].splitlines()[1])["output"]) == {"output": "a [redacted] b"}
+
+
+def test_a_long_text_of_colour_codes_and_backslashes_is_redacted_quickly():
+    """The agent chooses the text, so no text may take a time that grows with its square."""
+    started = time.process_time()
+
+    for piece in ("\x1b[0m", "\\", "\x1b[1;", "\\u001b[1", "\\u001b["):
+        redact_run({"events": f"{piece * 200_000}ma\x1b[1mde-up-key-0123"}, ["made-up-key-0123"])
+
+    assert time.process_time() - started < 5
+
+
+def test_a_code_inside_a_code_many_times_over_doesnt_stop_the_redaction():
+    nested = "\x1b" * 5000 + "[0m" * 5000
+
+    assert redact_run({"stderr": f"{nested} made-up-key-0123"}, ["made-up-key-0123"]) == {"stderr": f"{nested} [redacted]"}
+
+
+def test_a_colour_code_beside_a_secret_changes_nothing_else():
+    assert redact_run({"stderr": "\x1b[1mmade-\x1b[0mup, made-up-key"}, ["made-up-key-0123"]) == {"stderr": "\x1b[1mmade-\x1b[0mup, made-up-key"}
 
 
 @pytest.mark.parametrize("printed", [

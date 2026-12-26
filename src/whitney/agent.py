@@ -643,6 +643,13 @@ def proxy_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
     return [piece for name in PROXY_VARIABLES if name in environ for piece in url_credentials(environ[name])]
 
 
+# A colour code or another control sequence that report_text.printable takes out (ANSI there), as written or JSON-escaped,
+# in a text that is itself JSON or not: one backslash, two, or up to four for JSON in JSON in JSON.
+COLOUR = re.compile(
+    r"(?:(?:\x1b|(?<!\\)\\{1,4}u001[bB])\[|\x9b|(?<!\\)\\{1,4}u009[bB])[0-?]*[ -/]*[@-~]|(?:\x1b|(?<!\\)\\{1,4}u001[bB])[()][0-9A-Z]"
+)
+
+
 def redact(text: str, secrets: list[str]) -> str:
     """`text` with each secret of at least MIN_SECRET_LENGTH characters replaced by REDACTED, as written or JSON-escaped.
 
@@ -651,7 +658,19 @@ def redact(text: str, secrets: list[str]) -> str:
     long line of a secret of several is replaced on its own too, since a
     tool such as `cat -n` or `sort` prints the lines apart. So is what follows
     a scheme such as `Bearer`, which an error can quote without it.
+
+    The report takes colour codes out of what it quotes, which would join up
+    a secret with one in it. So a text that holds such a secret loses its
+    codes here, and the secret is found before anything quotes or cuts it.
     """
+    text = _replaced(text, secrets)
+    without_colours = COLOUR.sub("", text)
+    redacted = _replaced(without_colours, secrets) if without_colours != text else text
+    return text if redacted == without_colours else redacted
+
+
+def _replaced(text: str, secrets: list[str]) -> str:
+    """`text` with each secret, as it stands there, replaced by REDACTED."""
     secrets = [*secrets, *(match[1] for match in map(AFTER_A_SCHEME.fullmatch, secrets) if match and not plain_words(match[1]))]
     lines = {line.strip() for s in secrets for line in s.splitlines()}
     written = {s for s in secrets if len(s) >= MIN_SECRET_LENGTH} | {line for line in lines if len(line) >= MIN_SECRET_LINE}

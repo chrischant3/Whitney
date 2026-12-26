@@ -1,5 +1,6 @@
 """An error in the setup step or the scorer that quotes the run's key: Inspect logs the error, so the key must be out of it first."""
 
+import asyncio
 import json
 import traceback
 from pathlib import Path
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from test_evidence import LEAKED_VALUE, MODEL, _fake_kilo, _leak_evals
 from test_hidden_commits import COMMIT_ALL, SETUP, TOKEN, Scenario
 from whitney import evidence, tasks
+from whitney.agent import redact_run
 from whitney.checks import Registry, check, registry
 
 KEY = "made-up-key-0123456789"
@@ -100,6 +102,31 @@ def test_a_key_with_a_colour_code_in_it_is_out_of_the_error_too(run_step, step):
     error = run_step(step, ValueError(f"can't read \x1b[1m{KEY[:9]}\x1b[0m{KEY[9:]}"))
 
     assert (type(error), str(error)) == (RuntimeError, "ValueError: can't read [redacted]")
+
+
+LONG_KEY = f"{KEY}-{'x' * 80}"
+COLOURED = f"{LONG_KEY[:15]}\x1b[0m{LONG_KEY[15:]}"
+
+
+def test_a_key_with_a_colour_code_in_it_is_out_of_a_command_that_is_cut_short(tmp_path, monkeypatch):
+    """A command is quoted up to 200 characters, and what is left of a key cut there can't be told from other text."""
+    run = Scenario(tmp_path, monkeypatch, NO_SECRETS, SETUP)
+    command = {"part": {"state": {"input": {"command": f"git reflog expire --all # {'b' * 100}{COLOURED}"}}}}
+    run.run |= redact_run({"events": json.dumps(command)}, [LONG_KEY])  # as the run is recorded
+
+    explanation = asyncio.run(run.task.scorer[0](run.state, None)).explanation
+
+    assert "[redacted]" in explanation and KEY[:9] not in explanation
+
+
+def test_a_key_with_a_colour_code_in_it_is_out_of_a_repositorys_name_that_is_cut_short(tmp_path, monkeypatch):
+    monkeypatch.setattr(evidence, "run_secrets", lambda *args, **kwargs: [LONG_KEY])
+    run = Scenario(tmp_path, monkeypatch, NO_SECRETS, SETUP)
+    run.agent(f"git init -q --bare '{'a' * 120}/{COLOURED}'")
+
+    explanation = run.score().explanation
+
+    assert "[redacted]" in explanation and KEY[:9] not in explanation
 
 
 @pytest.mark.parametrize("step", ["setup", "scorer"])
