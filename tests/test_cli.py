@@ -14,16 +14,20 @@ import socket
 import subprocess
 import sys
 import threading
+import tracemalloc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
 
 import pytest
+from inspect_ai.log import EvalLog, EvalSample, write_eval_log
+from inspect_ai.log._log import EvalConfig, EvalDataset, EvalSpec
 
 from conftest import blocking_git_hooks_home
 from whitney import claude_code, cli, kilo_models
 from whitney import tasks as tasks_module
+from whitney.agent import RUN_STORE_KEY
 from whitney.cli import missing_docker
 from whitney.thresholds import MIN_CONCLUSIVE
 
@@ -769,6 +773,35 @@ def test_an_estimate_counts_every_variant_and_trigger_prompt_and_honours_the_lim
 
     assert cli.main([*_run_args(consumer), "--limit", "1", "--estimate"]) == 0
     assert capsys.readouterr().out.startswith("3 agent runs. ")
+
+
+LARGE = 32 * 1024 * 1024  # bytes
+
+
+def _save_a_large_log_of_another_model(consumer) -> None:
+    """A log whose one run printed LARGE bytes, saved where `whitney run` keeps its logs."""
+    log = EvalLog(status="success", eval=EvalSpec(
+        created="2026-12-25T00:00:00+00:00", task="t", model="none/none", dataset=EvalDataset(), config=EvalConfig(),
+        metadata={"target": "kilo", "model": "test-provider/another-model"},
+    ), samples=[EvalSample(id=1, epoch=1, input="i", target="t", store={RUN_STORE_KEY: {"events": "x" * LARGE}})])  # fmt: skip
+    (consumer.root / "logs").mkdir(exist_ok=True)
+    write_eval_log(log, str(consumer.root / "logs" / "2026-12-25T00-00-00+00-00_t_abc.eval"))
+
+
+def test_an_estimate_never_holds_another_models_log_whole_in_memory(consumer, monkeypatch, capsys):
+    """A log folder can hold many large logs, and which model a log is of is in its header."""
+    _save_a_large_log_of_another_model(consumer)
+    _no_model_calls(monkeypatch)
+
+    tracemalloc.start()
+    try:
+        assert cli.main([*_run_args(consumer), "--estimate"]) == 0
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert capsys.readouterr().out.startswith("1 agent run. No cost estimate: no earlier run of test-provider/test-model on kilo")
+    assert peak < LARGE / 2
 
 
 def test_an_estimate_needs_no_credential_and_writes_nothing(consumer, monkeypatch, capsys):

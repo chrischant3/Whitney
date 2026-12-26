@@ -426,6 +426,15 @@ def test_an_address_given_with_base_url_which_the_log_names_anyway_is_kept_in_an
         ask("company/model-a", base_url=proxy.url)
 
 
+def test_an_error_keeps_words_that_only_match_something_short_in_the_config(kilo_config, proxy):
+    """The address's path is `/v1`, and `unused` is the README's key for a proxy that takes its key in a header."""
+    kilo_config(company=company(proxy.url))
+    proxy.replies.append((400, "application/json", b'{"error": {"message": "Call /v1/responses for this model; n is unused"}}'))
+
+    with pytest.raises(Exception, match="Call /v1/responses for this model; n is unused"):
+        ask("company/model-a")
+
+
 def test_an_answer_keeps_its_own_words_and_numbers_where_a_setting_is_like_them(kilo_config, proxy):
     """`not-needed` is what some servers have their users set as a key, and an account's number can be part of the time of a reply."""
     headers = {
@@ -513,6 +522,16 @@ def test_a_short_key_named_for_the_run_is_left_out_of_an_answer(proxy, monkeypat
     assert ask("openai/gpt-5.2", api_key_env="COMPANY_LLM_KEY", base_url=proxy.url) == "Key [redacted] is out of credit"
 
 
+@pytest.mark.parametrize("name", ["TEAM_KEY", "TEAM-KEY"])
+def test_the_key_named_for_the_run_is_left_out_of_an_error_whatever_its_variable_is_called(proxy, monkeypatch, name):
+    monkeypatch.setenv(name, "sk-team-0123456789")
+    error = json.dumps({"error": {"message": "Key sk-team-0123456789 may not use this model"}}).encode()
+    proxy.replies += [(401, "application/json", error)] * 2  # Inspect asks again after a 401
+
+    with pytest.raises(Exception, match=r"Key \[redacted\] may not use this model"):
+        ask("openai/gpt-5.2", api_key_env=name, base_url=proxy.url)
+
+
 def test_each_task_has_a_client_of_its_own(monkeypatch):
     """Inspect would give them all the same one, and its replies would be cleaned once for each."""
     answering = functools.partial(docker_model.answering_model, "openai/gpt-5.2", "openai/gpt-5.2", "COMPANY_LLM_KEY", "https://proxy.example.com/v1")
@@ -577,6 +596,18 @@ def test_a_models_own_headers_are_sent_with_the_providers(kilo_config, proxy):
     ask("company/model-b")
 
     assert (proxy.seen[1].headers["x-proxy-key"], "x-route" in proxy.seen[1].headers) == (KEY, False)
+
+
+@pytest.mark.parametrize("spelled", ["authorization", "AUTHORIZATION"])
+def test_a_models_own_authorization_is_sent_and_not_its_providers_in_another_case(kilo_config, proxy, monkeypatch, spelled):
+    monkeypatch.setenv("MODEL_KEY", "model-key-0123456789")
+    options = {"baseURL": proxy.url, "headers": {"Authorization": "Bearer {env:COMPANY_LLM_KEY}"}}
+    model = MODEL_A | {"headers": {spelled: "Bearer {env:MODEL_KEY}"}}
+    kilo_config(company=company(npm="@ai-sdk/anthropic", options=options, models={"model-a": model}))
+
+    ask("company/model-a")
+
+    assert proxy.seen[0].headers["authorization"] == "Bearer model-key-0123456789"
 
 
 @pytest.mark.parametrize("model, key_header, key", [
@@ -729,7 +760,7 @@ def test_a_provider_the_config_says_nothing_about_connecting_to_is_left_to_inspe
     (company("https://p.example.com/{env:COMPANY_LLM_KEY}/v1"), {}, "company's address in your global Kilo config has a user, password or key in it"),
     (company(), {"COMPANY_LLM_KEY": "a-key\nof-two-lines"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
     (company(), {"COMPANY_LLM_KEY": "a-key-of-us\u00e9rs"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
-    (company(options={"baseURL": "https://p.example.com/v1", "apiKey": "a-key\nof-two-lines"}), {}, "a key, header or address in your global Kilo config has a line break in it"),
+    (company(options={"baseURL": "https://p.example.com/v1", "apiKey": "a-key\nof-two-lines"}), {}, "a key, header or address in your global Kilo config has a line break in it, or another character that a request can't carry\n"),
     (company(options={"baseURL": "https://p.example.com/v1", "headers": {"x-key": "a-key\nof-two-lines"}}), {}, "a key, header or address in your global Kilo config has a line break in it"),
     (company(options={"baseURL": "https://p.example.com/v1", "authToken": "t", "queryParams": {"v": "1"}}), {}, "can't send company's authToken, queryParams from your global Kilo config. Run it locally."),
     (company(options={"baseURL": "https://p.example.com/v1", "organization": "o", "project": "p"}), {}, "can't send company's organization, project from"),

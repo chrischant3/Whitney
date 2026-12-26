@@ -1409,6 +1409,13 @@ def test_skill_files_are_read_as_utf8_whatever_the_locale(tmp_path, ascii_locale
     assert load_project_files(tmp_path)[".agents/skills/x/SKILL.md"] == "- Règle\n"
 
 
+def test_a_claude_code_projects_skill_files_are_read_as_utf8_whatever_the_locale(tmp_path, ascii_locale):
+    (tmp_path / "AGENTS.md").write_text("- Team rule\n")
+    (tmp_path / ".claude/skills/x").mkdir(parents=True)
+    (tmp_path / ".claude/skills/x/SKILL.md").write_text("- R\u00e8gle\n", encoding="utf-8")
+    assert load_claude_code_project_files(tmp_path)[".claude/skills/x/SKILL.md"] == "- R\u00e8gle\n"
+
+
 def test_a_symlink_in_a_skill_folder_is_skipped_and_the_files_after_it_are_staged(tmp_path):
     _kilo_project(tmp_path, {"real.md": "x\n", ".claude/skills/x/SKILL.md": "skill\n", ".claude/skills/x/z.md": "z\n"})
     (tmp_path / ".claude/skills/x/A-link.md").symlink_to(tmp_path / "real.md")

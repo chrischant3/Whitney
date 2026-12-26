@@ -231,6 +231,14 @@ def test_thinking_on_the_kilo_gateway_is_warned_about_even_with_capture(evals, r
     assert [options["thinking"] for options in ran.tasks] == [True, True]  # warned, not refused
 
 
+def test_thinking_on_the_kilo_gateway_is_warned_about_in_docker_for_what_docker_does(evals, ran, capsys):
+    whitney_run(evals, "--thinking", "--execution", "docker")
+
+    err = capsys.readouterr().err
+    assert "warning: --thinking in Docker on a Kilo Gateway (kilo/) model" in err
+    assert "--thinking without --capture-prompt" not in err  # Docker reads the level without it
+
+
 def test_the_warnings_name_only_the_cases_they_are_about():
     assert capture.thinking_warnings("kilo", "anthropic/claude-haiku-4-5", "docker", False, True) == []
     assert capture.thinking_warnings("claude-code", MODEL, "docker", False, True) == []

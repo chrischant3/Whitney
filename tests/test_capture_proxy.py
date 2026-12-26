@@ -10,12 +10,14 @@ import http.client
 import json
 import socket
 import threading
+import tracemalloc
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from whitney.capture import VIA_PROXY, Capture
+from whitney import capture
+from whitney.capture import MIB, VIA_PROXY, Capture
 from whitney.capture_proxy import kilo_upstream, logging_proxy
 
 KEY = "sk-ant-fake-key-for-the-proxy-tests-0123"
@@ -236,6 +238,40 @@ def test_a_body_sent_in_chunks_is_passed_on_whole(upstream):
     assert upstream.seen[0]["body"] == b'{"messages": []}'
     assert "transfer-encoding" not in upstream.headers()
     assert capture.record()["requests"][0]["model_request"] is True
+
+
+def test_a_large_body_is_forwarded_whole_and_never_held_whole_in_memory(monkeypatch):
+    """The capture keeps the start of it, and the rest passes through a file a piece at a time."""
+    monkeypatch.setattr(capture, "MAX_STORED_BODY", MIB)
+    body = bytes(32 * MIB)
+    received = []
+
+    def answer():
+        connection, _ = listener.accept()
+        with connection, connection.makefile("rb") as stream:
+            while stream.readline().strip():  # the request line and the headers
+                pass
+            size = 0
+            while size < len(body) and (piece := stream.read(min(65536, len(body) - size))):
+                size += len(piece)
+            received.append(size)
+            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        threading.Thread(target=answer, daemon=True).start()
+        with logging_proxy(f"http://127.0.0.1:{listener.getsockname()[1]}", Capture(VIA_PROXY, {})) as origin:
+            connection = client(origin)
+            tracemalloc.start()
+            try:
+                connection.request("POST", "/v1/messages", body=body)
+                status = connection.getresponse().status
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+                connection.close()
+
+    assert (status, received) == (200, [len(body)])
+    assert peak < len(body) / 2
 
 
 def test_several_requests_on_one_connection_are_each_forwarded(upstream):

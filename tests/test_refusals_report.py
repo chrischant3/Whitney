@@ -72,11 +72,12 @@ def test_the_score_records_a_kilo_refusal_too(monkeypatch):
     assert refusal["said"].startswith("The user has specified a rule which prevents you")
 
 
-def test_a_rule_that_refused_nothing_is_recorded_as_such(monkeypatch):
+@pytest.mark.parametrize("secrets", [[], ["the-key-the-run-was-given"]], ids=["no key to redact", "a key to redact"])
+def test_a_rule_that_refused_nothing_is_recorded_as_such(monkeypatch, secrets):
     run = recorded("claude-code", "skill-named")
     permissions = {"allow": ["Bash"], "deny": ["Skill(code-review)"]}
 
-    assert score_of("claude-code", run, permissions, monkeypatch).metadata["refusals"] == [
+    assert score_of("claude-code", run, permissions, monkeypatch, secrets).metadata["refusals"] == [
         {"rule": "Skill(code-review)", "calls": 0, "said": None},
     ]
 

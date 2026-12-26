@@ -26,15 +26,15 @@ def run_main(argv: list[str], stdin: str) -> tuple[int, str]:
 
 
 class FakeWatcher:
-    """A socket that records what it was sent and answers with `reply` (raw bytes)."""
+    """A socket that records what it was sent and answers with `reply` (raw bytes), then with `rest` if the client is still there."""
 
-    def __init__(self, path: str, reply: bytes):
+    def __init__(self, path: str, reply: bytes, rest: bytes = b""):
         self.received = b""
         self.cut_off = False
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.bind(path)
         self.sock.listen(1)
-        self.reply = reply
+        self.reply, self.rest = reply, rest
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
@@ -48,8 +48,19 @@ class FakeWatcher:
                 self.received += chunk
             try:
                 conn.sendall(self.reply)
+                if self.rest and not self._hung_up(conn):
+                    conn.sendall(self.rest)
             except BrokenPipeError:
                 self.cut_off = True
+
+    @staticmethod
+    def _hung_up(conn: socket.socket) -> bool:
+        """Whether the client closes its end within 3 seconds, which one that has stopped reading does at once."""
+        conn.settimeout(3)
+        try:
+            return conn.recv(1) == b""
+        except TimeoutError:
+            return False
 
     def close(self):
         self.thread.join(timeout=5)
@@ -132,6 +143,15 @@ def test_a_reply_over_the_cap_is_cut_off_and_refused(runtime, tmp_path):
     fake = FakeWatcher(path, b'{"systemMessage": "' + b"m" * (watch_client.MAX_REPLY * 4) + b'"}\n')
     with pytest.raises(ValueError):
         watch_client.ask(path, b"{}\n")
+    fake.close()
+
+
+def test_a_reply_that_reaches_the_cap_unfinished_is_refused_without_waiting_for_the_rest(runtime, tmp_path):
+    path = watch_client.socket_path(str(tmp_path))
+    reply = json.dumps({"systemMessage": "m" * watch_client.MAX_REPLY}).encode() + b"\n"
+    fake = FakeWatcher(path, reply[: watch_client.MAX_REPLY], rest=reply[watch_client.MAX_REPLY :])
+    with pytest.raises(ValueError):
+        watch_client.ask(path, b"{}\n", timeout=10)
     fake.close()
 
 
