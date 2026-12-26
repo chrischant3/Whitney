@@ -59,7 +59,7 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 from inspect_ai._util.dotenv import find_dotenv, init_dotenv
 
 from whitney import claude_code, kilo_models, targets, watch
-from whitney.agent import redact, may_hold_key_or_login, may_hold_login
+from whitney.agent import redact, may_hold_key_or_login, may_hold_login, version_env
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
@@ -117,9 +117,10 @@ PLAIN_HTTP_ELSEWHERE = re.compile(r"(?i)http://(?!(localhost|127(\.\d+){3}|\[::1
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
 # What a .env can't set (_load_dotenv): a variable that has the dynamic linker, a shell, git, Python, Node, Docker or
 # Inspect load code from where it says, or has a version manager's shim on PATH start another `kilo` or `claude`
-# (version_managers.py). These are the ones known of, not all there could be.
+# (version_managers.py). These are the ones known of, not all there could be. Of Bun's, which Kilo is built on, only those that a
+# project sets for a program of its own aren't here.
 LOADS_CODE = re.compile(
-    r"((LD|DYLD)_\w+|NODE_OPTIONS|NODE_PATH|BUN_OPTIONS|PATH|SHELL|BASH_ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*"
+    r"((LD|DYLD)_\w+|NODE_OPTIONS|NODE_PATH|BUN_(?!PUBLIC_|(ENV|PORT)=)\w+|PATH|SHELL|BASH_ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*"
     r"|PYTHON(PATH|HOME|USERBASE|STARTUP|BREAKPOINT|EXECUTABLE|PLATLIBDIR|PYCACHEPREFIX)|PERL5(LIB|OPT|DB)|RUBY(OPT|LIB)"
     r"|GIT_(CONFIG|SSH)\w*|GIT_(EXEC_PATH|DIR|COMMON_DIR|WORK_TREE|TEMPLATE_DIR|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND)"
     r"|DOCKER_CONFIG|OPENSSL_(CONF|MODULES|ENGINES)|GCONV_PATH|INSPECT_TELEMETRY|INSPECT_API_KEY_OVERRIDE"
@@ -1225,7 +1226,8 @@ def harness_version(target: str, secrets: Iterable[str] = ()) -> str:
     """The first line `<harness> --version` prints, such as "7.8.18" for Kilo, cut to MAX_VERSION_LENGTH characters.
 
     It asks the program that a run starts, which the folder Whitney is run in
-    has no say in (whitney.version_managers.program).
+    has no say in (whitney.version_managers.program), and gives it no key
+    (whitney.agent.version_env).
 
     Args:
         target: the harness to check.
@@ -1240,7 +1242,7 @@ def harness_version(target: str, secrets: Iterable[str] = ()) -> str:
     try:
         done = subprocess.run(
             [*program(command), "--version"], cwd=neutral_folder(), capture_output=True, encoding="utf-8", errors="replace",
-            stdin=subprocess.DEVNULL, timeout=VERSION_TIMEOUT,
+            stdin=subprocess.DEVNULL, timeout=VERSION_TIMEOUT, env=version_env(),
         )
     except FileNotFoundError as e:
         raise CannotRun(f"`{command}` isn't on PATH; install the {target} target's CLI (see the README's Setup)") from e

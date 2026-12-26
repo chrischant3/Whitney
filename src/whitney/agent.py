@@ -475,6 +475,15 @@ def given_variables(environ: Mapping[str, str] = os.environ) -> set[str]:
     return {*OWN_FOLDERS, *(name for name, value in passed_on.items() if value)}
 
 
+def version_env(environ: Mapping[str, str] = os.environ) -> dict[str, str]:
+    """The variables a harness is given when it's only asked its version: a run's own, with the user's folders.
+
+    The rest of `environ` can hold the user's keys, and what a project's .env
+    set, such as a variable that the harness would load code through.
+    """
+    return {name: environ[name] for name in (*LOCAL_ENV_PASSTHROUGH, *OWN_FOLDERS) if name in environ} | version_manager_env(environ)
+
+
 @dataclass(frozen=True)
 class KiloHome:
     """The HOME and XDG variables for a local run, and the login's secret values for redaction."""

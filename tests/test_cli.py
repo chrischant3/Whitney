@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import blocking_git_hooks_home, install_with_asdf, plant_program, write_script
-from whitney import claude_code, cli, kilo_models
+from whitney import claude_code, cli, kilo_models, parity
 from whitney import tasks as tasks_module
 from whitney.cli import missing_docker
 from whitney.thresholds import MIN_CONCLUSIVE
@@ -682,6 +682,23 @@ def test_the_folder_whitney_is_run_in_has_no_say_in_which_harness_is_checked(tmp
 
     assert not planted.exists()
     assert (tmp_path / "home/where.txt").read_text() == f"{tmp_path / 'home'}\n"
+
+
+@pytest.mark.parametrize("asked", [lambda: cli.harness_version("kilo"), lambda: parity.runtime_version("kilo")], ids=["whitney run", "parity"])
+def test_a_harness_that_is_asked_its_version_gets_no_key_and_no_setting_of_the_users(tmp_path, monkeypatch, asked):
+    """What's in the environment then can be a project's .env as well as the user's own."""
+    (tmp_path / "home/.pyenv").mkdir(parents=True)
+    given = {"HOME": str(tmp_path / "home"), "LANG": "C.UTF-8", "HTTPS_PROXY": "http://proxy.example", "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    kept_out = {"ANTHROPIC_API_KEY": "made-up", "TEAM_SETTING": "on", "KILO_CONFIG_CONTENT": "{}", "BUN_INSPECT_PRELOAD": "./made-up.js"}
+    _harness(tmp_path, monkeypatch, f"#!/bin/sh\nenv > '{tmp_path}/given.txt'\necho 7.8.18\n")
+    for name, value in (given | kept_out).items():
+        monkeypatch.setenv(name, value)
+
+    assert asked() == "7.8.18"
+
+    seen = dict(line.partition("=")[::2] for line in (tmp_path / "given.txt").read_text().splitlines())
+    assert {name: seen.get(name) for name in given} == given and seen["PYENV_ROOT"] == str(tmp_path / "home/.pyenv")
+    assert not kept_out.keys() & seen.keys()
 
 
 def test_a_harness_with_no_version_in_the_users_home_cannot_run(tmp_path, monkeypatch):

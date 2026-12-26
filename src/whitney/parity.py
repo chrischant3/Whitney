@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 from whitney import targets
-from whitney.agent import MODULE_SETTINGS
+from whitney.agent import MODULE_SETTINGS, version_env
 from whitney.version_managers import neutral_folder, program
 
 COMPARED_KEYS = ("permission", "instructions")
@@ -59,7 +59,7 @@ def resolve_config(binary: str, template_dir: Path, scratch: Path) -> dict:
 def runtime_version(binary: str) -> str:
     """`<binary> --version`, stripped."""
     ask = [*program(binary), "--version"]
-    return subprocess.run(ask, cwd=neutral_folder(), capture_output=True, text=True, timeout=VERSION_TIMEOUT).stdout.strip()
+    return subprocess.run(ask, cwd=neutral_folder(), env=version_env(), capture_output=True, text=True, timeout=VERSION_TIMEOUT).stdout.strip()
 
 
 def compare_resolved(cli: dict, other: dict, keys: tuple[str, ...] = COMPARED_KEYS) -> list[str]:

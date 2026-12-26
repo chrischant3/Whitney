@@ -24,7 +24,7 @@ def dotenv(consumer, recorded, monkeypatch):
 
 PROJECTS_OWN = ["PYTHONPATH", "NODE_PATH", "NODE_OPTIONS"]  # honest projects set these, for their own programs
 LOADERS = [
-    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "BUN_OPTIONS", "BASH_ENV", "SHELLOPTS",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "BUN_OPTIONS", "BUN_INSPECT_PRELOAD", "BUN_INSTALL", "BUN_ENVIRONMENT", "BASH_ENV", "SHELLOPTS",
     "PS4", "BASH_FUNC_git%%", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONWARNINGS", "PYTHONPYCACHEPREFIX", "PERL5LIB", "PERL5OPT", "RUBYOPT",
     "GIT_SSH_COMMAND", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_EXEC_PATH", "GIT_DIR", "DOCKER_CONFIG", "OPENSSL_CONF", "GCONV_PATH",
     "INSPECT_TELEMETRY", "INSPECT_API_KEY_OVERRIDE", "ASDF_DATA_DIR", "ASDF_NODEJS_VERSION", "MISE_DATA_DIR", "MISE_NODE_VERSION", "RBENV_ROOT",
@@ -134,7 +134,7 @@ def test_a_later_run_in_the_same_python_loads_its_own_file(consumer, dotenv, in_
 
 
 @pytest.mark.parametrize("settings", [
-    "PYTHONUNBUFFERED=1\nPYTHONWARNINGS=ignore\nENV=production\nNODE_ENV=test\nGIT_TOKEN=made-up\nGIT_AUTHOR_NAME=Team\nBUILD_ENV=ci\nOLD_LD_PRELOAD=x\nMY_PYENV_ROOT=x\n", "PYTHONPATH=\n",
+    "PYTHONUNBUFFERED=1\nPYTHONWARNINGS=ignore\nENV=production\nNODE_ENV=test\nGIT_TOKEN=made-up\nGIT_AUTHOR_NAME=Team\nBUILD_ENV=ci\nBUN_ENV=test\nBUN_PORT=8080\nBUN_PUBLIC_API=x\nOLD_LD_PRELOAD=x\nMY_PYENV_ROOT=x\n", "PYTHONPATH=\n",
 ], ids=["others", "set to nothing"])  # fmt: skip
 def test_ordinary_settings_in_the_file_still_load_and_the_run_goes_on(consumer, dotenv, recorded, capsys, settings):
     dotenv(settings)
