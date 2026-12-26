@@ -37,7 +37,7 @@ class GatewayCredentials:
     source: str
 
     def __repr__(self) -> str:  # never show the key in logs or tracebacks
-        return f"GatewayCredentials(base_url={self.base_url!r}, source={self.source!r})"
+        return f"GatewayCredentials(base_url={shown(self.base_url)!r}, source={self.source!r})"
 
 
 def kilo_auth_path(environ: Mapping[str, str] = os.environ) -> Path:
@@ -86,12 +86,19 @@ def resolve_gateway_credentials(
     raise CredentialsError(f"Unrecognised Kilo login in {auth_path}; set KILO_API_KEY in .env instead.")
 
 
+def shown(base_url: str) -> str:
+    """`base_url`, or the variable it's from if it could have a login or a key in it."""
+    from whitney.agent import may_hold_secret  # which imports this module
+
+    return "$KILO_BASE_URL" if may_hold_secret(base_url) else base_url
+
+
 def _check_base_url(base_url: str) -> None:
     """The key goes to base_url as a bearer token, so it must travel over https, or stay on this machine."""
     parts = urlsplit(base_url)
     if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS):
         return
-    got = "one with a login in it" if "@" in base_url else repr(base_url)
+    got = "one with a login in it" if "@" in base_url else "one that could have a key in it" if shown(base_url) != base_url else repr(base_url)
     raise CredentialsError(f"KILO_BASE_URL must be an https URL (http only to localhost); got {got}")
 
 
@@ -122,7 +129,7 @@ def main() -> int:
     except CredentialsError as e:
         print(e)
         return 1
-    print(f"Kilo Gateway credentials from {creds.source}; base URL {creds.base_url}")
+    print(f"Kilo Gateway credentials from {creds.source}; base URL {shown(creds.base_url)}")
     return 0
 
 
