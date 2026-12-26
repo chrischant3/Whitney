@@ -76,7 +76,7 @@ LOCAL_ENV_PASSTHROUGH = (
 NO_PROJECT_TOOLS = json.dumps({"formatter": False, "lsp": False})
 
 # Kilo's own runtime, Bun, reads these in the folder Kilo is started in and those above it, and loads Kilo's optional
-# modules from the files they name (seen on 7.8.27 and 7.10.0, 2026-12-26). A project's could so run its code as Kilo.
+# modules from the files they name (seen on 7.8.27 and 7.10.0, 2026-12-26). So a project's could run its code in Kilo.
 MODULE_SETTINGS = ("tsconfig.json", "jsconfig.json")
 
 # Global Kilo config files whose provider settings a local run keeps, in the
@@ -844,15 +844,15 @@ async def _run_local_process(
             "TMPDIR": own_temp(project_dir),
             "KILO_CONFIG_CONTENT": NO_PROJECT_TOOLS,
         }
-        folder, started_in = (project_dir, Path("/")) if _has_module_settings(project_dir) else (None, project_dir)
+        folder = project_dir if _has_module_settings(project_dir) else None  # given only to a Kilo that starts elsewhere
         command = _kilo_command(state, model, auto, **(named or {}), folder=folder)
-        run = await run_process(command, started_in, process_env, timeout, "kilo run")
+        run = await run_process(command, Path("/") if folder else project_dir, process_env, timeout, "kilo run")
     every = [value for name, value in run_env.items() if name != "KILO_CONFIG"] + home.secrets + proxy_secrets() + (secrets or [])
     return redact_run(run, every)
 
 
 def _has_module_settings(project_dir: Path) -> bool:
-    """Whether Kilo, started in `project_dir`, would read a project's or fixture's MODULE_SETTINGS."""
+    """Whether Kilo, started in `project_dir`, would find MODULE_SETTINGS there or above, which anyone may have written."""
     return any((folder / name).exists() for folder in (project_dir, *project_dir.parents) for name in MODULE_SETTINGS)
 
 
