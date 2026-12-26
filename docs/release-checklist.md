@@ -6,7 +6,7 @@ Claude Code users can run `/release <version>`, which works through these steps 
 
 ## 1. Nothing goes public that shouldn't
 
-- `gitleaks git --redact` finds nothing outside the Exceptions in CONSTRAINTS.md.
+- `python scripts/check.py fast` passes its three `secrets` lines, so gitleaks finds nothing outside the Exceptions in CONSTRAINTS.md. Don't run a plain `gitleaks git` instead: it leaves out what git calls binary, and what a merge commit changed itself.
 - `git ls-files logs results dataset` lists only `dataset/ifevalcode_prompt_injection_audit.md`. Eval logs hold transcripts, and the datasets are third-party.
 - `git grep -n -E "/(Users|home)/$USER"` finds nothing: no paths from your own machine in docs, results or fixtures.
 - Each finding in `docs/findings/` says whether the vendor has been told. Report it before the first release that includes it, or record why not (for example, the vendor's policy puts it out of scope).

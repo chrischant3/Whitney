@@ -36,6 +36,7 @@ import importlib.metadata
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -66,6 +67,10 @@ MUTMUT_HOME_PREFIX = "check-mutmut-home-"
 BY_MUTANT = ("exit_code_by_key", "type_check_error_by_key", "durations_by_key", "estimated_durations_by_key")
 # Defaults that follow HOME; one set to a folder in the real HOME would take mutmut's tests there.
 FOLLOW_HOME = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME")
+# What `git log` is told when gitleaks reads history, so that no commit can hide a file from it: every file as text, whatever
+# .gitattributes or a NUL byte makes of it, and not as a converter there makes it; what a merge changed itself, which `git log -p` leaves out (--remerge-diff needs
+# git 2.35); and without gitleaks' own --diff-filter, which drops a symlink that a file replaces.
+GITLEAKS_HISTORY = "--log-opts=--full-history --all --text --no-textconv --remerge-diff"
 
 PASS, WARN, FAIL, ERROR = "pass", "warn", "FAIL", "ERROR"
 
@@ -278,6 +283,19 @@ def mutmut_env(home: str, environ: dict[str, str]) -> dict[str, str]:
     return {**{k: v for k, v in environ.items() if k not in FOLLOW_HOME}, "HOME": home}
 
 
+def scannable_git(environ: dict[str, str]) -> dict[str, str]:
+    """`environ` with two of the person's own git settings overruled, for the git that gitleaks runs.
+
+    gitleaks finds nothing in a diff in colour, and reads nothing at all once git has warned
+    that it will change a file's line ends.
+    """
+    first = int(environ.get("GIT_CONFIG_COUNT") or 0)
+    settings = {"GIT_CONFIG_COUNT": str(first + 2)}
+    for n, name in enumerate(("color.diff", "core.safecrlf"), first):
+        settings |= {f"GIT_CONFIG_KEY_{n}": name, f"GIT_CONFIG_VALUE_{n}": "false"}
+    return {**environ, **settings}
+
+
 def top_level(folder: Path) -> set[str]:
     """The names directly in `folder`; empty if it can't be read."""
     try:
@@ -344,20 +362,33 @@ class Checks:
         self.record("floor guard", outcome, (result.stdout + result.stderr).strip() if outcome != PASS else "")
 
     def secrets(self) -> None:
-        # `gitleaks git --pre-commit` only sees tracked files, so new files get a `gitleaks dir` scan of their own.
+        """Scan with gitleaks all of history, what `git add` staged, what changed since, and new files.
+
+        gitleaks can't be told to read an uncommitted file as text, so a key in one that git calls
+        binary is found only once it's committed; the floor guard flags a new .gitattributes, which
+        can make git call any file so. gitleaks' own rules leave out some files by name, such as
+        images and lock files.
+        """
+        def gitleaks(kind: str, *args: str) -> list[str]:
+            return ["gitleaks", kind, "--redact", "--no-banner", "--no-color", "--exit-code", "1", *args]
+
         untracked = _run(["git", "ls-files", "--others", "--exclude-standard", "-z"]).stdout.split("\0")
         scans = [
-            ("history", [["gitleaks", "git", "--redact", "--no-banner", "--exit-code", "1", "."]]),
-            ("uncommitted", [["gitleaks", "git", "--redact", "--no-banner", "--exit-code", "1", "--pre-commit", "."]]),
-            ("untracked", [["gitleaks", "dir", "--redact", "--no-banner", "--exit-code", "1", f] for f in untracked if f]),
+            ("history", [gitleaks("git", GITLEAKS_HISTORY, ".")]),
+            # --pre-commit reads `git diff`, which leaves out what is staged; neither sees a file git doesn't track.
+            ("uncommitted", [gitleaks("git", "--pre-commit", "."), gitleaks("git", "--staged", ".")]),
+            ("untracked", [gitleaks("dir", f"./{f}") for f in untracked if f]),
         ]
         for label, commands in scans:
             outcome, detail = PASS, ""
             for command in commands:
-                result = _run(command)
-                if result.returncode != 0:
+                result = _run(command, env=scannable_git(dict(os.environ)))
+                # When the git that gitleaks runs fails, or warns, gitleaks says ERR, finds nothing in what it didn't read, and exits 0.
+                failed = [line for line in result.stderr.splitlines() if re.search(r"\bERR\b", line)]
+                if result.returncode != 0 or failed:
                     outcome = FAIL if result.returncode == 1 else ERROR
-                    detail = f"{command[-1]}: {' '.join(result.stderr.strip().splitlines()[-1:])}"
+                    said = (failed or result.stderr.strip().splitlines()[-1:] or [""])[0]
+                    detail = f"{said}; to see where: {shlex.join(command)} -v"
                     break
             self.record(f"secrets ({label})", outcome, detail)
 
