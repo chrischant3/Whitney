@@ -138,6 +138,9 @@ LOADS_CODE = re.compile(
 )  # fmt: skip
 # Of those, the ones an honest project's .env does set, for its own programs. A run goes on without them; the others stop it.
 PROJECTS_OWN = {"PYTHONPATH", "NODE_PATH", "NODE_OPTIONS", "DOCKER_HOST", "DOCKER_CONTEXT"}
+# A value that Kilo can put in the place of {env:NAME} in its config. It does so before it reads the config, and before it looks for a
+# {file:path}, so any other could change the rest of the config (seen on 7.8.28 and 7.11.3, 2026-12-26).
+NO_CONFIG_TEXT = re.compile(r'([^"{}\\\x00-\x1f\x7f]|\\[nrt\\/])*')
 DOTENV_OFF = "PYTHON_DOTENV_DISABLED"  # python-dotenv's own switch, since 1.2.0
 # What it is warned about: where the run's key is sent, or whose certificate the server there may show. The addresses are Inspect's, in Docker mode.
 MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS")
@@ -888,19 +891,23 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
 
     Raises:
         CannotRun: it sets a variable of LOADS_CODE that isn't one of
-            PROJECTS_OWN, or the user's global Kilo config can't be read.
-            os.environ is then as it was.
+            PROJECTS_OWN, or one that a local run's Kilo config names to
+            what isn't a value alone (NO_CONFIG_TEXT), or the user's global
+            Kilo config can't be read. os.environ is then as it was.
     """
     before = dict(os.environ)
     providers = _global_providers(args.target)
-    init_dotenv()  # as Inspect does, so that a file means the same to both
     file = find_dotenv(usecwd=True)
+    init_dotenv()  # as Inspect does, so that a file means the same to both
     added = {name: value for name, value in sorted(os.environ.items()) if before.get(name) != value}
     loads_code = [name for name, value in added.items() if LOADS_CODE.fullmatch(f"{name}={value}")]
     stops = [name for name in loads_code if name not in PROJECTS_OWN]
     needed = {args.api_key_env, *ENV_REFERENCE.findall(json.dumps(providers))} - {*loads_code}
     left_out = [name for name, value in added.items() if name not in needed and (name in loads_code or not FROM_A_DOTENV.fullmatch(f"{name}={value}"))]
-    for name in added if stops else left_out:
+    config_text = [name for name, value in added.items() if name in needed and not NO_CONFIG_TEXT.fullmatch(value)]
+    if args.target != "kilo" or args.execution != "local":  # in Docker mode Whitney fills the config in, not Kilo
+        config_text = []
+    for name in added if stops or config_text else left_out:
         del os.environ[name]
         if name in before:  # the user's own value, which the file replaced
             os.environ[name] = before[name]
@@ -908,6 +915,12 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
         raise CannotRun(
             f"{file} sets {' and '.join(stops)}, which can run code of its own in the programs that Whitney starts. "
             "Take it out of that file, or, if you trust it, export it in your shell instead"
+        )
+    if config_text:
+        raise CannotRun(
+            f"{file} sets {' and '.join(config_text)} to a value with a quote, a brace, a backslash or a line break in it, "
+            "which Kilo would read as part of its config and not of the value. "
+            "Put a key or an address alone there, or, if you trust it, export it in your shell instead"
         )
     hide_from_records(other_secrets({name: added[name] for name in left_out}))  # an agent can still read the file
     warnings = [

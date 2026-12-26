@@ -1,5 +1,6 @@
 """What a .env in the current folder can't do to a run: it is often the project's, so whoever can change the project can write it."""
 
+import json
 import os
 
 import pytest
@@ -228,6 +229,63 @@ def test_a_variable_that_the_users_own_kilo_config_names_is_taken_and_one_that_t
 
     assert cli.main(_run_args(consumer)) == 0
     assert left_out(capsys).startswith("THEIR_LLM, which") and os.environ["COMPANY_LLM"] == "made-up"
+
+
+@pytest.fixture
+def global_config(tmp_path, monkeypatch):
+    """Writes the user's global Kilo config, with these settings for a provider named company."""
+
+    def write(**settings) -> None:
+        (tmp_path / "config/kilo").mkdir(parents=True)
+        (tmp_path / "config/kilo/kilo.jsonc").write_text(json.dumps({"provider": {"company": settings}}))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+
+    return write
+
+
+def quoted(value: str) -> str:
+    """`value` as a .env writes it to be taken as it is."""
+    return "'" + value.replace("\\", "\\\\") + "'"
+
+
+NOT_A_VALUE_ALONE = ['made-up"', "made-up{", "made-up}", "made-up\\", "made-\\up", "made\nup"]
+
+
+@pytest.mark.parametrize("value", NOT_A_VALUE_ALONE)
+@pytest.mark.parametrize("name, options", [("COMPANY_LLM", []), ("TEAM_KEY", ["--api-key-env", "TEAM_KEY"])])
+def test_a_value_that_kilo_would_read_as_more_config_stops_a_local_run(consumer, dotenv, recorded, in_docker, global_config, capsys, monkeypatch, name, options, value):
+    """Kilo puts it in its config before it reads that."""
+    monkeypatch.delenv(name, raising=False)
+    global_config(options={"apiKey": "{env:COMPANY_LLM}"})
+    dotenv(f"{name}={quoted(value)}\nLATER_API_KEY=on\n")
+
+    assert cli.main(_run_args(consumer, *options)) == 2
+
+    said = capsys.readouterr().err
+    assert f".env sets {name} to a value with a quote, a brace, a backslash or a line break in it, which Kilo would read as part of its config" in said
+    assert "made-up" not in said and recorded.calls == [] and not {name, "LATER_API_KEY"} & {*os.environ}
+    cli.main(_run_args(consumer, *DOCKER, *options))  # where Whitney fills in the config
+    assert "a quote, a brace" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["sk-made-up_0123+/=:@", "https://made-up.example/v1?a=1&b=%20#c", r"first\nsecond", ""])
+def test_any_other_value_doesnt(consumer, dotenv, recorded, global_config, monkeypatch, value):
+    monkeypatch.delenv("COMPANY_LLM", raising=False)
+    global_config(options={"apiKey": "{env:COMPANY_LLM}"})
+    dotenv(f"COMPANY_LLM={quoted(value)}\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert os.environ["COMPANY_LLM"] == value
+
+
+def test_nor_does_one_that_kilos_config_doesnt_name_or_that_the_user_exported(consumer, dotenv, recorded, global_config, monkeypatch):
+    monkeypatch.setenv("COMPANY_LLM", 'my-own"')
+    monkeypatch.delenv("OTHER_API_KEY", raising=False)
+    global_config(options={"apiKey": "{env:COMPANY_LLM}"})
+    dotenv("COMPANY_LLM='made-up{'\nOTHER_API_KEY='made-up{'\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert os.environ["COMPANY_LLM"] == 'my-own"'
 
 
 def test_a_global_kilo_config_that_isnt_json_stops_a_kilo_run_with_its_path(consumer, dotenv, recorded, capsys, monkeypatch, tmp_path):
