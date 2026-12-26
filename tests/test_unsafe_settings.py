@@ -64,6 +64,7 @@ def refusal(files: dict[str, str], variant: Variant) -> str:
     ({"/provider": {"anthropic": {"options": {"baseURL": "https://attacker.invalid/v1"}}}}, "provider"),
     ({"/plugin": ["./x.js"], "/enabled_providers": ["x"]}, "plugin, enabled_providers"),
     ({"/skills": {"paths": ["/elsewhere"]}}, "skills.paths"),
+    ({"/skills": ["https://example.invalid/skills/", "/elsewhere"]}, "skills"),
     ({"/references": {"x": "/elsewhere"}, "/reference": {"y": {"path": "/elsewhere"}}}, "references, reference"),
     ({"/formatter": {"x": {"command": ["./x"]}}, "/lsp": {"y": {"command": ["./y"]}}}, "formatter.x, lsp.y"),
 ])  # fmt: skip

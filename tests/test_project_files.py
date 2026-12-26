@@ -1187,6 +1187,27 @@ def test_skills_paths_is_stripped_like_the_connection_keys_and_named(tmp_path, c
     }
 
 
+@pytest.mark.parametrize("listed, staged", [
+    (["../shared-skills", "/srv/skills"], {}),
+    (["https://example.invalid/a/../skills/", "~/skills", "HTTP://example.invalid/../x/", "./skills"],
+     {"skills": ["https://example.invalid/a/../skills/", "HTTP://example.invalid/../x/", "./skills"]}),
+])  # fmt: skip
+def test_the_folders_outside_the_project_in_a_list_of_skills_are_stripped_like_skills_paths_and_named(tmp_path, listed, staged):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": listed}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == staged
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: skills": "left out of the staged config: its folders can be outside the project"}
+
+
+def test_a_list_of_skills_that_stays_in_the_project_is_staged_as_it_is(tmp_path):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text('{"skills": ["https://example.invalid/skills/", "./skills"]}')
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"skills": ["https://example.invalid/skills/", "./skills"]}
+    assert files_not_staged("kilo", tmp_path) == []
+
+
 @pytest.mark.parametrize("key", ["reference", "references"])
 def test_references_are_left_out_of_the_staged_config_and_named(tmp_path, key):
     _kilo_project(tmp_path, {})

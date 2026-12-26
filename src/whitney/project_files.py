@@ -52,7 +52,8 @@ KILO_MODES_FILE = ".kilocodemodes"
 KILO_SKILL_FOLDERS = (*(f"{d}/{name}" for d in KILO_CONFIG_DIRS for name in ("skill", "skills")), *KILO_SKILL_DIRS)
 NOT_UTF8_REASON = "not UTF-8 text"
 # skills.paths names more skill folders, which can be anywhere on the machine, so it is stripped
-# from the staged config as the connection keys are, and named in the report.
+# from the staged config as the connection keys are, and named in the report. Kilo takes a list too, of folders and
+# web addresses (7.8.28 and 7.11.3), and then the ones outside the project are.
 SKILLS_KEY, SKILL_PATHS_KEY = "skills", "paths"
 SKILL_PATHS_REASON = "left out of the staged config: its folders can be outside the project"
 # So are references: folders and git repositories that Kilo 7.8.28 and 7.11.3 have the agent read without asking, wherever
@@ -314,12 +315,15 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
         instruction_patterns.update(instructions_in(config))
         for key in CONNECTION_CONFIG_KEYS:
             config.pop(key, None)
-        skills = config.get(SKILLS_KEY)
-        if isinstance(skills, dict) and SKILL_PATHS_KEY in skills:
-            del skills[SKILL_PATHS_KEY]
-            left_out.append((f"{relative}: {SKILLS_KEY}.{SKILL_PATHS_KEY}", SKILL_PATHS_REASON))
-            if not skills:
-                del config[SKILLS_KEY]
+        if named := _skill_folders(config):
+            left_out.append((f"{relative}: {named}", SKILL_PATHS_REASON))
+            skills = config.pop(SKILLS_KEY)
+            if isinstance(skills, dict):
+                rest = {key: value for key, value in skills.items() if key != SKILL_PATHS_KEY}
+            else:
+                rest = [entry for entry in skills if not _is_a_folder_outside(entry)]
+            if rest:
+                config[SKILLS_KEY] = rest
         for key in REFERENCE_KEYS:
             if key in config:
                 del config[key]
@@ -503,8 +507,7 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     if name == CLAUDE_SETTINGS:
         approves_all = [f"{CLAUDE_PERMISSIONS}.{' '.join(CLAUDE_APPROVES_ALL)}"] if approves_everything(config.get(CLAUDE_PERMISSIONS)) else []
         return [*(key for key in config if key not in CLAUDE_INERT_KEYS), *approves_all]
-    skills = config.get(SKILLS_KEY)
-    paths = [f"{SKILLS_KEY}.{SKILL_PATHS_KEY}"] if isinstance(skills, dict) and SKILL_PATHS_KEY in skills else []
+    paths = filter(None, [_skill_folders(config)])
     commands = [f"{key}.{entry}" for key in COMMAND_CONFIG_KEYS for entry in _with_a_command(config, key)]
     other_settings = _without_rules(config)
     disguised = [key for key in keys_and_strings(other_settings)[0] if DISGUISED_KEY.search(key)]
@@ -654,6 +657,18 @@ def keys_and_strings(value) -> tuple[list[str], list[str]]:
             keys += item
             left += item.values()
     return keys, strings
+
+
+def _skill_folders(config: dict) -> str | None:
+    """The setting in which a Kilo config names skill folders: `skills.paths`, or `skills` itself if that is a list with one outside the project in it. None if it names none."""
+    skills = config.get(SKILLS_KEY)
+    if isinstance(skills, dict) and SKILL_PATHS_KEY in skills:
+        return f"{SKILLS_KEY}.{SKILL_PATHS_KEY}"
+    return SKILLS_KEY if isinstance(skills, list) and any(map(_is_a_folder_outside, skills)) else None
+
+
+def _is_a_folder_outside(skill: object) -> bool:
+    return isinstance(skill, str) and not skill.lower().startswith(("http://", "https://")) and _leaves_the_project(skill)
 
 
 def _with_a_command(config: dict, key: str) -> list[str]:
