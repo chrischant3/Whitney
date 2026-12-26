@@ -42,7 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
@@ -257,14 +257,18 @@ def _spans(node: ast.AST, lines: set[int]) -> bool:
 
 
 def read_ratchets(text: str) -> dict[str, float]:
-    """Metric -> recorded percentage, from the "Measured, not yet enforced" table."""
-    section = text.split("## Measured, not yet enforced", 1)[-1].split("\n## ", 1)[0]
-    ratchets = {}
-    for row in section.splitlines():
-        cells = [c.strip() for c in row.strip().strip("|").split("|")]
-        if len(cells) >= 2 and (m := re.fullmatch(r"(\d+(?:\.\d+)?)%", cells[1])):
-            ratchets[cells[0]] = float(m.group(1))
-    return ratchets
+    """Metric -> recorded percentage, from the rows of CONSTRAINTS.md with only a percentage in the second cell.
+
+    A metric with a second row anywhere in the file is left out: which row is the recorded one
+    isn't known, and the other could be a lower bar.
+    """
+    rows = [cells for row in text.splitlines() if len(cells := [c.strip() for c in row.strip().strip("|").split("|")]) >= 2]
+    times = Counter(cells[0] for cells in rows)
+    return {
+        cells[0]: float(m.group(1))
+        for cells in rows
+        if times[cells[0]] == 1 and (m := re.fullmatch(r"(\d+(?:\.\d+)?)%", cells[1]))
+    }
 
 
 def ratchet_holds(today: float, recorded: float, tolerance: float = RATCHET_TOLERANCE) -> bool:
@@ -736,6 +740,13 @@ class Checks:
                 return json.loads(meta.read_text(encoding="utf-8")).get("hash_by_function_name", {})
         return None
 
+    def _recorded(self, metric: str, ratchets: dict[str, float]) -> float | None:
+        """The figure CONSTRAINTS.md records for `metric`. None is an error, so a check never goes missing without a word."""
+        if metric not in ratchets:
+            self.record(f"{metric.lower()} must not fall", ERROR,
+                        f"CONSTRAINTS.md needs one row for `{metric}`, with only a percentage in its second cell")
+        return ratchets.get(metric)
+
     def _project_mutation_ratchet(self, statuses: dict[str, str], ratchets: dict[str, float], cached: bool, measured: bool = True) -> None:
         """Judge the project mutation score against its ratchet.
 
@@ -745,7 +756,7 @@ class Checks:
         of a cached score and counted. When more than CACHED_SHARE_NOT_CHECKED of them are left
         out, or there are no results at all, a score that holds is only a warning.
         """
-        recorded = ratchets.get("Mutation score (project)")
+        recorded = self._recorded("Mutation score (project)", ratchets)
         if recorded is None:
             return
         name = "mutation score (project, cached; run `check.py full` to refresh)" if cached else "mutation score (project)"
@@ -800,8 +811,7 @@ class Checks:
         return any(f.startswith(TEST_DIRECTORY) for f in {line.file for line in added + removed} | set(deleted))
 
     def coverage_ratchet(self, total: float | None, ratchets: dict[str, float]) -> None:
-        recorded = ratchets.get("Project coverage")
-        if total is not None and recorded is not None:
+        if total is not None and (recorded := self._recorded("Project coverage", ratchets)) is not None:
             self.numbered("project coverage must not fall", ratchet_holds(total, recorded), f"{total:.1f}% (recorded {recorded:.1f}%)")
 
     # full ---------------------------------------------------------------

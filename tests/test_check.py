@@ -69,6 +69,61 @@ def test_ratchets_are_read_from_the_measured_table():
     assert _check["read_ratchets"](text) == {"Project coverage": 77.4, "Mutation score (project)": 57.7}
 
 
+MEASURED = """
+## Measured, not yet enforced
+
+| Metric | Today | Direction |
+|--------|-------|-----------|
+| Project coverage | 99.3% | must not fall |
+| Mutation score (project) | 99.7% | must not fall |
+"""
+LOWER = "| Project coverage | 10% | must not fall |\n"
+
+
+@pytest.mark.parametrize("text", [
+    MEASURED + LOWER,
+    f"## Measured, not yet enforced\n\n{LOWER}\n{MEASURED}",
+    MEASURED.replace("99.3%", "about 99.3%"),
+    MEASURED.replace("99.3%", "about 99.3%") + LOWER,
+    MEASURED.replace("Project coverage", "Coverage"),
+], ids=["second-row", "second-section", "unreadable", "unreadable-and-second-row", "renamed"])
+def test_a_recorded_figure_that_is_not_one_readable_row_is_an_error_not_a_lower_bar_or_no_check(text):
+    checks, ratchets = _checks(None), _check["read_ratchets"](text)
+
+    checks.coverage_ratchet(60.0, ratchets)
+
+    assert checks.results == [
+        ("project coverage must not fall", "ERROR", "CONSTRAINTS.md needs one row for `Project coverage`, with only a percentage in its second cell"),
+    ]
+    assert checks.exit_code() == 2
+    assert ratchets["Mutation score (project)"] == 99.7
+
+
+def test_a_project_mutation_score_with_no_recorded_figure_is_an_error():
+    run, _ = _fake_mutmut({"whitney.mod.x_other__mutmut_1": "survived"})
+    checks = _checks(run)
+
+    checks.judge_mutation({"Project coverage": 99.3}, set(), cached=False)
+
+    assert _result(checks, "mutation score (project)") == (
+        "mutation score (project) must not fall", "ERROR",
+        "CONSTRAINTS.md needs one row for `Mutation score (project)`, with only a percentage in its second cell",
+    )
+    assert checks.exit_code() == 2
+
+
+def test_coverage_is_judged_against_the_recorded_figure_and_only_when_it_was_measured():
+    recorded = _check["read_ratchets"]((Path(__file__).resolve().parents[1] / "CONSTRAINTS.md").read_text(encoding="utf-8"))
+    checks, unmeasured = _checks(None), _checks(None)
+
+    checks.coverage_ratchet(recorded["Project coverage"], recorded)
+    checks.coverage_ratchet(60.0, recorded)
+    unmeasured.coverage_ratchet(None, {})  # the tests failed, which has its own line
+
+    assert [outcome for _, outcome, _ in checks.results] == ["pass", "FAIL"]
+    assert unmeasured.results == []
+
+
 def test_ratchet_holds_within_tolerance_and_fails_below_it():
     holds = _check["ratchet_holds"]
     assert holds(today=77.0, recorded=77.4)  # within 0.5 points
