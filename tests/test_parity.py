@@ -98,6 +98,16 @@ def test_the_template_has_no_say_in_which_kilo_is_compared(tmp_path, template, m
     assert resolved["path"].split(":")[0] == str(tmp_path / "bin")
 
 
+def test_a_templates_module_settings_are_not_copied(tmp_path, template):
+    """Kilo's runtime reads them where it's started, and would run a file of the template's that they name."""
+    for name in ("tsconfig.json", "JSConfig.json"):  # a Mac's disk opens the second under its usual name too
+        (template / name).write_text('{"compilerOptions": {"paths": {"*": ["./x.js"]}}}')
+
+    resolve_config(_fake_kilo(tmp_path / "bin"), template, tmp_path)
+
+    assert [path.name for path in (tmp_path / "project").iterdir()] == ["AGENTS.md"]
+
+
 def test_a_runtime_is_asked_its_version_in_the_users_home(tmp_path, monkeypatch):
     """A version file in the folder the check is run in then decides nothing."""
     from whitney.parity import runtime_version

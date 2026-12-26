@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 from whitney import targets
+from whitney.agent import MODULE_SETTINGS
 from whitney.version_managers import neutral_folder, program
 
 COMPARED_KEYS = ("permission", "instructions")
@@ -32,11 +33,12 @@ def resolve_config(binary: str, template_dir: Path, scratch: Path) -> dict:
     The empty HOME keeps the caller's own global Kilo config out of the result,
     so only the template (plus Kilo's defaults) is resolved. `binary` is found
     before it is started there, so it's never one of the template's own files.
+    The copy leaves out MODULE_SETTINGS, which could have Kilo run one of them.
     """
     command = program(binary)
     project = scratch / "project"
     home = scratch / "home"
-    shutil.copytree(template_dir, project)
+    shutil.copytree(template_dir, project, ignore=lambda _, names: [name for name in names if name.casefold() in MODULE_SETTINGS])
     home.mkdir()
     env = {
         "HOME": str(home),
