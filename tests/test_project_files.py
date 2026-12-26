@@ -1187,6 +1187,17 @@ def test_skills_paths_is_stripped_like_the_connection_keys_and_named(tmp_path, c
     }
 
 
+@pytest.mark.parametrize("key", ["reference", "references"])
+def test_references_are_left_out_of_the_staged_config_and_named(tmp_path, key):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({key: {"notes": "../notes", "docs": {"path": "./docs"}}, "permission": {"bash": "ask"}}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"permission": {"bash": "ask"}}
+    assert files_not_staged_reasons("kilo", tmp_path) == {
+        f"kilo.jsonc: {key}": "left out of the staged config: Kilo lets the agent read what it names without asking, which can be outside the project"
+    }
+
+
 COMMAND_REASON = "left out of the staged config: it runs a command on the machine running the eval"
 
 

@@ -122,6 +122,10 @@ Read from `kilo debug config --pure`, keys `command` and `agent`:
 
 With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in `kilo.jsonc`, `kilo debug skill --pure` listed the skill in `./my-skills/`. The outside folder's skill wasn't listed in this run, but the key can name any folder on the machine. **What Whitney does:** the Kilo loader strips `skills.paths` from each staged config, as it strips the connection keys, and the report's "Not Staged" table names it as `<config>: skills.paths`. Each `formatter` or `lsp` entry with a `command` is stripped and named too, since Kilo would run it.
 
+### `references`
+
+`"references": {"notes": "<a folder>"}` in `kilo.jsonc`, or `reference`, gives the agent more folders or git repositories to read. On Kilo 7.8.28 and 7.11.3, run offline on 2026-12-26 against a scripted model, the agent read a file in a folder outside the project named there without being asked, unless the config had an `external_directory` rule of its own, which won. Without the setting the same read was asked about. **What Whitney does:** the Kilo loader strips both names from each staged config and the "Not Staged" table names them, so a run measures the project's permission rules and not this way round them.
+
 ### Skill folders
 
 `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` in the project are listed by `kilo debug skill`, as in Task 16. In a folder above the project:

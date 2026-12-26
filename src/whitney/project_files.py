@@ -55,6 +55,10 @@ NOT_UTF8_REASON = "not UTF-8 text"
 # from the staged config as the connection keys are, and named in the report.
 SKILLS_KEY, SKILL_PATHS_KEY = "skills", "paths"
 SKILL_PATHS_REASON = "left out of the staged config: its folders can be outside the project"
+# So are references: folders and git repositories that Kilo 7.8.28 and 7.11.3 have the agent read without asking, wherever
+# they are, unless the config has a rule of its own for external_directory (seen 2026-12-26). It takes either name.
+REFERENCE_KEYS = ("reference", "references")
+REFERENCES_REASON = "left out of the staged config: Kilo lets the agent read what it names without asking, which can be outside the project"
 UNSET_VARIABLE_REASON = "left out of the staged config: a run isn't given the variable it names, so Kilo would read it as a wider rule"
 # A brace pattern such as {a,b}{c,d}... doubles with each group, so its expansion is capped.
 MAX_BRACE_ALTERNATIVES = 1024
@@ -316,6 +320,10 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             left_out.append((f"{relative}: {SKILLS_KEY}.{SKILL_PATHS_KEY}", SKILL_PATHS_REASON))
             if not skills:
                 del config[SKILLS_KEY]
+        for key in REFERENCE_KEYS:
+            if key in config:
+                del config[key]
+                left_out.append((f"{relative}: {key}", REFERENCES_REASON))
         for key in COMMAND_CONFIG_KEYS:
             left_out += [(f"{relative}: {key}.{name}", COMMAND_CONFIG_REASON) for name in _strip_commands(config, key)]
         _refuse_references(relative, config)
@@ -506,7 +514,7 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
         for key, setting in other_settings.items() for string in keys_and_strings(setting)[1] for variable in VARIABLE_START.findall(string)
     ]
     loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text) else []
-    found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS), *paths, *commands, *disguised, *variables, *loose]
+    found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS or key in REFERENCE_KEYS), *paths, *commands, *disguised, *variables, *loose]
     return list(dict.fromkeys(found))
 
 
@@ -1159,8 +1167,8 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
     each .env file in those folders, each file in a skill folder that isn't
     UTF-8 text, each file in one of its folders that is named like a key or a
     login, each file that names a program for a version manager to run, and
-    each config's skills.paths and entries that run a command, named
-    "<config>: skills.paths" and "<config>: formatter.<name>". For claude-code: each of
+    each config's skills.paths, references and entries that run a command, named
+    "<config>: skills.paths", "<config>: references" and "<config>: formatter.<name>". For claude-code: each of
     CLAUDE_CODE_ROOT_FILES, .claude/CLAUDE.md and .claude/AGENTS.md that
     exists but wasn't staged (see load_claude_code_project_files), each
     `@path` import left out, named "<importing file>: @<path>" as written,
@@ -1206,7 +1214,7 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
 
     Returns:
         {name: short reason} for every name files_not_staged lists except a
-        last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON, UNSAFE_REASON, ENV_REASON,
+        last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON, REFERENCES_REASON, UNSAFE_REASON, ENV_REASON,
         SECRET_IMPORT_REASON, KILO_SETTINGS_REASON, COMMAND_CONFIG_REASON and VERSION_FILE_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
         UNSAFE_REASON, REST_REASON, WHOLE_REASON, NOT_UTF8_REASON, OUTSIDE_IMPORT_REASON,
         ABSOLUTE_IMPORT_REASON, ENV_IMPORT_REASON, CONFIG_IMPORT_REASON, GIT_IMPORT_REASON, SECRET_IMPORT_REASON,
