@@ -47,7 +47,7 @@ from whitney.agent import (
     sandbox_project,
     staged_project,
 )
-from whitney.container import STARTED, harness_version, run_harness
+from whitney.container import STARTED, VERSION_TIMEOUT, harness_version, run_harness
 from whitney.docker_bridge import asking_to_think
 from whitney.docker_model import ANTHROPIC_TOKEN, answering_model
 from whitney.git_env import isolated_git_env
@@ -64,8 +64,11 @@ DOCKER_HOME = "/tmp/claude-eval-home"  # empty, and made for each run: the conta
 # The key Claude Code is given in the container. The real one stays with Inspect, on the host.
 BRIDGE_KEY = "sk-none"
 # Claude Code's own settings, which refuse its file tools a path outside the project in every permission mode, whatever is
-# allowed (https://code.claude.com/docs/en/permissions). An older Claude Code ignores them: reads need 2.1.257, writes 2.1.314.
+# allowed (https://code.claude.com/docs/en/permissions). An older Claude Code ignores them, so it isn't started
+# (_check_stays_in_project): reads need 2.1.257, writes 2.1.314.
 STAYS_IN_PROJECT = {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True}
+STAYS_IN_PROJECT_SINCE = (2, 1, 314)
+VERSION = re.compile(r"(\d{1,9})\.(\d{1,9})\.(\d{1,9})")  # as `claude --version` begins: "2.1.333 (Claude Code)"
 KEY_CHECK_URL = f"{capture_proxy.CLAUDE_CODE_UPSTREAM}/v1/models"  # listing models calls none, so the check costs nothing
 KEY_CHECK_TIMEOUT_SECONDS = 15
 ANTHROPIC_VERSION_HEADER = "2023-06-01"
@@ -145,7 +148,8 @@ def claude_code(
     Raises:
         ValueError: model isn't anthropic/<model>, execution is neither, or
             Docker mode is given SUBSCRIPTION_TOKEN or local_project_files (all at
-            construction); or, in local mode, api_key_env isn't set (when
+            construction); or, in local mode, api_key_env isn't set, or
+            stays_in_project is asked of a Claude Code too old for it (when
             the run starts).
     """
     if not model.startswith(MODEL_PREFIX):
@@ -207,14 +211,15 @@ def claude_code(
             raise ValueError(f"{api_key_env} is not set; put it in .env or the environment")
         # Claude Code is given the key as ANTHROPIC_API_KEY (_run's default), a token as itself.
         given_as = {"given_as": SUBSCRIPTION_TOKEN} if api_key_env == SUBSCRIPTION_TOKEN else {}
+        how = {**given_as, "stays_in_project": stays_in_project}
         sbox = sandbox()
         prompt = [*command, "--", state.messages[-1].text]  # "--": a prompt such as "--version" stays the prompt
         if local_project_files is None:
             project_dir = await sandbox_project(sbox)
-            run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
+            run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **how)
         else:
             with staged_project(local_project_files) as project_dir:
-                run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
+                run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **how)
                 if local_output_targets:
                     run["copied_outputs"], run["missing_outputs"] = await copy_outputs(
                         sbox, project_dir, local_output_targets, [key, *other_secrets()]
@@ -275,7 +280,7 @@ def _claude_command(model_id: str, harness_permissions: dict[str, list[str] | bo
 
 async def _run(
     command: list[str], project_dir: Path, key: str, timeout: int, asked_for: Sequence[Rule] = (),
-    watch: capture.Watch | None = None, given_as: str = "ANTHROPIC_API_KEY",
+    watch: capture.Watch | None = None, given_as: str = "ANTHROPIC_API_KEY", stays_in_project: bool = False,
 ) -> dict:
     check_no_inherited_instructions(project_dir, claude_code=True)
     was_a_repository = (project_dir / ".git").exists()
@@ -284,8 +289,11 @@ async def _run(
     # Claude Code writes this path near the start of the prompt, so its name repeats (whitney.steady_folders).
     with SteadyFolder("claude-eval-home-", inside=project_dir.parent) as home, proxy as (origin, captured):
         copy_global_versions(Path(home))
-        env = {**version_manager_env(), "PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), given_as: key}
+        env = {**version_manager_env(), "PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir)}
         env["TMPDIR"] = env["CLAUDE_CODE_TMPDIR"] = own_temp(project_dir)  # Claude Code ignores TMPDIR for its session files
+        if stays_in_project:
+            await _check_stays_in_project(project_dir, env)
+        env[given_as] = key
         if origin:
             env["ANTHROPIC_BASE_URL"] = origin
         # stdin closed: with it open, claude -p waits for piped input before starting.
@@ -294,6 +302,24 @@ async def _run(
     run |= capture.run_entries(watch, captured.record() if captured else None, run["events"], docker=False)
     run = redact_run(run, secrets)  # its Bash tool can print the key, and the transcript goes into the eval log
     return {**run, **_outcome(run["events"], asked_for)}
+
+
+async def _check_stays_in_project(project_dir: Path, env: dict[str, str]) -> None:
+    """Raise a ValueError if the Claude Code that a run in `project_dir` with `env` starts is too old to obey STAYS_IN_PROJECT.
+
+    It is asked there, as the run is started there: a version manager can pick
+    another install for it than for the user's own shell. A run on an older
+    one looks like any other, with every file on the machine in reach.
+    """
+    done = await run_process(["claude", "--version"], project_dir, env, VERSION_TIMEOUT, "claude --version", asyncio.subprocess.DEVNULL)
+    version = VERSION.match(done["events"].strip())
+    if version and tuple(map(int, version.groups())) >= STAYS_IN_PROJECT_SINCE:
+        return
+    needed = ".".join(map(str, STAYS_IN_PROJECT_SINCE))
+    raise ValueError(
+        f"this eval needs Claude Code {needed} or later, and `claude --version` {f'says {version[0]}' if version else 'gave no version'}. Its prompts come "
+        "from a downloaded dataset, and an older Claude Code ignores the setting that keeps its file tools inside the project. Update Claude Code and run it again"
+    )
 
 
 def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:

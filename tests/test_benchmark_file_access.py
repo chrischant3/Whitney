@@ -8,14 +8,16 @@ test is in tests/test_harbor_tasks.py, with the others that need inspect-harbor.
 
 import asyncio
 import json
+import re
 
 import pytest
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
-from test_claude_code import fake_claude
+from test_claude_code import _env, fake_claude
 from test_interference import fake_ifevalcode
 
 from whitney import targets
+from whitney.claude_code import claude_code
 from whitney.harbor_tasks import HARBOR_PERMISSIONS
 from whitney.interference import IFEVALCODE_PERMISSIONS, ifevalcode
 from whitney.targets import build_agent
@@ -23,6 +25,10 @@ from whitney.targets import build_agent
 MODEL = "anthropic/claude-haiku-4-5"
 GRANT = {"allow": ["Read", "Edit", "Write"], "deny": ["Bash"]}
 STAYS_IN = {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True}
+
+
+def _prompted(agent) -> None:
+    asyncio.run(agent(AgentState(messages=[ChatMessageUser(content="write it")])))
 
 
 @pytest.fixture
@@ -35,7 +41,7 @@ def permissions_given(fake_claude, tmp_path):
     fake_claude.control(FAKE_TOOL=str(copy), FAKE_WRITE="solution.py")
 
     def run(agent) -> dict:
-        asyncio.run(agent(AgentState(messages=[ChatMessageUser(content="write it")])))
+        _prompted(agent)
         args = (tmp_path / "args.txt").read_text().splitlines()
         return json.loads(args[args.index("--settings") + 1])["permissions"]
 
@@ -54,6 +60,49 @@ def test_an_ifevalcode_prompt_cannot_have_claude_code_read_or_write_outside_the_
     ifevalcode(target="claude-code", model=MODEL, samples_per_language=1)
 
     assert permissions_given(built[0]) == GRANT | STAYS_IN
+
+
+STOPPED = "this eval needs Claude Code 2.1.314 or later, and `claude --version` {}. "
+
+
+@pytest.mark.parametrize("version, said", [
+    ("2.1.313 (Claude Code)", "says 2.1.313"), ("2.0.999 (Claude Code)", "says 2.0.999"), ("1.9.999", "says 1.9.999"),
+    ("", "gave no version"), ("claude: not ready, see 2.1.333", "gave no version"), ("2.1", "gave no version"),
+])  # fmt: skip
+def test_a_claude_code_that_would_ignore_the_setting_is_never_given_a_benchmark_prompt(fake_claude, version, said):
+    fake_claude.control(FAKE_VERSION=version)
+
+    with pytest.raises(ValueError, match=f"^{re.escape(STOPPED.format(said))}") as stopped:
+        _prompted(claude_code(MODEL, GRANT, stays_in_project=True))
+
+    assert "Update Claude Code and run it again" in str(stopped.value)
+    assert not (fake_claude.project / "args.txt").exists() and fake_claude.stored == {}
+
+
+@pytest.mark.parametrize("version", ["2.1.314 (Claude Code)", "2.1.1000", "2.2.0 (Claude Code)", "3.0.0", "\n2.1.314\n"])
+def test_the_first_claude_code_with_the_setting_and_any_later_one_runs(fake_claude, version):
+    fake_claude.control(FAKE_VERSION=version)
+
+    _prompted(claude_code(MODEL, GRANT, stays_in_project=True))
+
+    assert (fake_claude.project / "args.txt").exists()
+
+
+def test_the_version_is_asked_of_the_claude_code_the_run_starts_and_without_the_key(fake_claude):
+    _prompted(claude_code(MODEL, GRANT, stays_in_project=True))
+
+    asked = dict(line.split("=", 1) for line in (fake_claude.project / "version_env.txt").read_text().splitlines())
+    ran = _env(fake_claude.project)
+    assert asked["HOME"] == ran["HOME"] and asked["PWD"] == str(fake_claude.project)  # where a version manager looks for which to start
+    assert "ANTHROPIC_API_KEY" not in asked and ran["KEY"] == "sk-test"
+
+
+def test_an_eval_files_run_takes_any_claude_code(fake_claude):
+    fake_claude.control(FAKE_VERSION="1.0.0")
+
+    _prompted(claude_code(MODEL, GRANT))
+
+    assert not (fake_claude.project / "version_env.txt").exists() and (fake_claude.project / "args.txt").exists()
 
 
 def test_an_eval_files_own_grant_reaches_claude_code_as_it_is(permissions_given):

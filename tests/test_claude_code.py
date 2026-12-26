@@ -32,6 +32,7 @@ MODEL = "anthropic/claude-haiku-4-5"
 
 FAKE_CLAUDE = r"""#!/bin/sh
 . "$(dirname "$0")/control.sh"
+[ "$1" = --version ] && { env > "$PWD/version_env.txt"; echo "${FAKE_VERSION-2.1.333 (Claude Code)}"; exit; }
 printf '%s\n' "$@" > "$PWD/args.txt"
 basename "$0" > "$PWD/argv0.txt"
 [ /dev/stdin -ef /dev/null ] && echo devnull > "$PWD/stdin.txt" || echo inherited > "$PWD/stdin.txt"
