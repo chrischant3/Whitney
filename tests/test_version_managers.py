@@ -153,6 +153,22 @@ def test_a_shim_that_is_a_link_to_its_manager_is_followed_too(user, link, name):
     assert program(name, user) == [str(manager)]  # the manager itself is no shim
 
 
+@pytest.mark.parametrize("names", [["mise", "mise-v2026.12.18-linux-x64"], ["mise-v2026.12.18-linux-x64"], ["mise.bin"]])
+def test_mise_is_known_by_the_other_names_it_answers_to(user, names):
+    """A release's file kept under its own name, with or without a link called `mise`. mise's shims lead to the name it's started by."""
+    home = Path(user["HOME"])
+    real = write_script(home / "installs/claude", "exit\n")
+    _manager(user, names[-1], f"echo {real}")
+    if len(names) > 1:
+        (home / "manager" / names[0]).symlink_to(names[-1])
+    (home / "mise-shims").mkdir()
+    (home / "mise-shims/claude").symlink_to(home / "manager" / names[0])
+    (home / "shims/claude").symlink_to("../mise-shims/claude")  # one of the user's own, to the shim
+
+    assert program("claude", user) == [str(real)]
+    assert program(names[0], user) == [str(home / "manager" / names[0])]
+
+
 def test_a_program_that_is_no_shim_stands_for_itself(user):
     """Only a shim's last line hands over to a manager; a script that mentions one doesn't."""
     file = write_script(Path(user["HOME"]) / "shims/claude", "# exec asdf exec claude\nasdf exec claude\n")

@@ -39,9 +39,10 @@ VERSION_PIN_VARIABLES = re.compile(r"ASDF_\w+_VERSION|MISE_\w+_VERSION|RBENV_VER
 GLOBAL_VERSIONS = ".tool-versions"  # names tool versions and nothing else
 
 # A shim has the name of the program it stands for. asdf's, nodenv's, pyenv's and rbenv's are scripts that hand over to
-# the manager; mise's and Volta's are links to one program, given here with the manager's name in the same folder.
+# the manager; Volta's are links to one program beside the manager, and mise's to mise, which answers to mise-<anything>
+# and mise.<anything> too. A release's file is called mise-v2026.12.18-linux-x64, and may itself be behind a link.
 SHIM_SCRIPT = re.compile(rb'^exec "?((?:[^"\n]*/)?(?:asdf|nodenv|pyenv|rbenv))"? exec ', re.MULTILINE)
-SHIM_LINKS = {"mise": "mise", "volta-shim": "volta"}
+SHIM_LINK = re.compile(r"(mise(?:[-.].*)?)|(volta)-shim")
 MAX_SHIM_BYTES = 256 * 1024  # asdf's has a line for each version installed; a harness can be hundreds of megabytes
 WHICH_TIMEOUT = 30  # seconds; a manager answers in under 0.1
 # A script that finds its interpreter on PATH: the interpreter, then any options `env -S` would give it.
@@ -137,10 +138,15 @@ def program(name: str, environ: Mapping[str, str] = os.environ) -> list[str]:
 
 def _shims_manager(file: str) -> str | None:
     """The manager's own program, if `file` is a version manager's shim, or None."""
-    target = Path(os.path.realpath(file))
-    if target.name in SHIM_LINKS:
-        manager = target.with_name(SHIM_LINKS[target.name])
-        return str(manager) if manager.name != Path(file).name else None
+    path, manager = Path(file), None
+    if SHIM_LINK.fullmatch(path.name):
+        return None  # the manager itself
+    while path.is_symlink():
+        path = path.parent / os.readlink(path)
+        if found := SHIM_LINK.fullmatch(path.name):
+            manager = path.with_name(found[1] or found[2])
+    if manager:
+        return str(manager)
     found = SHIM_SCRIPT.search(_start_of(file))
     return os.fsdecode(found[1]) if found else None
 
