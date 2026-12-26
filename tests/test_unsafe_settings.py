@@ -552,7 +552,7 @@ STAYS_INSIDE = {
     "keybinds": {"leader": "ctrl+x"}, "layout": "stretch", "logLevel": "INFO", "lsp": False, "mcp_tool_display": "collapsed", "media": {"image": {}},
     "memory_model": "a/b", "mode": {"build": {"prompt": "Be brief."}}, "model": "a/b", "permission": {"bash": "ask"},
     "permissions": [{"action": "bash", "resource": "*", "effect": "deny"}], "privacy_mode": True, "reasoning_display": "preview",
-    "sandbox": {"writable_paths": ["/tmp"]}, "share": "disabled", "shared_agent_board": True, "skills": ["house-skills"], "small_model": "a/b",
+    "sandbox": {"writable_paths": ["/tmp"]}, "share": "disabled", "shared_agent_board": True, "skills": [".kilo/skills"], "small_model": "a/b",
     "snapshot": False, "snapshots": False, "subagent_depth": 1, "subagent_model": "a/b", "subagent_variant": "a variant",
     "subagent_variant_overrides": {"a/b": "high"}, "terminal_command_display": "collapsed", "theme": "a theme", "tool_output": {"max_lines": 5},
     "tools": {"webfetch": False}, "tui": {"scroll_speed": 2}, "username": "A Person", "watcher": {"ignore": ["dist/**"]}, "web_search": False,

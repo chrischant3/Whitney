@@ -58,6 +58,7 @@ NOT_UTF8_REASON = "not UTF-8 text"
 SKILLS_KEY, SKILL_PATHS_KEY, SKILL_URLS_KEY = "skills", "paths", "urls"
 WEB_ADDRESS = ("http://", "https://")
 SKILL_PATHS_REASON = "left out of the staged config: its folders can be outside the project"
+SKILL_LIST_REASON = "a run doesn't have the skills in the folders it lists; copy one to .kilo/skills/ to test it"
 # So are references: folders and git repositories that Kilo 7.8.28 and 7.11.3 have the agent read without asking, wherever
 # they are, unless the config has a rule of its own for external_directory (seen 2026-12-26). It takes either name.
 REFERENCE_KEYS = ("reference", "references")
@@ -347,6 +348,8 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
                 rest = [entry for entry in skills if not _is_a_folder_outside(entry)]
             if rest:
                 config[SKILLS_KEY] = rest
+        elif _lists_other_folders(config.get(SKILLS_KEY)):
+            left_out.append((f"{relative}: {SKILLS_KEY}", SKILL_LIST_REASON))
         for key in REFERENCE_KEYS:
             if key in config:
                 del config[key]
@@ -729,6 +732,13 @@ def _skill_folders(config: dict) -> str | None:
 
 def _is_a_folder_outside(skill: object) -> bool:
     return isinstance(skill, str) and not _is_an_address(skill) and _leaves_the_project(skill)
+
+
+def _lists_other_folders(skills: object) -> bool:
+    """Whether a config's `skills` is a list that names a folder which isn't staged, as KILO_SKILL_FOLDERS and those in them are. Kilo takes it from the project's root."""
+    folders = [f"{posixpath.normpath(entry)}/" for entry in skills if isinstance(entry, str) and not _is_an_address(entry)] if isinstance(skills, list) else []
+    staged = tuple(f"{folder}/" for folder in KILO_SKILL_FOLDERS)
+    return any(not folder.startswith(staged) for folder in folders)
 
 
 def _is_an_address(entry: object) -> bool:

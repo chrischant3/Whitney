@@ -1206,6 +1206,24 @@ def test_a_list_of_skills_that_stays_in_the_project_is_staged_as_it_is(tmp_path)
     (tmp_path / "kilo.jsonc").write_text('{"skills": ["https://example.invalid/skills/", "./skills"]}')
 
     assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"skills": ["https://example.invalid/skills/", "./skills"]}
+    assert files_not_staged_reasons("kilo", tmp_path) == {
+        "kilo.jsonc: skills": "a run doesn't have the skills in the folders it lists; copy one to .kilo/skills/ to test it",
+    }
+
+
+@pytest.mark.parametrize("skills", [["./skills"], [".claude/skills", "skills"], [".kilo/skills-old"]])
+def test_a_folder_that_a_list_of_skills_names_and_a_run_doesnt_have_is_named(tmp_path, skills):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": skills}))
+
+    assert files_not_staged("kilo", tmp_path) == ["kilo.jsonc: skills"]
+
+
+@pytest.mark.parametrize("skills", [["https://example.invalid/skills/", "./.kilo/skills/", ".claude/skills/team"], [], [3], "./skills", {"urls": ["https://example.invalid/skills/"]}])
+def test_skills_that_a_run_has_or_that_name_no_folder_arent_named_as_left_out(tmp_path, skills):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": skills}))
+
     assert files_not_staged("kilo", tmp_path) == []
 
 
