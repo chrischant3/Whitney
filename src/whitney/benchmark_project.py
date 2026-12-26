@@ -20,7 +20,6 @@ import yaml
 from whitney import evidence, shipped_evals, targets
 from whitney.agent import redact, redact_run
 from whitney.project_files import (
-    AGENT_SECTIONS,
     CONFIG_PATHS,
     KILO_MODES_FILE,
     OPENCODE_CONFIG_PATHS,
@@ -30,6 +29,7 @@ from whitney.project_files import (
     load_project_files_for,
     load_template_files,
     project_hooks,
+    rule_holders,
     without_instructions,
 )
 from whitney.static_checks import parse_jsonc
@@ -157,13 +157,8 @@ def _frontmatter(text: str) -> str:
 
 def _hold_config(permissions: Mapping[str, Any], config: dict) -> list[str]:
     """Take what could widen `permissions` out of a Kilo config, its agents' own settings included, and return the names of what went."""
-    holders = [("", config)]
-    for section in AGENT_SECTIONS:
-        entries = config.get(section)
-        if isinstance(entries, dict):
-            holders += [(f"{section}.{name}.", entry) for name, entry in entries.items() if isinstance(entry, dict)]
     taken = []
-    for where, holder in holders:
+    for where, holder in rule_holders(config):
         for key in PERMISSION_SETTINGS:
             written = holder.get(key, "deny")
             if isinstance(written, dict):

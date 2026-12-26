@@ -737,6 +737,19 @@ def test_kilos_environment_holds_nothing_but_what_the_runner_gives_it(fake_kilo,
     assert set(_env(fake_kilo.sandbox.project)) - {"SHLVL", "_"} == expected
 
 
+def test_given_variables_are_those_a_run_has_a_value_for(fake_kilo, user_home, monkeypatch):
+    """The loader keeps a rule that allows what one of these names, so a name too many would widen the rule."""
+    monkeypatch.setenv("TEAM_SHARED", "/srv/shared")
+    monkeypatch.setenv("LC_ALL", "")
+    monkeypatch.setenv("NVM_DIR", "/opt/nvm")
+    _run(kilo(model=MODEL, harness_permissions={"bash": "allow"}, timeout=30))
+
+    has_a_value = {name for name, value in _env(fake_kilo.sandbox.project).items() if value and not name.startswith("GIT_")}
+    given = agent_module.given_variables()
+    assert given == has_a_value - {"KILO_CONFIG", "SHLVL", "_"}
+    assert {"HOME", "TMPDIR", "PATH", "NVM_DIR"} <= given
+
+
 def test_without_home_or_xdg_the_global_config_comes_from_the_users_home_folder(tmp_path, monkeypatch):
     from whitney.agent import global_provider_settings
 

@@ -54,6 +54,7 @@ NOT_UTF8_REASON = "not UTF-8 text"
 # from the staged config as the connection keys are, and named in the report.
 SKILLS_KEY, SKILL_PATHS_KEY = "skills", "paths"
 SKILL_PATHS_REASON = "left out of the staged config: its folders can be outside the project"
+UNSET_VARIABLE_REASON = "left out of the staged config: a run isn't given the variable it names, so Kilo would read it as a wider rule"
 # A brace pattern such as {a,b}{c,d}... doubles with each group, so its expansion is capped.
 MAX_BRACE_ALTERNATIVES = 1024
 EXCLUDED_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache", ".tox"}
@@ -77,7 +78,7 @@ READS_OUTSIDE = "naming a path outside the project, so the harness could send on
 REFERENCE = re.compile(r"\{(?:env|file):[^}]*\}")
 REFERENCE_IN_A_STRING = re.compile(r'\{(?:env|file):[^}"]*\}')
 REFERENCE_START = re.compile(r"\{(?:env|file):")
-VARIABLE = re.compile(r"\{env:[^}]*\}")
+VARIABLE = re.compile(r"\{env:([^}]*)\}")
 VARIABLE_START = re.compile(r"\{env:(\w*)")
 FILE_PATH = re.compile(r"\{file:([^}]*)")
 DISGUISED_KEY = re.compile(rf"{REFERENCE_START.pattern}|^__proto__$")
@@ -309,6 +310,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
         for key in COMMAND_CONFIG_KEYS:
             left_out += [(f"{relative}: {key}.{name}", COMMAND_CONFIG_REASON) for name in _strip_commands(config, key)]
         _refuse_references(relative, config)
+        left_out += [(f"{relative}: {name}", UNSET_VARIABLE_REASON) for name in _strip_unset_allows(config)]
         files[relative] = json.dumps(config, indent=2)
 
     for pattern in sorted(instruction_patterns):
@@ -502,6 +504,39 @@ def _has_a_loose_reference(text: str) -> bool:
 def _entries(text: str) -> str:
     """The parsed JSONC `text` as JSON that numbers the entries of each object, so that two rules whose keys become the same stay two."""
     return json.dumps(parse_jsonc(text, object_pairs_hook=lambda pairs: dict(enumerate(pairs))))
+
+
+def rule_holders(config: dict) -> list[tuple[str, dict]]:
+    """Each object of a Kilo config that can have permission rules, after what its name starts with: the config itself, and its agents, modes and commands."""
+    holders = [("", config)]
+    for section in AGENT_SECTIONS:
+        entries = config.get(section)
+        if isinstance(entries, dict):
+            holders += [(f"{section}.{name}.", entry) for name, entry in entries.items() if isinstance(entry, dict)]
+    return holders
+
+
+def _strip_unset_allows(config: dict) -> list[str]:
+    """Remove each `allow` rule that names a variable a run isn't given; returns their names.
+
+    Kilo puts nothing in the variable's place, so `{env:TEAM_SHARED}/**` would
+    allow every path on the machine. An `ask` or a `deny` stays, since one that
+    covers more only takes away.
+    """
+    from whitney.agent import given_variables  # here, since whitney.agent imports this module
+
+    given, names = given_variables(), []
+    for where, holder in rule_holders(config):
+        rules = holder.get(KILO_PERMISSION)
+        for tool, rule in list(rules.items()) if isinstance(rules, dict) else []:
+            if rule == "allow" and not given.issuperset(VARIABLE.findall(tool)):
+                del rules[tool]
+                names.append(f"{where}{KILO_PERMISSION}.{tool}")
+            elif isinstance(rule, dict):
+                for pattern in [name for name, action in rule.items() if action == "allow" and not given.issuperset(VARIABLE.findall(tool + name))]:
+                    del rule[pattern]
+                    names.append(f"{where}{KILO_PERMISSION}.{tool}.{pattern}")
+    return names
 
 
 def _without_rules(config: dict) -> dict:

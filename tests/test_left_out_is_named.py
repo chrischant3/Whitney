@@ -4,6 +4,7 @@ Nothing is staged through a symlink, and no .env file is. The report's "Not
 Staged" table names each, with the reason.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from whitney.project_files import files_not_staged, files_not_staged_reasons, lo
 
 LINK = "a symlink or outside the project"
 ENV_FILE = "a .env file, which is never staged"
+UNSET = "left out of the staged config: a run isn't given the variable it names, so Kilo would read it as a wider rule"
 
 
 @pytest.fixture
@@ -95,3 +97,55 @@ def test_an_env_file_in_a_folder_the_kilo_loader_reads_is_named(project, folder,
 
     assert load_project_files_for("kilo", project).keys() == {"CLAUDE.md", "kilo.jsonc", f"{folder}/.env.example", f"{folder}/notes.md"}
     assert files_not_staged_reasons("kilo", project) == {f"{folder}/{name}": ENV_FILE}
+
+
+def staged_config(project: Path, config: dict) -> dict:
+    (project / "kilo.jsonc").write_text(json.dumps(config))
+    return json.loads(load_project_files_for("kilo", project)["kilo.jsonc"])
+
+
+def test_an_allow_whose_variable_a_run_isnt_given_is_left_out_and_named(project, monkeypatch):
+    """Kilo puts nothing in its place, so the rule would be "/**": every path on the machine."""
+    monkeypatch.setenv("TEAM_SHARED", "/srv/shared")  # in the person's own shell, which a run doesn't get it from
+    rules = {"*": "ask", "{env:HOME}/x/**": "allow", "docs/**": "allow"}
+    config = {"permission": {"external_directory": {**rules, "{env:TEAM_SHARED}/**": "allow"}}}
+
+    assert staged_config(project, config) == {"permission": {"external_directory": rules}}
+    assert files_not_staged_reasons("kilo", project) == {"kilo.jsonc: permission.external_directory.{env:TEAM_SHARED}/**": UNSET}
+
+
+def test_an_ask_or_a_deny_stays_whatever_its_variable(project):
+    config = {"permission": {"{env:TEAM}_*": "ask", "edit": "allow", "external_directory": {"{env:TEAM_SHARED}/**": "deny", "{env:TEAM_DOCS}/**": "ask"}}}
+
+    assert staged_config(project, config) == config
+    assert files_not_staged("kilo", project) == []
+
+
+@pytest.mark.parametrize("section", ["agent", "mode", "command"])
+def test_such_an_allow_is_left_out_of_an_agents_own_rules_too(project, section):
+    others = {"b": {"permission": "allow"}, "c": "text"}
+    rules = {"{env:TEAM}_*": "allow", "bash": {"{env:TEAM}/x": "allow", "ls": "allow"}}
+
+    assert staged_config(project, {section: {"a": {"permission": rules}, **others}, "permission": "ask"}) == {
+        section: {"a": {"permission": {"bash": {"ls": "allow"}}}, **others}, "permission": "ask"
+    }  # fmt: skip
+    assert files_not_staged("kilo", project) == [f"kilo.jsonc: {section}.a.permission.bash.{{env:TEAM}}/x", f"kilo.jsonc: {section}.a.permission.{{env:TEAM}}_*"]
+
+
+@pytest.mark.parametrize("tool, pattern", [
+    ("{env:TEAM}*", "*"), ("bash", "{env:HOME}/{env:TEAM}*"),
+    ("bash", "{env:HOME-X}/*"), ("bash", "{env: HOME}/*"),  # to Kilo the name is all there is up to the }
+])  # fmt: skip
+def test_one_variable_a_run_isnt_given_is_enough(project, tool, pattern):
+    assert staged_config(project, {"permission": {tool: {pattern: "allow", "ls": "ask"}}}) == {"permission": {tool: {"ls": "ask"}}}
+    assert files_not_staged("kilo", project) == [f"kilo.jsonc: permission.{tool}.{pattern}"]
+
+
+def test_a_variable_a_run_is_given_only_if_it_is_set_counts_when_it_is(project, monkeypatch):
+    config = {"permission": {"external_directory": {"{env:LC_ALL}/**": "allow", "{env:PYENV_ROOT}/**": "allow"}}}
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("PYENV_ROOT", "/opt/pyenv")
+    assert staged_config(project, config) == config
+
+    monkeypatch.setenv("LC_ALL", "")
+    assert staged_config(project, config) == {"permission": {"external_directory": {"{env:PYENV_ROOT}/**": "allow"}}}

@@ -67,6 +67,8 @@ LOCAL_ENV_PASSTHROUGH = (
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
     "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
 )  # fmt: skip
+# Each local run has its own of these, so they always have a value (kilo_home, _run_local_process).
+OWN_FOLDERS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "PWD", "TMPDIR")
 
 # Global Kilo config files whose provider settings a local run keeps, in the
 # order later files override earlier ones. The rest of the global config
@@ -405,6 +407,12 @@ def referenced_env(overlay: dict, environ: Mapping[str, str] = os.environ) -> di
     """The set variables that `overlay` names as {env:NAME}, which Kilo resolves when it loads it."""
     names = ENV_REFERENCE.findall(json.dumps(overlay))
     return {name: environ[name] for name in names if environ.get(name)}
+
+
+def given_variables(environ: Mapping[str, str] = os.environ) -> set[str]:
+    """The variables that have a value in every local Kilo run, whatever its overlay names (referenced_env). The user's others aren't set there."""
+    passed_on = {name: environ.get(name) for name in LOCAL_ENV_PASSTHROUGH} | version_manager_env(environ)
+    return {*OWN_FOLDERS, *(name for name, value in passed_on.items() if value)}
 
 
 @dataclass(frozen=True)
