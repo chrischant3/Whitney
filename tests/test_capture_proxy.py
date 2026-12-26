@@ -308,15 +308,15 @@ def test_the_proxy_is_shut_down_when_the_run_ends_even_by_an_error(upstream):
         socket.create_connection((address.hostname, address.port), timeout=TIMEOUT)
 
 
-def raw_upstream(header_lines: bytes) -> str:
-    """An upstream that answers one request with `header_lines` as they are, then a 2-byte body; returns its URL."""
+def raw_upstream(header_lines: bytes, body: bytes = b"ok") -> str:
+    """An upstream that answers one request with `header_lines` as they are, then `body`, whose length it says is 2; returns its URL."""
     listener = socket.create_server(("127.0.0.1", 0))
 
     def answer():
         connection, _ = listener.accept()
         with connection, listener:
             connection.recv(65536)
-            connection.sendall(b"HTTP/1.1 200 OK\r\n" + header_lines + b"Content-Length: 2\r\n\r\nok")
+            connection.sendall(b"HTTP/1.1 200 OK\r\n" + header_lines + b"Content-Length: 2\r\n\r\n" + body)
 
     threading.Thread(target=answer, daemon=True).start()
     return f"http://127.0.0.1:{listener.getsockname()[1]}"
@@ -333,6 +333,28 @@ def test_a_header_the_upstream_folds_over_two_lines_reaches_the_harness_on_one(f
     request_ids = [line for line in head.split(b"\r\n") if line.lower().startswith(b"x-request-id:")]
     assert request_ids == [b"X-Request-Id: r1 Set-Cookie: injected=1"]
     assert head.count(b"\r") == head.count(b"\n")  # every CR ends a line: none is left inside a header
+
+
+@pytest.mark.parametrize("arrived", [b"", b"o"])
+def test_an_answer_the_upstream_cuts_short_ends_the_harnesss_connection_too(arrived):
+    """The harness would wait for the rest until its own time limit: only the end of the connection says there is none."""
+    with logging_proxy(raw_upstream(b"", arrived), Capture(VIA_PROXY, {})) as origin:
+        answer = raw_request(origin, b"GET /models HTTP/1.1\r\nHost: x\r\n\r\n")  # fails after TIMEOUT if it stays open
+
+    head, _, body = answer.partition(b"\r\n\r\n")
+    assert head.split(b"\r\n")[-1] == b"Content-Length: 2"
+    assert body == arrived
+
+
+def test_an_answer_that_has_a_length_and_no_body_isnt_cut_short(upstream):
+    """An answer to HEAD says how long the body would have been."""
+    with logging_proxy(upstream.url, Capture(VIA_PROXY, {})) as origin:
+        connection = client(origin)
+        connection.request("HEAD", "/a")
+        first = connection.getresponse()
+        assert int(first.getheader("content-length")) > 0 and first.read() == b""
+        connection.request("GET", "/b")  # on the same connection
+        assert connection.getresponse().read() == b'{"ok": true}'
 
 
 # --- where a run's calls go when the global Kilo config sets the address -------------------

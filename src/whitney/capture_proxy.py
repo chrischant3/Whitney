@@ -234,7 +234,9 @@ class _Handler(BaseHTTPRequestHandler):
 
         An answer with no length is chunked again for an HTTP/1.1 client;
         an HTTP/1.0 client, which can't read chunks, gets the body as it
-        comes, ended by closing the connection.
+        comes, ended by closing the connection. The connection is closed too
+        after an answer that ended before its length, so the harness doesn't
+        wait for the rest.
         """
         self.send_response_only(answer.status, answer.reason)
         has_body = self.command != "HEAD" and answer.status not in (204, 304)
@@ -249,11 +251,15 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(CONNECTION, CLOSE)
             self.close_connection = True
         self.end_headers()
+        left = answer.length or 0  # None where the answer has no length; read before the body, since read1 can lower it
         while has_body and (piece := answer.read1(CHUNK)):
+            left -= len(piece)
             self.wfile.write(b"%X\r\n%s\r\n" % (len(piece), piece) if chunked else piece)
             self.wfile.flush()
         if chunked:
             self.wfile.write(b"0\r\n\r\n")
+        if left > 0:  # cut short, which read1 doesn't say
+            self.close_connection = True
 
 
 class _Server(ThreadingHTTPServer):
