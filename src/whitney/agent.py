@@ -624,9 +624,15 @@ def sent_login(url: str) -> list[str]:
     which a reply has more ways to write; or a login that an unencoded `/`,
     `?` or `#` cuts short.
     """
-    user, _, password = URL_AUTHORITY.match(url).group(1).rpartition("@")[0].partition(":")
+    user, password = _login(url)
     given_away = login_pieces(unquote(user), unquote(password))
     return list(dict.fromkeys([password or user, *given_away])) if given_away else []
+
+
+def _login(url: str) -> tuple[str, str]:
+    """The user and password in `url`, as written there; each is empty if it has none."""
+    user, _, password = URL_AUTHORITY.match(url).group(1).rpartition("@")[0].partition(":")
+    return user, password
 
 
 def login_pieces(user: str, password: str) -> list[str]:
@@ -634,7 +640,12 @@ def login_pieces(user: str, password: str) -> list[str]:
     secret = password or user
     if len(secret) < MIN_SECRET_LENGTH or plain_words(secret) or not (secret.isascii() and secret.isprintable()):
         return []
-    return [secret, base64.b64encode(f"{user}:{password}".encode()).decode()]
+    return [secret, _basic(user, password)]
+
+
+def _basic(user: str, password: str) -> str:
+    """What a Basic Authorization header holds of a login."""
+    return base64.b64encode(f"{user}:{password}".encode()).decode()
 
 
 def basic_login(value: str) -> tuple[str, str] | None:
@@ -669,13 +680,25 @@ def may_hold_secret(url: str) -> bool:
 
 
 def address_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
-    """What gives away the login (sent_login) or a key (address_keys) in each address that Inspect may call in Docker mode, or call through.
+    """What gives away the login (address_logins) or a key (address_keys) in each address that Inspect may call in Docker mode."""
+    keys = [key for name, address in environ.items() if name.endswith("_BASE_URL") for key in address_keys(address)]
+    return address_logins(environ) + keys
+
+
+def address_logins(environ: Mapping[str, str] = os.environ) -> list[str]:
+    """The login in each address that Inspect may call in Docker mode, or call through, as sent_login gives it.
 
     They are in the variables that send its calls to another address than the
     provider's own (docker_model.address_variable), and in PROXY_VARIABLES.
+    A password that sent_login gives nothing for stops a run on such an
+    address, but not one that goes through a proxy, as most are asked only to
+    connect. There it's hidden with its user, as proxy_secrets does locally.
     """
-    addresses = [value for name, value in environ.items() if name.endswith("_BASE_URL") or name in PROXY_VARIABLES]
-    return [piece for address in addresses for piece in (*sent_login(address), *address_keys(address))]
+    found = [piece for name, address in environ.items() if name.endswith("_BASE_URL") for piece in sent_login(address)]
+    for proxy in [environ[name] for name in PROXY_VARIABLES if name in environ]:
+        user, password = map(unquote, _login(proxy))
+        found += sent_login(proxy) or ([f"{user}:{password}", _basic(user, password)] if password else [])
+    return found
 
 
 def without_secrets(value: object, keyed_by_id: bool = False) -> object:

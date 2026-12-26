@@ -379,6 +379,8 @@ A user and password in a header (`Authorization: Basic …`) are kept out in the
 
 A key in the path or query of an address, in one of those variables or in your global Kilo config, is kept out as well: errors and logs say `[redacted]` in its place. Anything in a query could be a key, and so could any part of a path except a version, such as `v1`, and up to 15 characters that are only words, such as `openai`. A key under 8 characters is left out of the address, but Whitney can't find it in a reply that repeats it. If Whitney has no key for the provider, an address in a variable that could have one in it stops the run with exit code 2, since Inspect would then call it without Whitney. A key in a `--base-url` is logged with it.
 
+If your machine reaches the network through a proxy with a login (`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`), Whitney takes that login out too. A short or plain password there doesn't stop the run, but Whitney then finds it only where it's written after its user, so use a stronger one.
+
 **A provider in your global Kilo config,** such as [a company proxy](#a-company-proxy-with-its-own-models), is used in Docker as it is locally: Inspect calls its `baseURL` with its `apiKey` and `headers`, a model's own `headers` among them, and Kilo gets its models, prices and other settings, less any that could hold a key, a header or an address. That includes settings for `anthropic` or `openai` themselves. `--api-key-env` and `--base-url` win over them. These stop the run with exit code 2:
 
 - an `npm` other than `@ai-sdk/openai-compatible`, `@ai-sdk/openai` or `@ai-sdk/anthropic`, or none for a provider that isn't `openai` or `anthropic`;

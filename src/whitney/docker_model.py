@@ -131,14 +131,18 @@ def answering_model(
             that the Kilo Gateway's key can't be sent to; or `own` has no
             address, or one with a user, password or key in it; or `base_url`
             has a login in it, or an address from the environment or a header
-            has one that can't be kept out of the log, or that address could
-            have a key in it and there's none for the provider.
+            has one that can't be kept out of the log, or that no client can
+            read; or that address could have a key in it and there's none for
+            the provider.
     """
-    from whitney.agent import CUSTOM_HEADERS, ENV_REFERENCE, _secret_name, docker_secrets, may_hold_key, may_hold_login, may_hold_secret
+    from whitney.agent import (
+        CUSTOM_HEADERS, ENV_REFERENCE, _secret_name, address_logins, docker_secrets, may_hold_key, may_hold_login, may_hold_secret,
+    )  # fmt: skip
 
     provider = model.partition("/")[0]
     if provider != run_model.partition("/")[0]:
         return answering_model(model, model, None, None, own)
+    _refuse_a_proxy_that_no_client_can_read()
     key = f"{{env:{api_key_env}}}" if api_key_env else own and own.key
     address = base_url or (own and own.address)
     headers = own.headers if own else {}
@@ -161,10 +165,11 @@ def answering_model(
         if private and key is None and provider != "kilo":
             remedy = f"set {KEY_VARIABLES[provider]}" if provider in KEY_VARIABLES else f"give {provider}'s address and key in your global Kilo config"
             raise ValueError(f"{source} could have a key in its path or query, which can't be kept out of the log without a key for {provider}; {remedy}")
-        if provider == "kilo" and key is None and (private or os.environ.get(custom)):
+        to_hide = private or os.environ.get(custom) or address_logins()  # the last can be the login of a proxy that calls go through
+        if provider == "kilo" and key is None and to_hide:
             key, _ = _gateway(None, None)  # the user's Kilo login
-        if key == os.environ.get(access(model, None, None, own)["api_key_env"] or "") and not (address_variable(provider) or os.environ.get(custom)):
-            return named  # a key that can be sent as it is, to the provider itself
+        if key == os.environ.get(access(model, None, None, own)["api_key_env"] or "") and not (address_variable(provider) or to_hide):
+            return named  # a key that can be sent as it is, to the provider itself, with nothing else to keep out of the log
         return _inspects(named, key, None, secrets, source)
     key, address = filled(key), filled(address)
     anthropic = (own.format if own else BUILT_IN.get(provider)) == ANTHROPIC
@@ -254,6 +259,15 @@ def _refuse_a_login_that_would_show(headers: dict[str, str], given_in: str) -> N
             )
 
 
+def _refuse_a_proxy_that_no_client_can_read() -> None:
+    """One whose password has an unencoded `/`, `?` or `#` in it: Inspect's client takes what's before that for a port, and quotes it."""
+    from whitney.agent import PROXY_VARIABLES, may_hold_login, url_credentials
+
+    for name in PROXY_VARIABLES:
+        if may_hold_login(proxy := os.environ.get(name, "")) and not url_credentials(proxy):
+            raise ValueError(f"{name} has a password in it with a `/`, `?` or `#` that isn't encoded; write it as %2F, %3F or %23")
+
+
 def _gateway(key: str | None, base_url: str | None) -> tuple[str, str]:
     """The Kilo Gateway's key and address, given either. The rules are those of its own variables: a Kilo login only goes to Kilo.
 
@@ -282,12 +296,15 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
     Inspect logs the reply and gives it to the container. Some proxies send
     their errors as a success, so every reply is read whole and cleaned, a
     streamed one too. A secret that a stream sends in two pieces isn't found,
-    nor one in a reply in UTF-16.
+    nor one in a reply in UTF-16. The client's error for a reply that isn't
+    HTTP quotes it, as does the one for a proxy that won't connect, so those
+    are cleaned too.
 
-    A login in the address that `api` calls is a secret of the same kind
-    (agent.sent_login). It is sent as before, but taken out of the address,
-    which Inspect writes in its own record of each request. So is the path of
-    one that could have a key in it (_Sending), and all of the user's private
+    A login in the address that `api` calls, or in that of a proxy it calls
+    through, is a secret of the same kind (agent.address_logins), as is one in
+    a header. The first is sent as before, but taken out of the address, which
+    Inspect writes in its own record of each request. So is the path of one
+    that could have a key in it (_Sending), and all of the user's private
     address in the global Kilo config, which is left out of an error too.
 
     Args:
@@ -295,39 +312,38 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
         secrets: the run's others, some of which only could be a key (docker_secrets).
         source: where the address is from: a variable, GLOBAL_CONFIG, or None for one that the log names whole or the provider's own.
     """
-    from whitney.agent import _secret_name, header_logins, may_hold_key, may_hold_secret, plain_words, sent_login
+    from whitney.agent import _secret_name, address_logins, header_logins, may_hold_key, may_hold_secret, plain_words
 
     renew = api.initialize
-    login = [*sent_login(str(api.client.base_url)), *header_logins([*headers.values(), *secrets])]
+    logins = [*address_logins(), *header_logins([*headers.values(), *secrets])]
     keys = _parts([key, *(value for name, value in headers.items() if _secret_name(name))])
     others = _parts([*(value for name, value in headers.items() if may_hold_key({name: value})), *secrets])
     hidden = [secret for secret in keys + others if secret not in api.model_name]  # an address can have the model's name in it, as the log does
     private = urlsplit(str(api.client.base_url) if source == GLOBAL_CONFIG else "")
-    in_an_error = _without([*login, *hidden, private.hostname, private.path.rstrip("/")])
+    in_an_error = _without([*logins, *hidden, private.hostname, private.path.rstrip("/")])
     like_a_key = [secret for secret in hidden if not plain_words(secret) and (secret in keys or not ORDINARY.fullmatch(secret))]
-    in_an_answer = _without([*login, *like_a_key])
+    in_an_answer = _without([*logins, *like_a_key])
 
     async def clean(response) -> None:
         cleaned = in_an_error if response.is_error else in_an_answer
         response.request = response.request.extensions.get(ASKED, response.request)
-        response.extensions = response.extensions | {"reason_phrase": cleaned(response.reason_phrase.encode())}
         # A redirect is still to be followed, to where `location` says, and nothing logs that.
         headers = [(name, value if name.lower() == b"location" else cleaned(value)) for name, value in response.headers.raw]
         response.headers = type(response.headers)(headers)
+        response.extensions["reason_phrase"] = cleaned(response.reason_phrase.encode())  # what follows the status
         response._content = cleaned(await response.aread())
 
     def clean_first() -> None:
-        http = api.client._client
-        http.event_hooks["response"].insert(0, clean)  # before Inspect's own, which logs a header
-        address = api.client.base_url
+        client, address = api.client._client, api.client.base_url
+        client.event_hooks["response"].insert(0, clean)  # before Inspect's own, which logs a header and the reason
         if address.userinfo:
-            http.auth = (address.username, address.password)
+            client.auth = (address.username, address.password)
             api.client.base_url = address = address.copy_with(userinfo=b"")
         if source == GLOBAL_CONFIG:
             api.client.base_url = address.copy_with(host=TOLD_HOST, port=None, raw_path=TOLD_PATH)
         elif source and may_hold_secret(str(address)):
             api.client.base_url = address.copy_with(raw_path=TOLD_PATH)
-        http.send = _Sending(http, address, api.client.base_url, in_an_error)
+        client.send = _Sending(client, address, api.client.base_url, in_an_error)
 
     def initialize() -> None:
         renew()
@@ -342,12 +358,13 @@ class _Sending:
     """Stands in for the `send` of the HTTP client below a vendor's, whose own errors name the address it was told, and which Inspect logs.
 
     A request to `told` goes to `address`, which the vendor's client never
-    learns. An error is raised again as no more than its text, `cleaned`: the
-    one it came from isn't behind it, for a traceback to show.
+    learns. An error with something to hide is raised again as no more than
+    its text, `cleaned`: the one it came from isn't behind it, for a traceback
+    to show. Any other is raised as it was.
     """
 
-    def __init__(self, http, address, told, cleaned: Callable[[bytes], bytes]) -> None:
-        self.send, self.cookies, self.address, self.told, self.cleaned = http.send, http.cookies, address, told, cleaned
+    def __init__(self, client, address, told, cleaned: Callable[[bytes], bytes]) -> None:
+        self.send, self.cookies, self.address, self.told, self.cleaned = client.send, client.cookies, address, told, cleaned
 
     async def __call__(self, request, **options):
         from httpx2 import RequestError
@@ -355,8 +372,9 @@ class _Sending:
         try:
             return await self.send(self.addressed(request), **options)
         except RequestError as error:
-            # In no variable before it's cleaned: INSPECT_TRACEBACK_LOCALS=1 logs them.
-            failed = type(error)(self.cleaned(": ".join(dict.fromkeys(_said(error))).encode()).decode())
+            if self.told == self.address and self.cleaned(_said(error)) == _said(error):
+                raise
+            failed = type(error)(self.cleaned(_said(error)).decode())  # the text is in no variable as it was: INSPECT_TRACEBACK_LOCALS=1 logs them
         raise failed
 
     def addressed(self, request):
@@ -371,10 +389,15 @@ class _Sending:
         return type(request)(request.method, url, headers=headers, cookies=self.cookies, stream=request.stream, extensions=kept)
 
 
-def _said(error: BaseException) -> list[str]:
-    """The text of `error` and of each error behind it. httpcore2 keeps the one it wraps as an argument."""
+def _said(error: BaseException) -> bytes:
+    """The text of `error` and of each error behind it, each once."""
+    return SOCKET.sub("", ": ".join(dict.fromkeys(str(each) for each in _with_those_behind(error)))).encode()
+
+
+def _with_those_behind(error: BaseException) -> list[BaseException]:
+    """`error` and those it came from. httpcore2 keeps the one it wraps as an argument."""
     behind = [error.__cause__, *getattr(error, "exceptions", ()), *error.args]
-    return [SOCKET.sub("", str(error)), *(text for inner in behind if isinstance(inner, BaseException) for text in _said(inner))]
+    return [error, *(each for inner in behind if isinstance(inner, BaseException) for each in _with_those_behind(inner))]
 
 
 def _parts(secrets: Iterable[str | None]) -> list[str]:

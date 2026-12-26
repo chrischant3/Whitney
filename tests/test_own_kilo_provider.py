@@ -14,7 +14,6 @@ import threading
 import zipfile
 from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from socketserver import StreamRequestHandler, ThreadingTCPServer
 from types import SimpleNamespace
 from urllib.parse import quote
 
@@ -87,11 +86,16 @@ def kilo_config(tmp_path, monkeypatch):
 def proxy():
     """Answers each of the three request formats, and keeps each request's path, headers and model in `seen`. It refuses a key in `refused`, and quotes it.
 
-    A status, content type and body in `replies` are sent to the next request instead, with any more headers after them. The status can have a reason.
+    A status, content type and body in `replies` are sent to the next request instead, with any more headers after them. Bytes there are sent
+    as they are, and answer a client that asks to be connected to another server too.
     """
     seen, refused, replies = [], [], []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            seen.append(SimpleNamespace(path=self.path, headers=self.headers))
+            self.wfile.write(replies.pop(0))
+
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["content-length"])))
             seen.append(SimpleNamespace(path=self.path, headers=self.headers, model=request["model"]))
@@ -103,8 +107,12 @@ def proxy():
                 error = {"error": {"message": f"Key {quoted[0]} may not use this model (refusé)"}}
                 streamed, body = False, json.dumps(error, ensure_ascii=False).encode("latin-1")  # which isn't UTF-8
             reply = 401 if quoted else 200, "text/event-stream" if streamed else "application/json", body
-            status, content_type, body, *headers = replies.pop(0) if replies else reply
-            self.send_response(*(status if isinstance(status, tuple) else [status]))
+            reply = replies.pop(0) if replies else reply
+            if isinstance(reply, bytes):
+                self.wfile.write(reply)
+                return
+            status, content_type, body, *headers = reply
+            self.send_response(status)
             for name, value in [("content-type", content_type), ("content-length", str(len(body))), *headers]:
                 self.send_header(name, value)
             self.end_headers()
@@ -354,7 +362,7 @@ ESCAPED = AN_ODD_KEY.replace("+", r"\u002B").replace("/", r"\/").replace("=", r"
 def logged(model: str, folder, answering=None) -> str:
     """The log of a run on `model`, whose one sample makes one call."""
     answering = answering or docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
-    eval(Task(), model=answering, log_dir=str(folder / "logs"), log_format="json", display="none")
+    eval(Task(), model=answering, log_dir=str(folder / "logs"), log_format="json", display="none", max_retries=0)
     [log] = (folder / "logs").glob("*.json")
     return log.read_text()
 
@@ -1114,21 +1122,112 @@ def test_a_login_in_an_address_that_inspect_would_call_by_itself_is_refused(kilo
     assert str(refused.value) == f"{variable} has a user or password in it, which can't be kept out of the log {says}"
 
 
-def test_the_login_of_a_proxy_that_calls_go_through_is_left_out_of_its_error(kilo_config, proxy, tmp_path, monkeypatch):
+def asked_once(model: str):
+    """What answers `model`, without the client's own retries, which wait a few seconds after an answer it can't read."""
+    answering = docker_model.answering_model(model, model, None, None)
+    answering.api.client.max_retries = 0
+    return answering
+
+
+@pytest.mark.parametrize("before", ["", "HTTP/1.1 200 OK\r\n", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"], ids=["the status", "a header", "the body"])
+def test_a_login_in_a_reply_that_isnt_http_is_left_out_of_the_clients_error(at_the_proxy, proxy, tmp_path, before):
+    model = at_the_proxy("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_BASE_URL")
+    proxy.replies += [f"{before}The login {LOGIN} may not enter\r\n\r\n".encode()] * 2
+
+    log = logged(model, tmp_path, asked_once(model))
+
+    assert "team:[redacted] may not enter" in log
+    assert PASSWORD not in log
+
+
+def test_the_clients_error_for_any_other_reply_that_isnt_http_is_logged_as_it_is(at_the_proxy, proxy, tmp_path):
+    model = at_the_proxy("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_BASE_URL")
+    proxy.replies += [b"Who is there?\r\n\r\n"] * 2
+
+    log = logged(model, tmp_path, asked_once(model))
+
+    assert all(f"{client}.RemoteProtocolError: illegal status line: bytearray(b'Who is there?')" in log for client in ("httpcore2", "httpx2"))
+
+
+def test_a_login_in_the_reason_for_a_status_is_left_out_of_inspects_own_record(at_the_proxy, proxy, tmp_path, monkeypatch):
+    model = at_the_proxy("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_BASE_URL")
+    written = []
+    monkeypatch.setattr(hooks.logger, "log", lambda level, message: written.append(message))
+    proxy.replies += [f"HTTP/1.1 403 {LOGIN} may not enter\r\ncontent-length: 2\r\n\r\n{{}}".encode()] * 2
+
+    logged(model, tmp_path)
+
+    assert [line.partition('"')[2].strip() for line in written] == ['HTTP/1.1 403 team:[redacted] may not enter"'] * len(proxy.seen)
+
+
+@pytest.fixture
+def through_the_proxy(kilo_config, proxy, monkeypatch):
+    """Sends calls to other servers through the proxy, which asks for a login."""
+
+    def give(login: str) -> None:
+        for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"):
+            monkeypatch.setenv(name, with_login(proxy.url.removesuffix("/v1"), login))
+
     kilo_config()
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://llm.example.com/v1")
     for name in ("no_proxy", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
-    for name in ("http_proxy", "HTTP_PROXY"):
-        monkeypatch.setenv(name, with_login(proxy.url.removesuffix("/v1")))
-    proxy.replies += [(407, "application/json", json.dumps({"error": {"message": f"{LOGIN} may not pass"}}).encode())] * 2
+    return give
+
+
+@pytest.mark.parametrize("login, shown", [(LOGIN, "team:[redacted]"), ("team:hunter2", "[redacted]"), ("team:open%2Dsesame", "[redacted]")])
+def test_the_login_of_a_proxy_that_calls_go_through_is_left_out_of_its_error(through_the_proxy, proxy, tmp_path, monkeypatch, login, shown):
+    """A password too short or plain to be found by itself is found with its user, and doesn't stop the run."""
+    through_the_proxy(login)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llm.example.com/v1")
+    sent = login.replace("%2D", "-")
+    proxy.replies += [(407, "application/json", json.dumps({"error": {"message": f"{sent} may not pass, nor may Basic {basic(sent)}"}}).encode())] * 2
 
     log = logged("openai/gpt-5.2", tmp_path)
 
     assert proxy.seen[0].path == "http://llm.example.com/v1/responses"
-    assert "team:[redacted] may not pass" in log
+    assert proxy.seen[0].headers["proxy-authorization"] == f"Basic {basic(sent)}"
+    assert f"{shown} may not pass, nor may Basic [redacted]" in log
+    assert sent not in log and basic(sent) not in log
+
+
+def test_a_proxys_password_that_reads_like_a_date_is_left_out_of_an_answer(through_the_proxy, proxy, tmp_path, monkeypatch):
+    through_the_proxy("team:Summer-2026")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llm.example.com/v1")
+    proxy.replies += [(200, "application/json", json.dumps(ANSWERS["/v1/responses"]).replace("PONG", "Summer-2026 has expired").encode())] * 2
+
+    assert "[redacted] has expired" in logged("openai/gpt-5.2", tmp_path)
+
+
+def test_the_login_of_a_proxy_that_wont_connect_to_the_provider_is_left_out_of_the_clients_error(through_the_proxy, proxy, tmp_path):
+    """With no address of its own given, a provider is called over https, where a proxy is asked to connect."""
+    through_the_proxy(LOGIN)
+    proxy.replies += [f"HTTP/1.1 407 {LOGIN} may not pass\r\n\r\n".encode()] * 2
+
+    log = logged("openai/gpt-5.2", tmp_path, asked_once("openai/gpt-5.2"))
+
+    assert proxy.seen[0].path == "api.openai.com:443"
+    assert "407 team:[redacted] may not pass" in log
     assert PASSWORD not in log
+
+
+@pytest.mark.parametrize("name", ["HTTP_PROXY", "https_proxy", "ALL_PROXY"])
+@pytest.mark.parametrize("login", ["team:pw-Zq83/mLt92xVb", "team:pw-Zq83?mLt92xVb", "team:pw-Zq83#mLt92xVb"])
+def test_a_proxys_login_that_the_client_would_quote_part_of_stops_the_run(through_the_proxy, monkeypatch, name, login):
+    monkeypatch.setenv(name, f"http://{login}@proxy.example.com:3128")
+
+    with pytest.raises(ValueError) as refused:
+        docker_model.answering_model("openai/gpt-5.2", "openai/gpt-5.2", None, None)
+
+    assert str(refused.value) == f"{name} has a password in it with a `/`, `?` or `#` that isn't encoded; write it as %2F, %3F or %23"
+
+
+def test_a_proxy_without_a_login_leaves_the_model_to_inspect(kilo_config, monkeypatch):
+    kilo_config()
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+
+    assert docker_model.answering_model("openai/gpt-5.2", "openai/gpt-5.2", None, None) == "openai/gpt-5.2"
 
 
 @pytest.mark.parametrize("url, pieces", [
@@ -1159,6 +1258,16 @@ def test_the_record_of_either_target_is_redacted_of_the_logins_that_inspect_send
     assert run_secrets("kilo", "docker", None, environ) == [KEY, *sent]
     assert run_secrets("claude-code", "docker", None, environ) == [KEY, *sent]
     assert run_secrets("claude-code", "local", None, environ) == [KEY]  # Claude Code is given neither address
+
+
+@pytest.mark.parametrize("proxy, pieces", [
+    ("http://eve:hunter2@proxy.example.com:3128", ["eve:hunter2", basic("eve:hunter2")]),
+    ("eve:caf%C3%A9-9Zq@proxy.example.com", ["eve:café-9Zq", basic("eve:café-9Zq")]),
+    ("http://developer@proxy.example.com", []),  # a name, which a record may have anywhere
+    ("http://proxy.example.com:3128", []),
+])  # fmt: skip
+def test_a_proxys_login_is_looked_for_in_a_record_even_if_its_password_is_weak(tmp_path, proxy, pieces):
+    assert run_secrets("claude-code", "docker", None, {"HOME": str(tmp_path), "HTTPS_PROXY": proxy}) == pieces
 
 
 # --- A key in the path or query of a provider's address, which the vendors' clients write in errors of their own.
@@ -1217,16 +1326,15 @@ def all_it_writes(answering, folder, caplog, capsys, **options) -> str:
 
 
 @BY_ANY_ROUTE
-@pytest.mark.parametrize("status, reason, said, headers", [
-    (400, "Bad Request", "The prompt is no good", []),
-    (401, f"No {IN_PATH}", f"{IN_PATH} may not enter", [("x-request-id", f"/{IN_PATH}/v1-17")]),
+@pytest.mark.parametrize("status, head, said", [
+    (400, "Bad Request", "The prompt is no good"),
+    (401, f"No {IN_PATH}\r\nx-request-id: /{IN_PATH}/v1-17", f"{IN_PATH} may not enter"),
 ], ids=["quotes nothing", "quotes everything"])  # fmt: skip
-def test_a_key_in_an_addresss_path_is_sent_and_left_out_of_an_error(
-    behind_a_key, proxy, tmp_path, caplog, capsys, route, status, reason, said, headers
-):
+def test_a_key_in_an_addresss_path_is_sent_and_left_out_of_an_error(behind_a_key, proxy, tmp_path, caplog, capsys, route, status, head, said):
     model = behind_a_key(*route)
     refusal = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": said}})
-    proxy.replies += [((status, reason), "application/json", refusal.encode(), *headers)] * 2
+    head = f"HTTP/1.1 {status} {head}\r\ncontent-type: application/json\r\ncontent-length: {len(refusal)}"
+    proxy.replies += [f"{head}\r\n\r\n{refusal}".encode()] * 2
 
     written = all_it_writes(docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)), tmp_path, caplog, capsys)
 
@@ -1253,44 +1361,23 @@ def test_a_key_in_an_addresss_path_is_left_out_of_an_error_in_a_stream(behind_a_
     assert IN_PATH not in written
 
 
-@pytest.fixture
-def broken_server():
-    """Sends each caller the bytes in `reply`, or nothing until the test ends if that is None."""
-    ended, sent = threading.Event(), SimpleNamespace(reply=b"")
-
-    class Handler(StreamRequestHandler):
-        def handle(self):
-            self.request.recv(65536)
-            if sent.reply is None:
-                ended.wait(30)
-            else:
-                self.wfile.write(sent.reply)
-
-    server = ThreadingTCPServer(("127.0.0.1", 0), Handler)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
-    sent.url = f"http://127.0.0.1:{server.server_address[1]}/v1"
-    yield sent
-    ended.set()
-    server.shutdown()
-    server.server_close()
-
-
 @pytest.mark.parametrize("reply, says", [
     (b"", "Server disconnected without sending a response"),
     (f"HTTP/1.1 200 OK\r\nno colon in /{IN_PATH}/v1\r\n\r\n".encode(), "no colon in "),
     (None, "imed out"),
 ], ids=["nothing", "not HTTP", "too late"])  # fmt: skip
 @pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_THE_CONFIG[2], IN_A_VARIABLE[2]], ids=["config, chat", "config, anthropic", "anthropic"])
-def test_a_key_in_an_addresss_path_is_left_out_of_a_failed_call(behind_a_key, broken_server, tmp_path, caplog, capsys, monkeypatch, route, reply, says):
+def test_a_key_in_an_addresss_path_is_left_out_of_a_failed_call(behind_a_key, proxy, tmp_path, caplog, capsys, monkeypatch, route, reply, says):
     """The clients say little of these, but Inspect logs the traceback too, with each error behind them, and every variable if it's asked to."""
     monkeypatch.setenv("INSPECT_TRACEBACK_LOCALS", "1")
-    model = behind_a_key(*route, with_a_key(broken_server.url))
-    broken_server.reply = reply
-    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
-    answering.api.client.timeout, answering.api.client.max_retries = 0.3, 0
+    proxy.replies += [reply] * 2
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        address = f"http://127.0.0.1:{silent.getsockname()[1]}/v1" if reply is None else proxy.url
+        model = behind_a_key(*route, with_a_key(address))
+        answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+        answering.api.client.timeout, answering.api.client.max_retries = 0.3, 0
 
-    written = all_it_writes(answering, tmp_path, caplog, capsys)
+        written = all_it_writes(answering, tmp_path, caplog, capsys)
 
     assert says in written
     assert IN_PATH not in written
