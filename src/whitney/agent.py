@@ -75,6 +75,10 @@ LOCAL_ENV_PASSTHROUGH = (
 # mere read, and ask no permission. They're off unless a config turns them on (seen on 7.8.27 and 7.10.0, 2026-12-26).
 NO_PROJECT_TOOLS = json.dumps({"formatter": False, "lsp": False})
 
+# Kilo's own runtime, Bun, reads these in the folder Kilo is started in and those above it, and loads Kilo's optional
+# modules from the files they name (seen on 7.8.27 and 7.10.0, 2026-12-26). A project's could so run its code as Kilo.
+MODULE_SETTINGS = ("tsconfig.json", "jsconfig.json")
+
 # Global Kilo config files whose provider settings a local run keeps, in the
 # order later files override earlier ones. The rest of the global config
 # (instructions, MCP servers, permissions, agents) stays out of the run.
@@ -840,10 +844,16 @@ async def _run_local_process(
             "TMPDIR": own_temp(project_dir),
             "KILO_CONFIG_CONTENT": NO_PROJECT_TOOLS,
         }
-        command = _kilo_command(state, model, auto, **(named or {}))
-        run = await run_process(command, project_dir, process_env, timeout, "kilo run")
+        folder, started_in = (project_dir, Path("/")) if _has_module_settings(project_dir) else (None, project_dir)
+        command = _kilo_command(state, model, auto, **(named or {}), folder=folder)
+        run = await run_process(command, started_in, process_env, timeout, "kilo run")
     every = [value for name, value in run_env.items() if name != "KILO_CONFIG"] + home.secrets + proxy_secrets() + (secrets or [])
     return redact_run(run, every)
+
+
+def _has_module_settings(project_dir: Path) -> bool:
+    """Whether Kilo, started in `project_dir`, would read a project's or fixture's MODULE_SETTINGS."""
+    return any((folder / name).exists() for folder in (project_dir, *project_dir.parents) for name in MODULE_SETTINGS)
 
 
 def check_no_inherited_instructions(project_dir: Path, *, claude_code: bool = False) -> None:
@@ -1079,9 +1089,9 @@ def _kill_process_group(pid: int, number: int | None = None) -> None:
 
 def _kilo_command(
     state: AgentState, model: str, auto: bool, agent_name: str | None = None, command_name: str | None = None,
-    thinking: bool = False,
+    thinking: bool = False, folder: Path | None = None,
 ) -> list[str]:
-    """The `kilo run` command for the state's last message.
+    """The `kilo run` command for the state's last message, for a Kilo that works in `folder` if it's started elsewhere.
 
     `--agent NAME` and `--command NAME` go before the `--`, in the form plan
     Task 16 captured (docs/spike-findings.md, "Case 4"), and so does
@@ -1096,6 +1106,8 @@ def _kilo_command(
         command += ["--command", command_name]
     if thinking:
         command += capture.KILO_THINKING
+    if folder:
+        command += ["--dir", str(folder)]
     # "--" ends the options: without it, a prompt such as "--version" is read as one.
     return [*command, "--", state.messages[-1].text]
 

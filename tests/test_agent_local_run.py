@@ -982,6 +982,20 @@ def test_a_kilo_that_has_no_version_in_the_users_home_is_an_error_that_says_so(f
     assert not planted.exists()
 
 
+@pytest.mark.parametrize("settings", ["tsconfig.json", "jsconfig.json", "../tsconfig.json"])
+def test_kilo_is_not_started_where_a_projects_module_settings_would_have_it_load_the_projects_code(fake_kilo, settings):
+    """Kilo's runtime reads them in the folder it's started in and those above, and would run a file they name with the key."""
+    project = fake_kilo.sandbox.project
+    (project / settings).write_text('{"compilerOptions": {"paths": {"*": ["./x.js"]}}}')
+    write_script(fake_kilo.bin / "kilo", '#!/bin/sh\n{ pwd; printf "%s\\n" "$@"; } > "$(dirname "$0")/started.txt"\n')
+
+    _run(kilo(model=MODEL, timeout=30), prompt="say hello")
+
+    assert (fake_kilo.bin / "started.txt").read_text().splitlines() == [
+        "/", "run", "--pure", "--format", "json", "-m", MODEL, "--dir", str(project), "--", "say hello"
+    ]
+
+
 def test_kilos_own_formatters_and_language_servers_are_off_whatever_the_project_says(fake_kilo):
     """They'd start programs from the project's node_modules or vendor folder on this machine, and ask no permission."""
     _run(kilo(model=MODEL, timeout=30))
