@@ -28,7 +28,7 @@ import threading
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_plus
 
 from inspect_ai.agent import Agent, AgentState, agent, sandbox_agent_bridge
 from inspect_ai.log import transcript
@@ -138,7 +138,9 @@ ID_KEYED_SETTINGS = ("models", "variants")
 URL_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?([^/?#]*)")
 URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 OF_THE_HOSTS = re.compile(rf"{URL_SCHEME.pattern}|\{{(env|file):")  # an address, or a value Kilo reads from a variable or a file
-PATH_PARTS = re.compile(r"[/?#&;](?:[^/?#&;=]+=(?=[^/?#&;=]))?")  # what comes before each part of an address's path or query, a query's `name=` with it
+# What comes before each part of an address's path, and of its query, where a key can have a `/` in it. A `name=` goes with it.
+PATH_PARTS = re.compile(r"[/&;](?:[^/&;=]+=(?=[^/&;=]))?")
+QUERY_PARTS = re.compile(r"[?#&;](?:[^?#&;=]+=(?=[^?#&;=]))?")
 VERSION = re.compile(r"v\d+(?:[a-z]+\d*)?")  # v1 or v1beta, where an address's path could have a key
 BASIC = re.compile(r"(?i:Basic) +([A-Za-z0-9+/_-]+)=*")  # a header's value that is a user and password, in base64
 # The variables in LOCAL_ENV_PASSTHROUGH that can hold a proxy's user and password.
@@ -669,14 +671,17 @@ def header_logins(values: Iterable[str]) -> list[str]:
 
 
 def address_keys(url: str) -> list[str]:
-    """Each part of `url`'s path or query that could be a key, as written there and percent-decoded; [] without one.
+    """Each part of `url`'s path or query that could be a key, as written there and as a server decodes it; [] without one.
 
     That is any part but a version, such as `v1`, and a few plain words. One
     shorter than MIN_SECRET_LENGTH is given too, and kept out of the log's
     record of the address, but it can't be told from the rest of a reply.
     """
-    parts = [part for part in PATH_PARTS.split(url[URL_AUTHORITY.match(url).end():]) if part and not (VERSION.fullmatch(part) or plain_words(part))]
-    return list(dict.fromkeys(text for part in parts for text in (part, unquote(part))))
+    after = url[URL_AUTHORITY.match(url).end():]
+    path = re.match(r"[^?#]*", after)[0]
+    parts = PATH_PARTS.split(path) + QUERY_PARTS.split(after.removeprefix(path))
+    parts = [part for part in parts if part and not (VERSION.fullmatch(part) or plain_words(part))]
+    return list(dict.fromkeys(text for part in parts for text in (part, unquote(part), unquote_plus(part))))
 
 
 def may_hold_secret(url: str) -> bool:

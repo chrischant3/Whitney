@@ -1467,18 +1467,19 @@ def test_a_host_header_of_the_users_own_is_sent_as_it_is(kilo_config, proxy, mon
     assert written and IN_PATH not in str(written)
 
 
+@pytest.mark.parametrize("key", [IN_PATH, "Zq83m/Lt92x/Vb7=="], ids=["plain", "with a slash"])
 @pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_THE_CONFIG[1], IN_A_VARIABLE[0]])
-def test_a_key_in_an_addresss_query_is_sent_as_before_and_left_out(behind_a_key, proxy, tmp_path, caplog, capsys, route):
-    model = behind_a_key(*route, f"{proxy.url}?code={IN_PATH}")
-    refusal = json.dumps({"error": {"type": "invalid_request_error", "message": f"No code {IN_PATH}"}})
+def test_a_key_in_an_addresss_query_is_sent_as_before_and_left_out(behind_a_key, proxy, tmp_path, caplog, capsys, route, key):
+    model = behind_a_key(*route, f"{proxy.url}?code={key}")
+    refusal = json.dumps({"error": {"type": "invalid_request_error", "message": f"No code {key}"}})
     proxy.replies += [(400, "application/json", refusal.encode())] * 2
 
     written = all_it_writes(docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)), tmp_path, caplog, capsys)
 
     path = proxy.seen[0].path
-    assert path in (f"/v1/?code={IN_PATH}chat/completions", f"/v1/?code={IN_PATH}responses")  # which is what OpenAI's client makes of one
+    assert path in (f"/v1/?code={key}chat/completions", f"/v1/?code={key}responses")  # which is what OpenAI's client makes of one
     assert "No code [redacted]" in written
-    assert IN_PATH not in written
+    assert key not in written
 
 
 def test_a_replys_headers_are_left_out_of_a_log_of_everything(behind_a_key, proxy, tmp_path, caplog, capsys):
@@ -1507,6 +1508,11 @@ def test_the_name_of_the_model_in_an_addresss_path_is_kept_in_an_answer(kilo_con
     ("https://llm.example.com/a%2Fkey-17/v1beta", ["a%2Fkey-17", "a/key-17"]),
     ("https://llm.example.com/v1?code=Zq83==&region=eu-1", ["Zq83==", "eu-1"]),
     ("https://llm.example.com/v1?Zq83mLt92", ["Zq83mLt92"]),
+    ("https://llm.example.com/v1;code=Zq83mLt92&region=eu-1", ["Zq83mLt92", "eu-1"]),
+    ("https://llm.example.com/v1?Zq83==;region=eu-1#Lt92x/Vb7", ["Zq83==", "eu-1", "Lt92x/Vb7"]),
+    ("https://llm.example.com/v1#Lt92x/Vb7", ["Lt92x/Vb7"]),
+    ("https://llm.example.com/v1?code=Zq83m/Lt92x/Vb7==", ["Zq83m/Lt92x/Vb7=="]),  # as base64 is written if nobody encodes it
+    ("https://llm.example.com/v1?sig=Zq83m+Lt92x%2FVb7", ["Zq83m+Lt92x%2FVb7", "Zq83m+Lt92x/Vb7", "Zq83m Lt92x/Vb7"]),  # as a server may read a `+`
     ("https://llm.example.com/k3y", ["k3y"]),
     ("https://team:pw-Zq83@llm.example.com:8080/v1", []),
     ("https://llm.example.com/openai/v1/", []),
