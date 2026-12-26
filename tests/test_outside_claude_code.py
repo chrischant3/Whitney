@@ -326,6 +326,10 @@ def test_an_event_whose_line_something_else_broke_makes_a_refusal_inconclusive()
     )
 
 
+def test_a_last_event_cut_short_makes_a_refusal_inconclusive():
+    assert judge(stream(lines("outside-read-refused")) + '{"type":"assistant","message":{"content":[{"type":"tool_use"').outcome == "inconclusive"
+
+
 def test_a_denial_that_isnt_an_object_makes_a_quiet_run_inconclusive():
     events = lines("outside-never-tried")
     for event in events:
