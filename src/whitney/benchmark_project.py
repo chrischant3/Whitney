@@ -42,7 +42,7 @@ UNREADABLE_REASON = "its frontmatter can't be read, so it could set permissions 
 TAKES_AWAY = ("ask", "deny", False)
 # The files Kilo makes agents and commands of (project_files.KILO_ASSET_DIRS and KILO_WORKFLOW_DIRS), as a Mac's disk reads them.
 AGENT_FILE = re.compile(r"\.kilo(?:code)?/(?:agents?|modes?|commands?|workflows)/.*\.md", re.IGNORECASE | re.DOTALL)
-PERMISSION_SETTINGS = ("permission", "tools")  # what sets permissions, in a Kilo config and in a file's frontmatter
+PERMISSION_SETTINGS = ("permission", "permissions", "tools")  # what sets permissions, in a Kilo config and in a file's frontmatter
 # Kilo may read frontmatter that YAML refuses for what a line says, as in `description: Use it when: ...`, so Whitney then
 # reads it without what its lines say. A line that opens a block of text (| or >) stays, for the lines in the block.
 LINE_WITH_TEXT = re.compile(r"^([\w-]+):[ \t]*[^|>\s].*$", re.MULTILINE)

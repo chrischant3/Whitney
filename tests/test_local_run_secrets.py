@@ -260,9 +260,10 @@ def test_the_agent_cant_hide_what_it_did_by_writing_it_in_the_copy_of_the_login(
 CONFIG = {
     "permission": {"bash": {"cat *.key": "deny", "deploy-with-token": "ask"}, "token": "made-up-rule-0123"},
     "instructions": ["https://eve:made-up-0123@rules.example/rules.md", "https://rules.example/shared-2026.md"],
-    "indexing": {"apiKey": "made-up-index-0123"},
+    "experimental": {"speech_to_text_api_key": "made-up-index-0123"},
     "agent": {"rotate-key": {"prompt": "Rotate the key of 2026", "options": {"headers": {"Authorization": "Bearer made-up-agent-0123", "X-Team": "Platform"}}}},
     "command": {"new-token": {"template": "Make a token for 2026"}},
+    "agents": {"auth": {"system": "Look after the login of 2026"}}, "commands": {"old-token": {"template": "Drop the token of 2026"}},
 }
 AGENT_MD = """---
 description: Reviews tokens

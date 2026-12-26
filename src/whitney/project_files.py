@@ -67,15 +67,34 @@ UNSET_VARIABLE_REASON = "left out of the staged config: a run isn't given the va
 MAX_BRACE_ALTERNATIVES = 1024
 EXCLUDED_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache", ".tox"}
 SAFE_ENV_FILES = {".env.example", ".env.sample", ".env.template"}
-CONNECTION_CONFIG_KEYS = {"provider", "enabled_providers", "disabled_providers", "mcp", "plugin"}
+CONNECTION_CONFIG_KEYS = {"provider", "providers", "enabled_providers", "disabled_providers", "mcp", "plugin", "plugins"}
 # Kilo runs the `command` of an entry in either of these after an edit, on the machine running the eval, so
 # such an entry is stripped from the staged config, and named in the report. An entry without one is kept.
 COMMAND_CONFIG_KEYS = ("formatter", "lsp")
 SHELL_CONFIG_KEY = "shell"  # the program Kilo starts for each bash call, which can be any file; without it, Kilo uses the user's own
 COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the machine running the eval"
+# What else a staged Kilo config can hold: the settings of Kilo 7.8.28 and 7.11.3 (read in both, 2026-12-26) that neither start a program,
+# connect to anything nor reach past the run, under both the older and the newer of their names. Any other is left out of a project's and
+# named, since a later Kilo could have one that does. `permissions` stays: Kilo skips a config that has it, and so it does in a run.
+STAGED_CONFIG_KEYS = {
+    "$schema", "agent", "agents", "attachment", "attachments", "auto_collapse_reasoning", "autoshare", "autoupdate", "code_edit_display",
+    "command", "commands", "commit_message", "compaction", "console", "default_agent", "experimental", "formatter",
+    "hide_prompt_training_models", "instructions", "keybinds", "layout", "logLevel", "lsp", "mcp_tool_display", "media", "memory_model",
+    "mode", "model", "permission", "permissions", "privacy_mode", "reasoning_display", "sandbox", "share", "shared_agent_board", "skills",
+    "small_model", "snapshot", "snapshots", "subagent_depth", "subagent_model", "subagent_variant", "subagent_variant_overrides",
+    "terminal_command_display", "theme", "tool_output", "tools", "tui", "username", "watcher", "web_search",
+}  # fmt: skip
+INDEXING_KEY = "indexing"
+INDEXING_REASON = "left out of the staged config: Kilo would send the project's files, and could send your key, to the server it names"
+REACHING_CONFIG_KEYS = (INDEXING_KEY, "server", "remote_control", "enterprise", "retention")  # the last is for every session on the machine
+UNKNOWN_SETTING_REASON = "left out of the staged config: it isn't a setting that Whitney knows to stay inside a run"
 TURNED_OFF_REASON = "off in a local run: it has Kilo start programs from the project's folders without asking"
 # Kilo 7.10.0 also takes the settings in these (`kilo debug config`). Whitney stages neither from a project, so only a fixture can bring one.
 OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)) for ending in ("jsonc", "json"))
+# Kilo 7.8.28 and 7.11.3 also read a config.json in these folders, but use only these settings of it (seen 2026-12-26). It is an ordinary name
+# for a file of the project's own, so one without them is a file like any other.
+PLAIN_CONFIG_PATHS = tuple(f"{folder}config.json" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)))
+PLAIN_CONFIG_KEYS = ("plugin", "plugins", *REFERENCE_KEYS, "__proto__")
 KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DIRS)
 KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
 KILO_SETTINGS_REASON = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
@@ -97,10 +116,10 @@ REFERENCE_START = re.compile(r"\{(?:env|file):")
 VARIABLE = re.compile(r"\{env:([^}]*)\}")
 VARIABLE_START = re.compile(r"\{env:(\w*)")
 FILE_PATH = re.compile(r"\{file:([^}]*)")
-TEXT_SETTINGS = ("prompt", "template", "description")  # of an agent, a mode or a command: words for the model, so not a key
+TEXT_SETTINGS = ("prompt", "system", "template", "description")  # of an agent, a mode or a command: words for the model, so not a key
 DISGUISED_KEY = re.compile(rf"{REFERENCE_START.pattern}|^__proto__$")
 KILO_PERMISSION = "permission"
-AGENT_SECTIONS = ("agent", "mode", "command")  # the sections of a Kilo config whose entries can have permissions of their own
+AGENT_SECTIONS = ("agent", "agents", "mode", "command", "commands")  # the sections of a Kilo config whose entries can have permissions of their own
 VERSION_FILE_REASON = "it names a program that a version manager could run on the machine running the eval"  # both targets
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
@@ -338,6 +357,9 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             del config[SHELL_CONFIG_KEY]
             left_out.append((f"{relative}: {SHELL_CONFIG_KEY}", COMMAND_CONFIG_REASON))
         _refuse_references(relative, config)
+        for key in config.keys() - STAGED_CONFIG_KEYS:
+            del config[key]
+            left_out.append((f"{relative}: {key}", INDEXING_REASON if key == INDEXING_KEY else UNKNOWN_SETTING_REASON))
         left_out += [(f"{relative}: {name}", UNSET_VARIABLE_REASON) for name in _strip_unset_allows(config)]
         for named, in_text in _files_named(relative, config):
             named_files[named] = in_text or named_files.get(named, False)
@@ -366,6 +388,9 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
     for relative in [name for name, text in files.items() if names_a_program(name, text)]:
         del files[relative]
         left_out.append((relative, VERSION_FILE_REASON))
+    for relative in [name for name, text in files.items() if name.casefold() in PLAIN_CONFIG_PATHS and reaches_the_host(name, text)]:
+        del files[relative]
+        left_out.append((relative, KILO_SETTINGS_REASON))
     return files, sorted(set(left_out))
 
 
@@ -503,6 +528,8 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
         return ["code"]
     if name in KILO_MCP_FILES:
         return ["MCP servers"]
+    if name in PLAIN_CONFIG_PATHS:
+        return _in_a_plain_config(text)
     if name not in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS, CLAUDE_SETTINGS):
         return []
     try:
@@ -524,8 +551,24 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
         for key, setting in other_settings.items() for string in keys_and_strings(setting)[1] for variable in VARIABLE_START.findall(string)
     ]
     loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text) else []
-    found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS or key in (*REFERENCE_KEYS, SHELL_CONFIG_KEY)), *paths, *_fetches(config), *commands, *disguised, *variables, *loose]
+    reaching = {*CONNECTION_CONFIG_KEYS, *REFERENCE_KEYS, SHELL_CONFIG_KEY, *REACHING_CONFIG_KEYS}
+    # One that Whitney doesn't know could be a later Kilo's. A number, true, false or one plain word names no server, nor a file to run.
+    unknown = [
+        f"`{key}`, a setting that Whitney doesn't know" for key, setting in config.items()
+        if key not in reaching | STAGED_CONFIG_KEYS and key not in disguised
+        and any(string != setting or re.search(r"\W", string) for string in keys_and_strings(setting)[1])
+    ]
+    found = [*(key for key in config if key in reaching), *paths, *_fetches(config), *commands, *disguised, *variables, *loose, *unknown]
     return list(dict.fromkeys(found))
+
+
+def _in_a_plain_config(text: str) -> list[str]:
+    """Which of PLAIN_CONFIG_KEYS a config.json sets, or that it could: one that Whitney can't parse but Kilo might is judged by its words."""
+    try:
+        config = parse_jsonc(text)
+    except (ValueError, RecursionError):
+        return ["settings that aren't JSON"] if re.search(r"plugin|reference|__proto__|\\u", text) else []
+    return [key for key in PLAIN_CONFIG_KEYS if config.get(key)] if isinstance(config, dict) else []
 
 
 def approves_everything(permissions) -> bool:

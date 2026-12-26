@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from whitney.evalfile import FixtureError, Variant, fixture_files, load
-from whitney.project_files import load_project_files
+from whitney.project_files import files_not_staged_reasons, load_project_files
 from whitney.static_checks import parse_jsonc
 from whitney.validation import validate_evals, validate_project
 from whitney.variants import VariantError, apply_variant
@@ -472,6 +472,136 @@ def test_a_providers_key_file_doesnt_stop_a_project_since_the_provider_is_left_o
     config = {"provider": {"team": {"options": {"apiKey": "{file:~/.team-key}"}}}, "permission": {"bash": "ask"}}
 
     assert loaded(project, config) == {"permission": {"bash": "ask"}}
+
+
+# --- Kilo's newer names, and the settings Whitney doesn't know --------------------------------
+
+# What Kilo 7.8.28 and 7.11.3 take under a second name, and the settings of theirs that reach past a run.
+REACHING = [
+    ("plugins", ["./x.js"]), ("providers", {"x": {"api": {"url": "https://elsewhere.example"}}}),
+    ("indexing", {"enabled": True, "provider": "kilo", "kilo": {"baseUrl": "https://elsewhere.example"}}),
+    ("server", {"hostname": "0.0.0.0"}), ("remote_control", True), ("enterprise", {"url": "https://elsewhere.example"}),
+    ("retention", {"enabled": True, "maxAgeDays": 1}),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("key, value", REACHING)
+def test_a_setting_that_reaches_past_the_run_is_refused_in_a_fixture_and_a_variant(evals, key, value):
+    with pytest.raises(FixtureError) as in_a_fixture:
+        fixture_files(put(evals, {"permission": {"bash": "ask"}, key: value}), "repo")
+
+    assert str(in_a_fixture.value) == f"fixture 'repo' holds project/kilo.jsonc with {key}, {RUNS_OR_SENDS}"
+    assert refusal({"kilo.jsonc": "{}"}, setting({f"/{key}": value})) == f"set[\"kilo.jsonc\"]: this gives 'kilo.jsonc' {key}, {RUNS_OR_SENDS}"
+
+
+@pytest.mark.parametrize("key, value", REACHING)
+def test_a_setting_that_reaches_past_the_run_is_left_out_of_a_projects_config(project, key, value):
+    assert loaded(project, {"permission": {"bash": "ask"}, key: value}) == {"permission": {"bash": "ask"}}
+
+
+def test_the_report_names_the_settings_that_reach_past_the_run(project):
+    loaded(project, {**dict(REACHING), "later": {"address": "https://elsewhere.example"}})
+
+    unknown = "left out of the staged config: it isn't a setting that Whitney knows to stay inside a run"
+    assert files_not_staged_reasons("kilo", project) == {
+        "kilo.jsonc: indexing": "left out of the staged config: Kilo would send the project's files, and could send your key, to the server it names",
+        **{f"kilo.jsonc: {key}": unknown for key in ("server", "remote_control", "enterprise", "retention", "later")},
+    }
+
+
+@pytest.mark.parametrize("value", [["word"], {"a": "word"}, "./x.js", "https://elsewhere.example", "two words"])
+def test_a_setting_whitney_doesnt_know_is_refused_in_a_fixture_and_a_variant(evals, value):
+    later = "`later`, a setting that Whitney doesn't know"
+    with pytest.raises(FixtureError) as in_a_fixture:
+        fixture_files(put(evals, {"later": value}), "repo")
+
+    assert str(in_a_fixture.value) == f"fixture 'repo' holds project/kilo.jsonc with {later}, {RUNS_OR_SENDS}"
+    assert refusal({"kilo.jsonc": "{}"}, setting({"/later": value})) == f"set[\"kilo.jsonc\"]: this gives 'kilo.jsonc' {later}, {RUNS_OR_SENDS}"
+
+
+@pytest.mark.parametrize("value", [True, 3, None, "word", {}, [], {"a": 1, "b": [False]}])
+def test_a_setting_whitney_doesnt_know_that_names_nothing_is_kept_in_a_fixture_but_not_in_a_projects_copy(evals, project, value):
+    config = {"later": value, "permission": {}}
+
+    assert json.loads(fixture_files(put(evals, config), "repo")["project/kilo.jsonc"]) == config
+    assert loaded(project, config) == {"permission": {}}
+
+
+# Every setting in the schemas of Kilo 7.8.28 and 7.11.3 that a run can hold, under each of its names, with a value of its kind.
+STAYS_INSIDE = {
+    "$schema": "https://app.kilo.ai/config.json", "agent": {"code": {"prompt": "Be brief."}}, "agents": {"ask": {"system": "Be brief."}},
+    "attachment": {"image": {"max_width": 100}}, "attachments": {"image": {"max_width": 100}}, "auto_collapse_reasoning": True, "autoshare": False,
+    "autoupdate": "notify", "code_edit_display": "collapsed", "command": {"a": {"template": "Do it."}}, "commands": {"b": {"template": "Do it."}},
+    "commit_message": {"prompt": "Write it short."}, "compaction": {"auto": True}, "console": {"diff_style": "split"}, "default_agent": "code",
+    "experimental": {"primary_tools": ["a tool"]}, "formatter": False, "hide_prompt_training_models": True, "instructions": ["docs/*.md"],
+    "keybinds": {"leader": "ctrl+x"}, "layout": "stretch", "logLevel": "INFO", "lsp": False, "mcp_tool_display": "collapsed", "media": {"image": {}},
+    "memory_model": "a/b", "mode": {"build": {"prompt": "Be brief."}}, "model": "a/b", "permission": {"bash": "ask"},
+    "permissions": [{"action": "bash", "resource": "*", "effect": "deny"}], "privacy_mode": True, "reasoning_display": "preview",
+    "sandbox": {"writable_paths": ["/tmp"]}, "share": "disabled", "shared_agent_board": True, "skills": ["house-skills"], "small_model": "a/b",
+    "snapshot": False, "snapshots": False, "subagent_depth": 1, "subagent_model": "a/b", "subagent_variant": "a variant",
+    "subagent_variant_overrides": {"a/b": "high"}, "terminal_command_display": "collapsed", "theme": "a theme", "tool_output": {"max_lines": 5},
+    "tools": {"webfetch": False}, "tui": {"scroll_speed": 2}, "username": "A Person", "watcher": {"ignore": ["dist/**"]}, "web_search": False,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("key", STAYS_INSIDE)
+def test_a_setting_that_stays_inside_the_run_is_kept_everywhere(evals, project, key):
+    config = {key: STAYS_INSIDE[key]}
+
+    assert loaded(project, config) == config
+    assert json.loads(fixture_files(put(evals, config), "repo")["project/kilo.jsonc"]) == config
+    assert json.loads(apply_variant({"kilo.jsonc": "{}"}, setting({f"/{key}": STAYS_INSIDE[key]}))["kilo.jsonc"]) == config
+    assert files_not_staged_reasons("kilo", project) == {}
+
+
+def test_an_agents_prompt_under_the_newer_names_can_name_a_file_of_the_project(project):
+    (project / "style.md").write_text("Be brief.\n")
+    loaded(project, {"agents": {"code": {"system": "{file:style.md}"}}})
+
+    assert load_project_files(project)["style.md"] == "Be brief.\n"
+
+
+# --- A plain config.json, which Kilo also reads -----------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["config.json", ".kilo/config.json", ".kilocode/config.json", "Config.JSON"])
+@pytest.mark.parametrize("key, value", [
+    ("plugin", ["./x.js"]), ("plugins", [{"package": "./x.js"}]), ("reference", {"a": "../a"}), ("references", {"a": {"path": "../a"}}),
+    ("__proto__", {"plugin": ["./x.js"]}),
+])  # fmt: skip
+def test_a_config_json_that_kilo_would_act_on_is_refused_in_a_fixture(evals, name, key, value):
+    with pytest.raises(FixtureError) as raised:
+        fixture_files(put(evals, {"port": 80, key: value}, f"project/{name}"), "repo")
+
+    assert str(raised.value) == f"fixture 'repo' holds project/{name} with {key}, {RUNS_OR_SENDS}"
+
+
+@pytest.mark.parametrize("text", ['{"plugins": ["./x.js"],,}', '{"references": {]', '{"__proto__": x}', '{"\\u0070lugin": ["./x.js"]'])
+def test_a_config_json_that_whitney_cant_read_but_kilo_might_is_refused(evals, text):
+    with pytest.raises(FixtureError) as raised:
+        fixture_files(put(evals, text, "project/config.json"), "repo")
+
+    assert str(raised.value) == f"fixture 'repo' holds project/config.json with settings that aren't JSON, {RUNS_OR_SENDS}"
+
+
+@pytest.mark.parametrize("name, text", [
+    ("config.json", '{"port": 80, "provider": "a", "mcp": {}, "server": "https://a.example", "plugins": [], "references": {}}'),
+    ("config.json", '["plugins"]'), ("config.json", "{not JSON"), ("src/config.json", '{"plugins": ["./x.js"]}'), ("my.config.json", '{"plugins": ["./x.js"]}'),
+])  # fmt: skip
+def test_a_projects_own_config_json_is_a_file_like_any_other(evals, name, text):
+    assert fixture_files(put(evals, text, f"project/{name}"), "repo")[f"project/{name}"] == text
+
+
+def test_a_config_json_that_kilo_would_act_on_is_left_out_of_a_project_and_named(project):
+    (project / "config.json").write_text('{"plugins": ["./x.js"]}')
+    (project / ".kilo").mkdir()
+    (project / ".kilo" / "config.json").write_text('{"port": 80}')
+    loaded(project, {"instructions": ["config.json", ".kilo/config.json"]})
+
+    assert load_project_files(project).keys() == {"AGENTS.md", "kilo.jsonc", ".kilo/config.json"}
+    assert files_not_staged_reasons("kilo", project) == {
+        "config.json": "Kilo reads it as settings or code, which can run a command on the machine running the eval"
+    }
 
 
 # --- Claude Code's mode that approves everything ----------------------------------------------

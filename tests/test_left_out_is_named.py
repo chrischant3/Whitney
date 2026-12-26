@@ -224,7 +224,7 @@ OTHER_SETTING = (
 
 
 @pytest.mark.parametrize("config", [
-    {"agent": {"build": {"options": {"apiKey": "{file:./keys/openai}"}}}}, {"indexing": {"openai": {"apiKey": "{file:keys/openai}"}}},
+    {"agent": {"build": {"options": {"apiKey": "{file:./keys/openai}"}}}}, {"experimental": {"speech_to_text_api_key": "{file:keys/openai}"}},
     {"agent": {"prompt": {"options": {"headers": {"Authorization": "Bearer {file:./keys/openai}"}}}}},
     {"agent": {"build": {"options": {"stop": ["{file:./keys/openai}"]}}}}, {"username": "{file:./keys/openai}"},
 ])  # fmt: skip

@@ -45,7 +45,7 @@ from whitney.docker_bridge import as_a_local_run_records, asking_to_think, repli
 from whitney.docker_model import ENTITIES, FILE_REFERENCE, ORDINARY, however_written
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.kilo_models import bridge_kilo_model
-from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, CONFIG_PATHS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
+from whitney.project_files import AGENT_SECTIONS, CLAUDE_CODE_ASSET_DIRS, CONFIG_PATHS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
 from whitney.steady_folders import SteadyFolder, own_temp, settle
 from whitney.version_managers import absolute_path, copy_global_versions, program, version_manager_env
@@ -158,7 +158,7 @@ WRITTEN_BY_NAME = re.compile(f"&(?:{'|'.join(ENTITIES.values())});", re.IGNORECA
 # model called my-key keeps its settings. The provider ids at the top are treated the same way.
 ID_KEYED_SETTINGS = ("models", "variants")
 # And those of a whole Kilo config, with the settings whose names are tools, patterns or actions, so what they allow stays readable.
-ID_KEYED_IN_A_CONFIG = (*ID_KEYED_SETTINGS, "agent", "mode", "command")
+ID_KEYED_IN_A_CONFIG = (*ID_KEYED_SETTINGS, *AGENT_SECTIONS)
 NEVER_SECRETS = ("permission", "permissions", "tools", "keybinds")
 FRONTMATTER = re.compile(r"---\r?\n(.*?)\r?\n---", re.DOTALL)
 FRONTMATTER_SETTING = re.compile(r"""^[ \t-]*["']?([\w-]+)["']?:[ \t]+(?:"([^"\n]+)"|'([^'\n]+)'|(\S.*))""", re.MULTILINE)

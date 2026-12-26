@@ -118,13 +118,20 @@ def test_one_action_for_every_tool_is_left_out_if_it_allows(load, tmp_path):
     assert staged_config(load, tmp_path, {"permission": "ask"}) == ({"permission": "ask"}, [])
 
 
+def test_kilos_newer_list_of_rules_is_left_out(load, tmp_path):
+    rules = [{"action": "bash", "resource": "*", "effect": "allow"}]
+    config, left_out = staged_config(load, tmp_path, {"permissions": rules, "agents": {"a": {"permissions": rules, "system": "Be brief."}}})
+    assert config == {"agents": {"a": {"system": "Be brief."}}}
+    assert left_out == ["permissions", "agents.a.permissions"]
+
+
 def test_the_older_tools_setting_can_only_switch_a_tool_off(load, tmp_path):
     config, left_out = staged_config(load, tmp_path, {"tools": {"bash": True, "webfetch": False, "*": True}})
     assert config == {"tools": {"webfetch": False}}
     assert left_out == ["tools.bash", "tools.*"]
 
 
-@pytest.mark.parametrize("section", ["agent", "mode", "command"])
+@pytest.mark.parametrize("section", ["agent", "agents", "mode", "command", "commands"])
 def test_an_agent_of_the_config_cant_allow_more_than_the_eval_does(load, tmp_path, section):
     # Its own rules come after the config's, whichever of them the project has.
     agents = {
