@@ -149,3 +149,84 @@ def test_a_variable_a_run_is_given_only_if_it_is_set_counts_when_it_is(project, 
 
     monkeypatch.setenv("LC_ALL", "")
     assert staged_config(project, config) == {"permission": {"external_directory": {"{env:PYENV_ROOT}/**": "allow"}}}
+
+
+SECRET = "its name looks like a key's or a login's, and a staged file is copied into the run's log"
+SETTINGS = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
+NAMED = "the Kilo config names it, but "
+LINKED = NAMED + "it is a symlink, or inside a symlinked folder, and nothing is staged through a link"
+
+
+def with_prompt(project: Path, reference: str, config: str = "kilo.jsonc") -> dict[str, str]:
+    (project / config).parent.mkdir(exist_ok=True)
+    (project / config).write_text(json.dumps({"agent": {"build": {"prompt": f"Be brief. {{file:{reference}}}"}}}))
+    return load_project_files_for("kilo", project)
+
+
+@pytest.mark.parametrize("config, reference, name", [
+    ("kilo.jsonc", "./prompts/build.txt", "prompts/build.txt"), ("kilo.jsonc", " docs/../src/app.py ", "src/app.py"),
+    (".kilo/kilo.jsonc", "../prompts/build.txt", "prompts/build.txt"), (".kilo/kilo.jsonc", "prompts/build.txt", ".kilo/prompts/build.txt"),
+    ("kilo.jsonc", "./secrets.md", "secrets.md"),
+])  # fmt: skip
+def test_a_prompt_file_the_config_names_is_staged(project, config, reference, name):
+    put(project, name, "prompts/other.txt")
+
+    staged = with_prompt(project, reference, config)
+
+    assert staged[name] == "made up\n"
+    assert staged.keys() == {"CLAUDE.md", "kilo.jsonc", config, name}
+    assert files_not_staged("kilo", project) == []
+
+
+def test_a_file_named_in_a_permission_pattern_is_staged_too(project):
+    put(project, "root.txt")
+    staged_config(project, {"permission": {"external_directory": {"{file:./root.txt}/**": "deny"}}})
+
+    assert load_project_files_for("kilo", project)["root.txt"] == "made up\n"
+
+
+@pytest.mark.parametrize("name, reason", [
+    ("prompts/credentials.json", SECRET), (".kilo/mcp.json", SETTINGS), (".kilo/plugin/x.js", SETTINGS), ("opencode.json", SETTINGS),
+    (".git/config", NAMED + "it is inside .git/, which is never staged"), ("a/Node_Modules/x.md", NAMED + "it is inside Node_Modules/, which is never staged"),
+    ("prompts/.env", NAMED + ".env files are never staged, except .env.example, .env.sample and .env.template"),
+    ("evals/x.md", NAMED + "it is under the evals path, whose files are never staged"),
+    ("prompts/\u00fcber.md", "the staged config writes its name with an escape, such as \\u00fc, which Kilo doesn't read in a path"),
+])  # fmt: skip
+def test_a_file_the_config_names_that_cant_be_staged_is_named(project, name, reason):
+    put(project, name)
+    staged = with_prompt(project, f"./{name}")
+
+    assert load_project_files_for("kilo", project, evals_path=project / "evals").keys() == {"CLAUDE.md", "kilo.jsonc"}
+    assert files_not_staged_reasons("kilo", project, evals_path=project / "evals") == {name: reason}
+    assert f"{{file:./{name}}}" in json.loads(staged["kilo.jsonc"])["agent"]["build"]["prompt"]
+
+
+def test_a_file_the_config_names_that_isnt_there_or_isnt_text_is_named(project):
+    (project / "logo.png").write_bytes(b"\x89PNG\xff")
+    link(project, "prompts/linked.md", "rules.md")
+    link(project, "team", "rules")
+
+    for name, reason in {
+        "prompts/gone.md": NAMED + "the project has no such file", "x" * 300: NAMED + "the project has no such file",
+        "prompts": NAMED + "it is a folder, not a file", "logo.png": "not UTF-8 text",
+        "prompts/linked.md": LINKED, "team/one.md": LINKED,
+    }.items():  # fmt: skip
+        assert with_prompt(project, name).keys() == {"CLAUDE.md", "kilo.jsonc"}
+        assert files_not_staged_reasons("kilo", project) == {name: reason}
+
+
+def test_a_file_the_config_names_that_is_left_out_already_is_named_once(project):
+    put(project, ".kilo/agents/token.txt")
+    link(project, ".kilo/agents/linked.md", "rules.md")
+
+    for name, reason in {".kilo/agents/token.txt": SECRET, ".kilo/agents/linked.md": LINK}.items():
+        with_prompt(project, name)
+        assert files_not_staged("kilo", project) == [".kilo/agents/linked.md", ".kilo/agents/token.txt"]
+        assert files_not_staged_reasons("kilo", project)[name] == reason
+
+
+def test_a_config_that_names_itself_is_staged_without_what_is_left_out_of_it(project):
+    config = {"agent": {"build": {"prompt": "{file:./kilo.jsonc}"}}}
+
+    assert staged_config(project, config | {"mcp": {"x": {"type": "local", "command": ["./x"]}}}) == config
+    assert files_not_staged("kilo", project) == []

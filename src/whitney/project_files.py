@@ -69,6 +69,7 @@ OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(
 KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DIRS)
 KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
 KILO_SETTINGS_REASON = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
+ESCAPED_PATH_REASON = "the staged config writes its name with an escape, such as \\u00fc, which Kilo doesn't read in a path"
 RUNS_OR_SENDS = "which the harness could use to run commands on this machine, or to send your key elsewhere"  # why unsafe_settings refuses a setting
 READS_OUTSIDE = "naming a path outside the project, so the harness could send one of this machine's files to the model; use a path inside it"
 # Kilo puts a variable's value in place of {env:NAME}, or nothing if it isn't set, and a file's text in place of
@@ -293,7 +294,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             files[relative] = (root / relative).read_text(encoding="utf-8")
         except UnicodeDecodeError:
             left_out.append((relative, NOT_UTF8_REASON))
-    instruction_patterns = set()
+    instruction_patterns, named_files = set(), set()
     for relative in config_paths:
         config = parse_jsonc(files[relative])
         if not isinstance(config, dict):
@@ -311,6 +312,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             left_out += [(f"{relative}: {key}.{name}", COMMAND_CONFIG_REASON) for name in _strip_commands(config, key)]
         _refuse_references(relative, config)
         left_out += [(f"{relative}: {name}", UNSET_VARIABLE_REASON) for name in _strip_unset_allows(config)]
+        named_files.update(_files_named(relative, config))
         files[relative] = json.dumps(config, indent=2)
 
     for pattern in sorted(instruction_patterns):
@@ -327,8 +329,32 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
                 left_out.append((relative, KILO_SETTINGS_REASON))
             else:
                 files[relative] = _read_text(match)
+    for relative in named_files - files.keys() - {name for name, _ in left_out}:
+        if reason := _named_file_reason(root, relative, evals):
+            left_out.append((relative, reason))
+        else:
+            files[relative] = _read_text(root / relative)
 
     return files, sorted(set(left_out))
+
+
+def _files_named(relative: str, config: dict) -> set[str]:
+    """The files in the project that the Kilo config `relative` names with {file:path}. Kilo takes the path from the config's own folder."""
+    paths = [path.strip() for strings in keys_and_strings(config) for string in strings for path in FILE_PATH.findall(string)]
+    return {posixpath.normpath(posixpath.join(posixpath.dirname(relative), path)) for path in paths}
+
+
+def _named_file_reason(root: Path, relative: str, evals: "_EvalsFolder | None") -> str | None:
+    """Why a file that a Kilo config names with {file:path} can't be staged, or None if it can."""
+    if reason := _unsafe_to_stage(root, relative, evals):
+        return f"the Kilo config names it, but {reason}"
+    if _is_secret_asset(relative):
+        return SECRET_IMPORT_REASON
+    if _is_kilo_settings_or_code(relative):
+        return KILO_SETTINGS_REASON
+    if json.dumps(relative) != f'"{relative}"':
+        return ESCAPED_PATH_REASON
+    return NOT_UTF8_REASON if _utf8_or_none(root / relative) is None else None
 
 
 def _refuse_references(relative: str, config: dict) -> None:
@@ -1215,20 +1241,8 @@ def not_staged_reason(
         return None
     if relative.startswith("~") or path.is_absolute() or ".." in path.parts:
         return "it isn't a path inside the project"
-    full = root / relative
-    if not _is_present(full):
-        return "the project has no such file"
-    if _under(full, _evals_folder(evals_path)):
-        return "it is under the evals path, whose files are never staged"
-    if _linked_below(root, full):
-        return "it is a symlink, or inside a symlinked folder, and nothing is staged through a link"
-    if not full.is_file():
-        return "it is a folder, not a file"
-    excluded = next((part for part in path.parts if part in EXCLUDED_DIRS), None)
-    if excluded:
-        return f"it is inside {excluded}/, which is never staged"
-    if not _is_safe_file(full):
-        return f".env files are never staged, except {', '.join(sorted(SAFE_ENV_FILES)[:-1])} and {sorted(SAFE_ENV_FILES)[-1]}"
+    if reason := _unsafe_to_stage(root, relative, _evals_folder(evals_path)):
+        return reason
     if target == "claude-code":
         reasons = files_not_staged_reasons(target, root)  # a file under the evals path was answered above
         if relative in reasons:
@@ -1248,6 +1262,25 @@ def not_staged_reason(
         "asset, rules and workflows folders, .claude/skills/, .agents/skills/, .kilocodemodes, the legacy "
         ".kilocoderules files, and files an instructions pattern matches"
     )
+
+
+def _unsafe_to_stage(root: Path, relative: str, evals: "_EvalsFolder | None") -> str | None:
+    """Why no loader stages `relative`, a path inside the project, whatever names it; None if one may."""
+    full = root / relative
+    if not _is_present(full):
+        return "the project has no such file"
+    if _under(full, evals):
+        return "it is under the evals path, whose files are never staged"
+    if _linked_below(root, full):
+        return "it is a symlink, or inside a symlinked folder, and nothing is staged through a link"
+    if not full.is_file():
+        return "it is a folder, not a file"
+    excluded = next((part for part in PurePosixPath(relative).parts if part.casefold() in EXCLUDED_DIRS), None)  # .GIT is .git to a Mac's disk
+    if excluded:
+        return f"it is inside {excluded}/, which is never staged"
+    if not _is_safe_file(full):
+        return f".env files are never staged, except {', '.join(sorted(SAFE_ENV_FILES)[:-1])} and {sorted(SAFE_ENV_FILES)[-1]}"
+    return None
 
 
 def set_external_directory(files: dict[str, str], action: str) -> dict[str, str]:
@@ -1427,7 +1460,7 @@ def _is_kilo_file(root: Path, relative: str, evals) -> bool:
 
 
 def _is_present(path: Path) -> bool:
-    return path.is_symlink() or path.exists()  # a broken link is still named
+    return os.path.lexists(path)  # a broken link is still named, and a name too long for the disk is one that isn't there
 
 
 def _not_staged(target: str, project_dir: Path, evals_path: Path | None) -> tuple[list[str], dict[str, str]]:
