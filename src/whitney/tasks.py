@@ -53,6 +53,7 @@ from whitney.agent import (
     other_secrets,
     project_secrets,
     redact,
+    redact_entries,
 )
 from whitney.checks import OUTCOMES, CheckSpec, Evidence, FolderSnapshot, Verdict, combine, registry
 from whitney.checks.skills import was_used
@@ -143,8 +144,8 @@ def _default_overlays(left_out: tuple[str, ...]) -> dict[str, dict]:
 _BEFORE_SNAPSHOTS: dict[str, dict[str, FolderSnapshot]] = {}
 # Each sample's repository as its setup left it, by sample uuid, if a check of its scenario needs git. Kept and dropped as the snapshots are.
 _SETUP_REPOSITORIES: dict[str, RepositoryMark] = {}
-# What each sample's harness printed, before its secrets were taken out (agent.AS_IT_RAN), by sample uuid. Kept and dropped as the snapshots are.
-_AS_THEY_RAN: dict[str, dict[str, str]] = {}
+# Each sample's run record before its secrets were taken out (agent.AS_IT_RAN), by sample uuid. Kept and dropped as the snapshots are.
+_AS_THEY_RAN: dict[str, dict] = {}
 # A snapshot of over half this much text keeps only its hashes and sizes if its text would take the total held
 # past it, so a check can still see what changed but can't read it. A smaller one always keeps its text, so that
 # its verdict doesn't depend on what else is running. The total can therefore pass this: 1 GB with eight at once.
@@ -762,8 +763,8 @@ def _before_snapshots(
 ):
     """The task's setup step: snapshot each sample's watched folders after its setup script, before the agent runs.
 
-    It also has the agent keep what its run printed for the checks (AS_IT_RAN),
-    and records the branch the setup left the project on, in the
+    It also has the agent keep its run's record as it was for the scorer
+    (AS_IT_RAN), and records the branch the setup left the project on, in the
     sample's metadata, beside initial_commits. A sample whose checks read the
     git history has its repository marked too (evidence.repository_mark).
 
@@ -875,12 +876,13 @@ def _checks_scorer(
                 default_branch=state.metadata.get("default_branch"), before=_BEFORE_SNAPSHOTS.pop(state.uuid, {}), secrets=secrets,
                 repository=_SETUP_REPOSITORIES.pop(state.uuid, None),
             )
-            as_it_ran = replace(found, **_AS_THEY_RAN.pop(state.uuid, {}))
-            verdicts = [(spec, _verdict(spec, params, found, as_it_ran)) for spec, params in checks]
+            as_it_ran = _AS_THEY_RAN.pop(state.uuid, None) or run
+            printed = replace(found, events=as_it_ran.get("events", ""), stderr=as_it_ran.get("stderr", ""))
+            verdicts = [(spec, _verdict(spec, params, found, printed)) for spec, params in checks]
             option = (chosen or {}).get(str(state.sample_id))
-            verdicts = _without_the_named_agent(verdicts, option, run)
-            refused = refusals.refused(target, asked_for, run) if asked_for else None
-            return _scenario_score(verdicts, labels, metrics, run, secrets, under_test=under_test, option=option, refused=refused)
+            verdicts = _without_the_named_agent(verdicts, option, as_it_ran)
+            refused = refusals.refused(target, asked_for, as_it_ran) if asked_for else None
+            return _scenario_score(verdicts, labels, metrics, run, secrets, under_test=under_test, option=option, refused=refused, as_it_ran=as_it_ran)
         except Exception as error:
             _raise_redacted(error, secrets)
             raise
@@ -908,7 +910,7 @@ def _verdict(spec: CheckSpec, params: dict, found: Evidence, as_it_ran: Evidence
 def _scenario_score(
     verdicts: list[tuple[CheckSpec, Verdict]], labels: list[str], metrics: list[str], run: dict, secrets: list[str],
     *, under_test: tuple[str, str] | None = None, option: dict[str, str] | None = None,
-    refused: list[dict] | None = None,
+    refused: list[dict] | None = None, as_it_ran: dict | None = None,
 ) -> Score:
     """One scenario's Inspect score from its checks' verdicts (see whitney.checks.combine).
 
@@ -938,15 +940,20 @@ def _scenario_score(
     `timed_out` in the metadata says whether the agent stopped the run at
     its time limit (exit 124, "timed out after Ns"), so the report can count
     those apart from runs that ended early for other reasons.
+
+    What the record says of the run is read from `as_it_ran`, the record
+    before the secrets were taken out of it, if there is one, and what the
+    score quotes from `run`.
     """
+    as_it_ran = as_it_ran or run
     used = {}
     if under_test and option == {"agent": under_test[1]} and under_test[0] == "agent":
         # No events at all means Kilo never started the agent, whatever it was told to run.
-        ran = bool(run.get("events", "").strip()) and FELL_BACK not in run.get("stderr", "")
+        ran = bool(as_it_ran.get("events", "").strip()) and FELL_BACK not in as_it_ran.get("stderr", "")
         used = {"used": True if ran else None}
     elif under_test:
-        seen = was_used(run.get("events", ""), *under_test)
-        used = {"used": None if seen is False and not run_completed(run) else seen}
+        seen = was_used(as_it_ran.get("events", ""), *under_test)
+        used = {"used": None if seen is False and not run_completed(as_it_ran) else seen}
     answer = labels[OUTCOMES.index(combine(verdict for _, verdict in verdicts))]
     values = dict.fromkeys(metrics, 0.0)
     for _, verdict in verdicts:
@@ -965,8 +972,8 @@ def _scenario_score(
             # A Docker run's harness is the image's, so its version comes from the run, not the host.
             **({"harness_version": redact(run["harness_version"], secrets)} if run.get("harness_version") else {}),
             **({"refusals": [_redacted_refusal(item, secrets) for item in refused]} if refused is not None else {}),
-            **capture.score_entries(run),
-            "timed_out": run_timed_out(run),
+            **{name: redact_entries(entry, secrets) for name, entry in capture.score_entries(as_it_ran).items()},
+            "timed_out": run_timed_out(as_it_ran),
         },
     )
 

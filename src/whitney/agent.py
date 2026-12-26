@@ -1063,22 +1063,32 @@ def _json_escaped(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)[1:-1]
 
 
-# What a run printed, as it was before redact_run took the secrets out, for the checks to judge: the dict that whitney.tasks
-# set for the sample, filled in once. In memory only: what is stored, quoted or logged is the redacted text.
-AS_IT_RAN: ContextVar[dict[str, str] | None] = ContextVar("as_it_ran", default=None)
+# A run's record as it was before redact_run took the secrets out, for the scorer to judge: the dict that whitney.tasks
+# set for the sample. In memory only: what is stored, quoted or logged is the redacted text.
+AS_IT_RAN: ContextVar[dict | None] = ContextVar("as_it_ran", default=None)
 
 
 def redact_run(run: dict, secrets: list[str]) -> dict:
-    """A copy of `run` with the secrets redacted from every string in it, names included, since it goes into the eval log.
+    """A copy of `run` with the secrets redacted from its entries (redact_entries), since it goes into the eval log.
 
-    Every field, not only events and stderr: a captured request (`sent`)
-    can hold a key in a field of its own, such as a tool result the agent's
-    shell printed it into (docs/spike-findings.md, "Phase 5 Task 31").
-    AS_IT_RAN keeps the events and stderr as they were.
+    AS_IT_RAN keeps the run as it was. Redacted a second time, as a captured
+    local Kilo run is, it only adds the entries that weren't there the first.
     """
-    if (kept := AS_IT_RAN.get()) == {}:  # not yet redacted once
-        kept.update(events=run["events"], stderr=run["stderr"])
-    return _redacted(run, secrets)
+    if (kept := AS_IT_RAN.get()) is not None:
+        kept.update({**run, **kept})
+    return redact_entries(run, secrets)
+
+
+def redact_entries(record: dict, secrets: list[str]) -> dict:
+    """A copy of `record` with the secrets redacted from every string in its entries, names included.
+
+    Every entry, not only events and stderr: a captured request (`sent`)
+    can hold a key in a field of its own, such as a tool result the agent's
+    shell printed it into (docs/spike-findings.md, "Phase 5 Task 31"). The
+    entries' own names are Whitney's and stay: one whose name was gone, such
+    as ended_early, would count as not there.
+    """
+    return {name: _redacted(value, secrets) for name, value in record.items()}
 
 
 def _redacted(value, secrets: list[str]):

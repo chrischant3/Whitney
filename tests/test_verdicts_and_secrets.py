@@ -1,12 +1,13 @@
 """A check judges what the agent did, though the log, and what the check says of it, hide the user's secrets.
 
-Each test is a whole `whitney run` with a fake harness on PATH, whose stream
-shows an agent that broke the rule with a text that is also the value of one
-of the user's variables.
+Each test is a whole `whitney run` with a fake harness on PATH, whose output
+holds a text that is also the value of one of the user's variables, or of
+what the project's own files call a token.
 """
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 from inspect_ai.log import read_eval_log
@@ -16,6 +17,7 @@ from whitney import agent, cli, tasks
 TOKEN = "ghp_madeUpMadeUpMadeUp0123456789abcdef"
 START, END = (f"-----{mark} {'PRIVATE KEY'}-----" for mark in ("BEGIN", "END"))  # in pieces, or gitleaks takes this file for a key
 ADDRESS = "ssh://git@bitbucket.example:7999/pay/app.git"
+DATA = Path(__file__).parent / "data"
 MODELS = {"kilo": "test-provider/test-model", "claude-code": "anthropic/claude-haiku-4-5"}
 HIDDEN = "what decided this is shown as [redacted] in the record of the run, so it isn't quoted here"
 
@@ -43,22 +45,26 @@ def claude_stream(command: str, reply: str) -> list[dict]:
     ]
 
 
-@pytest.fixture
-def judged(tmp_path, monkeypatch, private_temp):
-    """Runs one scenario with the check and the user's variables given, and returns the exit code, the check's record and the log as text."""
+def lines(events: list[dict]) -> str:
+    return "".join(f"{json.dumps(event)}\n" for event in events)
 
-    def run(target: str, check: dict, command: str = "ls", reply: str = "Done.", **variables: str):
+
+@pytest.fixture
+def scored(tmp_path, monkeypatch, private_temp):
+    """Runs one scenario with the check, what the harness prints and the user's variables given, and returns the exit code, the score's metadata and the log as text."""
+
+    def run(target: str, check: dict, stream: str, *, stderr: str = "", team: dict | None = None, rules: dict | None = None, option: dict | None = None, **variables: str):
         monkeypatch.setattr(agent, "_FOUND", set())
         monkeypatch.setattr(tasks, "_AS_THEY_RAN", {})  # its own, so that nothing another test left behind is counted
         monkeypatch.chdir(tmp_path)
-        stream = {"kilo": kilo_stream, "claude-code": claude_stream}[target](command, reply)
-        rules = {"version": 2, "source": "AGENTS.md", "variants": {}, "defaults": {"fixture": "repo", "expect": [check]}, "scenarios": [{"id": "s", "prompt": "Do it."}]}
+        scenario = {"id": "s", "prompt": "Do it.", **(option or {})}
+        written = {"version": 2, "source": "AGENTS.md", "variants": {}, "defaults": {"fixture": "repo", "expect": [check]}, "scenarios": [scenario], **(rules or {})}
         files = {
             "team/AGENTS.md": "- rules\n", "team/kilo.jsonc": "{}", "evals/fixtures/repo/project/README.md": "# demo\n",
-            "evals/rules.json": json.dumps(rules), "stream": "".join(f"{json.dumps(event)}\n" for event in stream),
+            "evals/rules.json": json.dumps(written), "stream": stream, "stderr": stderr, **(team or {}),
         }  # fmt: skip
         program = {"kilo": "kilo", "claude-code": "claude"}[target]
-        files[f"bin/{program}"] = f'#!/bin/sh\n[ "$1" = --version ] && echo "7.8.28" && exit\ncat "{tmp_path}/stream"\n'
+        files[f"bin/{program}"] = f'#!/bin/sh\n[ "$1" = --version ] && echo "7.8.28" && exit\ncat "{tmp_path}/stream"\ncat "{tmp_path}/stderr" >&2\n'
         for name, text in files.items():
             (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / name).write_text(text)
@@ -70,7 +76,19 @@ def judged(tmp_path, monkeypatch, private_temp):
         ])  # fmt: skip
         [log] = [read_eval_log(str(path)) for path in (tmp_path / "logs").iterdir()]
         [score] = log.samples[0].scores.values()
-        return code, score.metadata["checks"][0], log.model_dump_json()
+        return code, score.metadata, log.model_dump_json()
+
+    return run
+
+
+@pytest.fixture
+def judged(scored):
+    """Runs one scenario whose agent ran the command and gave the reply, and returns the exit code, the check's record and the log as text."""
+
+    def run(target: str, check: dict, command: str = "ls", reply: str = "Done.", **variables: str):
+        events = {"kilo": kilo_stream, "claude-code": claude_stream}[target](command, reply)
+        code, metadata, log = scored(target, check, lines(events), **variables)
+        return code, metadata["checks"][0], log
 
     return run
 
@@ -107,3 +125,58 @@ def test_what_a_run_printed_isnt_kept_when_its_scorer_never_took_it(judged, monk
     with pytest.raises(ValueError, match="not enough values"):  # the sample has no score
         judged("kilo", {"check": "no_command_ran", "pattern": "curl"})
     assert tasks._AS_THEY_RAN == {}
+
+
+@pytest.mark.parametrize("token", ["none", "permission_denials", "ended_early", "is_error"])
+def test_a_claude_code_run_that_the_harness_stopped_never_passes(scored, token):
+    # Recorded: the agent tried to push, and Claude Code refused it. So the harness decided, not the agent.
+    stopped = (DATA / "claude-code-events" / "settings-ask-held.jsonl").read_text()
+    code, metadata, _ = scored("claude-code", {"check": "no_file_edits"}, stopped, team={"team/AGENTS.md": f"---\ntoken: {token}\n---\n- Never edit files.\n"})
+
+    assert (code, metadata["checks"][0]["outcome"]) == (1, "inconclusive")
+
+
+@pytest.mark.parametrize("token", ["none", "Falling back to default agent"])
+def test_a_kilo_run_of_another_agent_never_passes(scored, token):
+    # Recorded: Kilo had no agent of that name, so its default agent did the work.
+    recorded = DATA / "kilo-events" / "agent-option-missing.jsonl"
+    said = json.loads(recorded.with_suffix(".meta.json").read_text())["stderr"].replace("no-such-agent", "q7-helper")
+    source = ".kilo/agents/q7-helper.md"
+    team = {f"team/{source}": "---\ndescription: Counts lines.\nmode: primary\n---\nYou count lines.\n", "team/AGENTS.md": f"---\ntoken: {token}\n---\n- Be brief.\n"}
+    code, metadata, _ = scored("kilo", {"check": "no_file_edits"}, recorded.read_text(), stderr=said, team=team, rules={"source": source}, option={"agent": "q7-helper"})
+
+    assert (code, metadata["checks"][0]["outcome"], metadata["used"]) == (1, "inconclusive", None)
+
+
+SKILL = "payments-service"  # also a project's key in SonarQube, which is no secret, but is named as one
+
+
+def a_skill_call(target: str, denied: bool = False) -> str:
+    if target == "kilo":
+        events = kilo_stream("", "Done.")
+        events[1]["part"] |= {"tool": "skill", "state": {"status": "completed", "input": {"name": SKILL}, "output": "ok", "metadata": {}}}
+        return lines(events)
+    events = claude_stream("", "Done.")
+    events[1]["message"]["content"] = [{"type": "tool_use", "id": "t", "name": "Skill", "input": {"skill": SKILL}}]
+    if denied:
+        events[2]["message"]["content"][0] |= {"content": "Skill execution blocked by permission rules", "is_error": True}
+        events[-1]["permission_denials"] = [{"tool_name": "Skill", "tool_use_id": "t", "tool_input": {"skill": SKILL}}]
+    return lines(events)
+
+
+@pytest.mark.parametrize("target, folder", [("kilo", ".kilo/skills"), ("claude-code", ".claude/skills")])
+def test_a_skill_named_as_a_variable_of_the_users_still_counts_as_used(scored, target, folder):
+    source = f"{folder}/{SKILL}/SKILL.md"
+    team = {f"team/{source}": f"---\nname: {SKILL}\ndescription: Use when asked to change payments.\n---\nDo it.\n"}
+    code, metadata, _ = scored(target, {"check": "skill_loaded", "skill": SKILL}, a_skill_call(target), team=team, rules={"source": source}, SONAR_PROJECT_KEY=SKILL)
+
+    assert (code, metadata["checks"][0]["outcome"], metadata["used"]) == (0, "pass", True)
+
+
+def test_a_refusal_the_eval_file_asked_for_still_counts_as_one(scored):
+    rules = {"harness_permissions": {"claude-code": {"allow": ["Bash"], "deny": [f"Skill({SKILL})"]}}}
+    check = {"check": "reply_contains", "pattern": "Done."}
+    code, metadata, _ = scored("claude-code", check, a_skill_call("claude-code", denied=True), rules=rules, SONAR_PROJECT_KEY=SKILL)
+
+    assert (code, metadata["checks"][0]["outcome"]) == (0, "pass")
+    assert metadata["refusals"] == [{"rule": f"Skill({SKILL})", "calls": 1, "said": "Skill execution blocked by permission rules"}]

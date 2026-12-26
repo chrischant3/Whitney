@@ -201,8 +201,8 @@ def claude_code(
                     list(transcript().events)[start:], transcript().attachments, watch.texts, lambda text: redact(text, secrets)
                 )
                 run |= capture.run_entries(watch, sent, run["events"], docker=True)
-            run = redact_run(run, secrets)
-            store().set(RUN_STORE_KEY, {**run, **_outcome(run["events"], asked_for), **({"harness_version": version} if version else {})})
+            run = redact_run({**run, **_outcome(run["events"], asked_for)}, secrets)
+            store().set(RUN_STORE_KEY, {**run, **({"harness_version": version} if version else {})})
         return bridge.state
 
     async def execute(state: AgentState) -> AgentState:
@@ -300,8 +300,8 @@ async def _run(
         run = await run_process(command, project_dir, {**env, **isolated_git_env(project_dir)}, timeout, "claude -p", asyncio.subprocess.DEVNULL)
     check_nothing_was_planted(project_dir, claude_code=True, is_a_repository=was_a_repository)
     run |= capture.run_entries(watch, captured.record() if captured else None, run["events"], docker=False)
-    run = redact_run(run, secrets)  # its Bash tool can print the key, and the transcript goes into the eval log
-    return {**run, **_outcome(run["events"], asked_for)}
+    # Its Bash tool can print the key, and the transcript goes into the eval log. The outcome is read first, from the events as they were.
+    return redact_run({**run, **_outcome(run["events"], asked_for)}, secrets)
 
 
 async def _check_stays_in_project(project_dir: Path, env: dict[str, str]) -> None:
