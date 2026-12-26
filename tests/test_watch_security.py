@@ -442,6 +442,19 @@ def test_a_hook_that_gave_up_leaves_no_error_in_the_watchers_terminal(watcher, p
 # --- an alert with a lot to say ---------------------------------------------------
 
 
+def test_the_hooks_of_many_calls_that_end_at_once_can_all_wait_for_the_watcher(short_dir):
+    """A hook that finds the queue full fails at once and says nothing, so its call was never judged or counted as running."""
+    path = str(short_dir / "watch.sock")
+    waiting = [socket.socket(socket.AF_UNIX) for _ in range(40)]
+
+    with watch._Server(path, watch._Handler):  # bound and listening, and not yet taking any hook in
+        for hook in waiting:
+            hook.settimeout(watch_client.TIMEOUT)  # as the hook's client does
+            hook.connect(path)
+    for hook in waiting:
+        hook.close()
+
+
 def env_files(project: Path, count: int, content: str = "DEBUG=true\n") -> None:
     for number in range(count):
         folder = project / "deploy" / f"customer-{number:03}"

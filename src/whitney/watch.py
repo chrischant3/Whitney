@@ -862,6 +862,7 @@ class _Handler(socketserver.StreamRequestHandler):
 
 class _Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
+    request_queue_size = 128  # hooks that can wait to be taken in; one more fails at once, and says nothing
 
 
 def start_server(watcher: Watcher, path: str, on_alert: Callable[[str], None] = _ignore) -> _Server:
