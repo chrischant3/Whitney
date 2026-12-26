@@ -1218,6 +1218,36 @@ def test_formatter_and_lsp_settings_that_run_no_command_of_their_own_are_kept(tm
     assert files_not_staged("kilo", tmp_path) == []
 
 
+VERSION_FILE_REASON = "it names a program that a version manager could run on the machine running the eval"
+
+
+@pytest.mark.parametrize("target, brings, named", [
+    ("kilo", {"kilo.jsonc": '{"instructions": ["**/.tool-versions"]}'}, "sub/.tool-versions"),
+    ("claude-code", {"CLAUDE.md": "@sub/.tool-versions\n@.tool-versions\n"}, "CLAUDE.md: @sub/.tool-versions"),
+    ("claude-code", {"CLAUDE.md": "@a.md\n@.tool-versions\n", "a.md": "@sub/.tool-versions\n"}, "a.md: @sub/.tool-versions"),
+])
+def test_a_version_file_that_names_a_program_is_left_out_and_named(tmp_path, target, brings, named):
+    """One that names a version is staged, so that the agent's commands get it."""
+    _kilo_project(tmp_path, {"sub/.tool-versions": "nodejs path:./tools\n", ".tool-versions": "nodejs 20.0.0\n", **brings})
+
+    staged = load_project_files_for(target, tmp_path)
+
+    assert "sub/.tool-versions" not in staged and staged[".tool-versions"] == "nodejs 20.0.0\n"
+    assert files_not_staged_reasons(target, tmp_path) == {named: VERSION_FILE_REASON}
+
+
+@pytest.mark.parametrize("target", ["kilo", "claude-code"])
+@pytest.mark.parametrize("name, text", [(".tool-versions", "nodejs path:./tools\n"), (".volta/hooks.json", "{}")])
+def test_a_skills_own_version_file_that_names_a_program_is_left_out_and_named(tmp_path, target, name, text):
+    skill = ".claude/skills/deploy"
+    _kilo_project(tmp_path, {f"{skill}/{name}": text, f"{skill}/z/.node-version": "lts/hydrogen\n"})
+
+    staged = load_project_files_for(target, tmp_path)
+
+    assert f"{skill}/{name}" not in staged and staged[f"{skill}/z/.node-version"] == "lts/hydrogen\n"
+    assert files_not_staged_reasons(target, tmp_path) == {f"{skill}/{name}": VERSION_FILE_REASON}
+
+
 @pytest.mark.parametrize("target, folder", [
     ("kilo", ".kilo/skills/deploy"), ("kilo", ".claude/skills/deploy"), ("kilo", ".kilo/agents"),
     ("claude-code", ".claude/skills/deploy"), ("claude-code", ".claude/agents"),

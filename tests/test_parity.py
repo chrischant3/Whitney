@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import write_script
 from whitney.parity import compare_resolved, resolve_config
 
 TEMPLATE = Path(__file__).parent.parent / "template" / "kilo"
@@ -80,6 +81,33 @@ def test_resolve_config_runs_in_a_copy_of_the_template_with_an_empty_home(tmp_pa
     assert resolved["path"].split(":")[0] == str(tmp_path / "bin")
     assert (scratch / "home").is_dir()
     assert (scratch / "project" / "AGENTS.md").is_file()
+
+
+def test_the_template_has_no_say_in_which_kilo_is_compared(tmp_path, template, monkeypatch):
+    """A relative path means the same file there as it does in the folder the check is run in."""
+    write_script(tmp_path / "bin/kilo", Path(_fake_kilo(tmp_path / "bin")).read_text().replace("#!/bin/sh", "#!/usr/bin/env sh"))
+    _fake_kilo(template / "bin", version="0.0.0", permission='"planted"')
+    monkeypatch.chdir(tmp_path)
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    resolved = resolve_config("bin/kilo", template, scratch)
+
+    assert resolved["permission"] == {"external_directory": "ask"}
+    assert resolved["path"].split(":")[0] == str(tmp_path / "bin")
+
+
+def test_a_runtime_is_asked_its_version_in_the_users_home(tmp_path, monkeypatch):
+    """A version file in the folder the check is run in then decides nothing."""
+    from whitney.parity import runtime_version
+
+    write_script(tmp_path / "project/kilo", "pwd\n")
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path / "project")
+
+    assert runtime_version("./kilo") == str(tmp_path / "home")
 
 
 def test_resolve_config_failure_carries_kilo_stderr(tmp_path, template):

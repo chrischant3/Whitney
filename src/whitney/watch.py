@@ -66,6 +66,7 @@ from whitney.git_env import NO_FETCH_ENV
 from whitney.lines import split_lines
 from whitney.project_files import one_line
 from whitney.scoring import GitState, _is_env_file
+from whitney.version_managers import absolute_path
 
 RULES_FILE = ".whitney/watch.json"
 SETTINGS_FILE = ".claude/settings.local.json"
@@ -371,17 +372,18 @@ def _readings(quoted: str) -> list[str]:
 
 
 class Repo:
-    """Read-only git for the watched project, without inherited GIT_* variables or optional locks.
+    """Read-only git for the watched project, without inherited GIT_* variables, optional locks or relative PATH entries.
 
     A hook's environment can carry GIT_DIR or GIT_INDEX_FILE, which would send
     git into another repository, and a status-like command can take the index
-    lock while the agent's own git is running.
+    lock while the agent's own git is running. A relative PATH entry could
+    make `git` a file that the agent has written.
     """
 
     def __init__(self, project: Path):
         self.project = Path(project)
         self.env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-        self.env.update(GIT_ENV | NO_FETCH_ENV)
+        self.env.update(GIT_ENV | NO_FETCH_ENV | {"PATH": absolute_path()})
         try:
             self.git_dir = Path(self.git("rev-parse", "--absolute-git-dir").decode().strip())
             # The main worktree's, which the linked ones' are in; git gives it from the folder it runs in.

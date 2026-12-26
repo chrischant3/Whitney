@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 
 from whitney.lines import split_lines
 from whitney.static_checks import parse_jsonc
+from whitney.version_managers import names_a_program
 
 CONFIG_PATHS = (
     "kilo.jsonc",
@@ -91,6 +92,7 @@ TEXT_SETTINGS = ("prompt", "template", "description")  # of an agent, a mode or 
 DISGUISED_KEY = re.compile(rf"{REFERENCE_START.pattern}|^__proto__$")
 KILO_PERMISSION = "permission"
 AGENT_SECTIONS = ("agent", "mode", "command")  # the sections of a Kilo config whose entries can have permissions of their own
+VERSION_FILE_REASON = "it names a program that a version manager could run on the machine running the eval"  # both targets
 # Kilo 7.8.18 expands an `instructions` entry with node-glob, matching dot files, not following
 # symlinked folders, returning files only, and comparing names without regard to case on macOS and
 # Windows (docs/load-order.md, "Instructions globs"). Whitney expands *, ?, **, [...], [!...] and
@@ -342,6 +344,9 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
         else:
             files[relative] = _read_text(root / relative)
 
+    for relative in [name for name, text in files.items() if names_a_program(name, text)]:
+        del files[relative]
+        left_out.append((relative, VERSION_FILE_REASON))
     return files, sorted(set(left_out))
 
 
@@ -472,6 +477,8 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     one too: the run's Kilo has few besides the key's, whose value would go
     wherever the setting does.
     """
+    if names_a_program(relative, text):
+        return ["a program for a version manager to start"]
     name = relative.casefold()  # as a Mac's disk reads it
     if name.startswith(KILO_CODE_DIRS):
         return ["code"]
@@ -675,11 +682,11 @@ def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None
     symlink is never followed. Every file under .claude/skills/ and
     .claude/agents/ (CLAUDE_CODE_ASSET_DIRS) is staged by the same rules,
     with .env files and the excluded folders left out as for Kilo; one that
-    isn't UTF-8, or whose name looks like a key's or a login's, is left out
-    and named. files_not_staged names what was left
-    out, and files_renamed a file whose name differs only in case. No Kilo
-    config is needed, and a project with skills or agents needs no
-    instruction file.
+    isn't UTF-8, whose name looks like a key's or a login's, or that names a
+    program for a version manager to run (whitney.version_managers), is left
+    out and named. files_not_staged names what was left out, and files_renamed
+    a file whose name differs only in case. No Kilo config is needed, and a
+    project with skills or agents needs no instruction file.
 
     .claude/settings.json is staged cut down to the allow, ask and deny
     lists of its `permissions` block, so the project's ask and deny rules
@@ -695,10 +702,11 @@ def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None
     import only adds a file: one outside the project, of a file Claude Code
     reads as configuration (most of any .claude/, any .mcp.json, anything
     under a .claude-plugin/), under .git/, of a CLAUDE.local.md, a .env file,
-    a secret-looking name (SECRET_NAMES), a file that isn't a regular file
-    or one over 4 MiB is left out and named by files_not_staged, and the
-    cut-down settings above are the only settings staged. An imported file
-    is staged under its name as spelled on disk.
+    a secret-looking name (SECRET_NAMES), a file that names a program for a
+    version manager, one that isn't a regular file or one over 4 MiB is left
+    out and named by files_not_staged, and the cut-down settings above are the
+    only settings staged. An imported file is staged under its name as spelled
+    on disk.
 
     Args:
         project_dir: the project folder. It is read, never written.
@@ -872,6 +880,10 @@ def _claude_code_imports(root: Path, instructions: Mapping[str, str], evals: "_E
             except _Refused as refusal:
                 found.refused.append(f"{root / importer} imports @{written}, which Claude Code would read, but Whitney doesn't stage it: {refusal}")
                 continue
+            if names_a_program(relative, found.files[relative]):
+                del found.files[relative]
+                found.left_out.append((f"{importer}: @{written}", VERSION_FILE_REASON))
+                continue
             if hops + 1 < IMPORT_MAX_HOPS:  # a file at the last hop is staged, but its own imports aren't followed
                 queue.append((relative, found.files[relative], hops + 1))
     return found
@@ -1021,8 +1033,9 @@ def _claude_code_assets(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[
 
     A folder that is a symlink, or under one, holds nothing to stage, and
     files_not_staged names it. One that can't be read is left out whole and
-    named, as is a link in one, and a file that isn't UTF-8 or is named like a
-    key or a login. A .env file is left out without being named.
+    named, as is a link in one, and a file that isn't UTF-8, is named like a
+    key or a login, or names a program for a version manager. A .env file is
+    left out without being named.
     """
     files, left_out = {}, []
     for folder in CLAUDE_CODE_ASSET_DIRS:
@@ -1038,9 +1051,14 @@ def _claude_code_assets(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[
                 left_out.append((f"{folder}/{relative}", SECRET_IMPORT_REASON))
                 continue
             try:
-                files[f"{folder}/{relative}"] = path.read_text(encoding="utf-8")
+                text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 left_out.append((f"{folder}/{relative}", NOT_UTF8_REASON))
+                continue
+            if names_a_program(relative, text):
+                left_out.append((f"{folder}/{relative}", VERSION_FILE_REASON))
+            else:
+                files[f"{folder}/{relative}"] = text
     return files, left_out
 
 
@@ -1140,7 +1158,8 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
     inside one of its folders (but not one an `instructions` pattern matches),
     each .env file in those folders, each file in a skill folder that isn't
     UTF-8 text, each file in one of its folders that is named like a key or a
-    login, and each config's skills.paths and entries that run a command, named
+    login, each file that names a program for a version manager to run, and
+    each config's skills.paths and entries that run a command, named
     "<config>: skills.paths" and "<config>: formatter.<name>". For claude-code: each of
     CLAUDE_CODE_ROOT_FILES, .claude/CLAUDE.md and .claude/AGENTS.md that
     exists but wasn't staged (see load_claude_code_project_files), each
@@ -1151,8 +1170,9 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
     that is a symlink, or that can't be read, is named as a whole, so
     nothing it points to is listed. .claude/skills/ and .claude/agents/ are
     staged, so they're named only for what was left out: a symlink in one, a
-    file that isn't UTF-8 text, or is named like a key or a login, by its path,
-    and a folder that is a symlink or can't be read.
+    file that isn't UTF-8 text, is named like a key or a login, or names a
+    program for a version manager, by its path, and a folder that is a symlink
+    or can't be read.
     Outside those two folders only names are read, never contents.
 
     Args:
@@ -1187,10 +1207,10 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
     Returns:
         {name: short reason} for every name files_not_staged lists except a
         last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON, UNSAFE_REASON, ENV_REASON,
-        SECRET_IMPORT_REASON, KILO_SETTINGS_REASON and COMMAND_CONFIG_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
+        SECRET_IMPORT_REASON, KILO_SETTINGS_REASON, COMMAND_CONFIG_REASON and VERSION_FILE_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
         UNSAFE_REASON, REST_REASON, WHOLE_REASON, NOT_UTF8_REASON, OUTSIDE_IMPORT_REASON,
-        ABSOLUTE_IMPORT_REASON, ENV_IMPORT_REASON, CONFIG_IMPORT_REASON, GIT_IMPORT_REASON, SECRET_IMPORT_REASON and
-        LARGE_IMPORT_REASON for claude-code.
+        ABSOLUTE_IMPORT_REASON, ENV_IMPORT_REASON, CONFIG_IMPORT_REASON, GIT_IMPORT_REASON, SECRET_IMPORT_REASON,
+        VERSION_FILE_REASON and LARGE_IMPORT_REASON for claude-code.
 
     Raises:
         FileNotFoundError, ValueError: as files_not_staged raises them.
