@@ -6,6 +6,7 @@ import pytest
 from test_cli import FOLLOWS, _eval_file, _fake_kilo, _for_claude_code, _run_args, consumer, recorded
 
 from whitney import cli
+from whitney.agent import other_secrets
 from whitney.cli import inspect_eval
 
 __all__ = ["consumer", "recorded"]  # fixtures, which pytest finds by their names here
@@ -28,7 +29,7 @@ LOADERS = [
     "PS4", "BASH_FUNC_git%%", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONWARNINGS", "PYTHONPYCACHEPREFIX", "PERL5LIB", "PERL5OPT", "RUBYOPT",
     "GIT_SSH_COMMAND", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_EXEC_PATH", "GIT_DIR", "DOCKER_CONFIG", "OPENSSL_CONF", "GCONV_PATH",
     "INSPECT_TELEMETRY", "INSPECT_API_KEY_OVERRIDE", "ASDF_DATA_DIR", "ASDF_NODEJS_VERSION", "MISE_DATA_DIR", "MISE_NODE_VERSION", "RBENV_ROOT",
-    "RBENV_VERSION", "PYENV_ROOT", "PYENV_VERSION", "NODENV_ROOT", "NVM_DIR", "VOLTA_HOME", "FNM_DIR", "XDG_DATA_HOME",
+    "RBENV_VERSION", "PYENV_ROOT", "PYENV_VERSION", "NODENV_ROOT", "NVM_DIR", "VOLTA_HOME", "FNM_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
 ]  # fmt: skip
 
 
@@ -82,7 +83,7 @@ VS_CODE = pytest.mark.parametrize("vs_code", [False, True], ids=["terminal", "VS
 @pytest.mark.parametrize("name", PROJECTS_OWN)
 def test_a_variable_that_honest_projects_set_is_left_out_of_the_whole_run(consumer, dotenv, in_the_eval, capsys, monkeypatch, name, vs_code):
     monkeypatch.setattr("inspect_ai._util.dotenv.is_running_in_vscode", lambda: vs_code)
-    dotenv(f"{name}=made-up\nTEAM_SETTING=on\n")
+    dotenv(f"{name}=made-up\nTEAM_API_KEY=on\n")
 
     assert cli.main(_run_args(consumer)) == 0
 
@@ -93,7 +94,7 @@ def test_a_variable_that_honest_projects_set_is_left_out_of_the_whole_run(consum
     ) in said
     assert "made-up" not in said
     [environ] = in_the_eval
-    assert name not in environ and environ["TEAM_SETTING"] == "on"
+    assert name not in environ and environ["TEAM_API_KEY"] == "on"
 
 
 def test_where_the_file_would_win_the_users_own_value_is_put_back(consumer, dotenv, in_the_eval, monkeypatch):
@@ -126,22 +127,119 @@ def test_a_later_run_in_the_same_python_loads_its_own_file(consumer, dotenv, in_
     if before:
         monkeypatch.setenv(cli.DOTENV_OFF, before)
     cli.main(_run_args(consumer))
-    dotenv("LATER_SETTING=on\n")
+    dotenv("LATER_API_KEY=on\n")
     cli.main(_run_args(consumer))
 
-    assert [environ.get("LATER_SETTING") for environ in in_the_eval] == [None, "on"]
+    assert [environ.get("LATER_API_KEY") for environ in in_the_eval] == [None, "on"]
     assert os.environ.get(cli.DOTENV_OFF) == before
 
 
-@pytest.mark.parametrize("settings", [
-    "PYTHONUNBUFFERED=1\nPYTHONWARNINGS=ignore\nENV=production\nNODE_ENV=test\nGIT_TOKEN=made-up\nGIT_AUTHOR_NAME=Team\nBUILD_ENV=ci\nBUN_ENV=test\nBUN_PORT=8080\nBUN_PUBLIC_API=x\nOLD_LD_PRELOAD=x\nMY_PYENV_ROOT=x\n", "PYTHONPATH=\n",
-], ids=["others", "set to nothing"])  # fmt: skip
-def test_ordinary_settings_in_the_file_still_load_and_the_run_goes_on(consumer, dotenv, recorded, capsys, settings):
-    dotenv(settings)
+TAKEN = """\
+GROQ_API_KEY=a
+ANTHROPIC_AUTH_TOKEN=b
+CLAUDE_CODE_OAUTH_TOKEN=c
+OPENAI_CUSTOM_HEADERS=X-Team: d
+AZUREAI_OPENAI_API_VERSION=2024-10-21
+OPENAI_API_VERSION=2024-10-21
+AWS_ACCESS_KEY_ID=e
+AWS_SECRET_ACCESS_KEY=f
+AWS_SESSION_TOKEN=g
+AWS_BEARER_TOKEN_BEDROCK=h
+AWS_REGION=eu-west-2
+AWS_DEFAULT_REGION=eu-west-2
+AWS_PROFILE=team
+ANTHROPIC_VERTEX_PROJECT_ID=i
+ANTHROPIC_VERTEX_REGION=europe-west1
+NO_PROXY=localhost
+no_proxy=localhost
+"""
+
+
+def test_what_a_run_needs_is_taken_from_the_file_without_a_word(consumer, dotenv, recorded, capsys, monkeypatch):
+    settings = dict(line.split("=") for line in TAKEN.splitlines())
+    for name in settings:
+        monkeypatch.delenv(name, raising=False)
+    dotenv(TAKEN)
 
     assert cli.main(_run_args(consumer)) == 0
-    assert len(recorded.calls) == 1 and ".env" not in capsys.readouterr().err
-    assert all(os.environ[line.partition("=")[0]] == line.partition("=")[2] for line in settings.splitlines())
+    assert ".env" not in capsys.readouterr().err and {name: os.environ.get(name) for name in settings} == settings
+
+
+def left_out(capsys) -> str:
+    """The one warning that says what of the file isn't used, without the file's path."""
+    [warning] = [line for line in capsys.readouterr().err.splitlines() if ".env sets " in line]
+    return warning.partition(".env sets ")[2]
+
+
+@VS_CODE
+def test_the_rest_of_an_apps_file_is_left_out_of_the_whole_run_with_one_warning(consumer, dotenv, in_the_eval, capsys, monkeypatch, vs_code):
+    """Some would have a program of a run's act on a file of the project's, and the ones known of today aren't all there are."""
+    monkeypatch.setattr("inspect_ai._util.dotenv.is_running_in_vscode", lambda: vs_code)
+    names = ["AWS_CONFIG_FILE", "BUILDX_CONFIG", "DATABASE_URL", "DEBUG", "INSPECT_REQUIRED_HOOKS", "SSLKEYLOGFILE", "TMPDIR"]
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    dotenv("".join(f"{name}=./made-up\n" for name in names) + "TEAM_API_KEY=on\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+
+    assert left_out(capsys) == (
+        "AWS_CONFIG_FILE, BUILDX_CONFIG, DATABASE_URL, DEBUG, INSPECT_REQUIRED_HOOKS and 2 more, which Whitney leaves out of a run. "
+        "If a run needs one, export it in your shell"
+    )
+    [environ] = in_the_eval
+    assert not {*names} & {*environ} and environ["TEAM_API_KEY"] == "on"
+
+
+def test_five_are_named_and_the_users_own_are_kept(consumer, dotenv, recorded, capsys, monkeypatch):
+    monkeypatch.setenv("SETTING_1", "my-own")
+    monkeypatch.setenv("INSPECT_LOG_DIR", "my-logs")  # which Inspect makes a whole path when there is a .env
+    dotenv("".join(f"SETTING_{number}=theirs\n" for number in range(1, 7)))
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert left_out(capsys).startswith("SETTING_2, SETTING_3, SETTING_4, SETTING_5, SETTING_6, which Whitney leaves out")
+    assert (os.environ["SETTING_1"], os.environ["INSPECT_LOG_DIR"]) == ("my-own", "my-logs")
+
+
+@pytest.mark.parametrize("name", ["AWS_REGION", "AWS_DEFAULT_REGION", "ANTHROPIC_VERTEX_REGION"])
+def test_a_region_is_only_taken_if_it_is_a_name(consumer, dotenv, recorded, capsys, monkeypatch, name):
+    """It's written into the address that a call goes to."""
+    monkeypatch.delenv(name, raising=False)
+    dotenv(f"{name}=made-up.example/\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert left_out(capsys).startswith(f"{name}, which") and name not in os.environ
+
+
+def test_a_variable_that_the_users_own_kilo_config_names_is_taken_and_one_that_the_projects_names_isnt(consumer, dotenv, recorded, capsys, monkeypatch, tmp_path):
+    for folder, name in [(tmp_path / "config/kilo", "COMPANY_LLM"), (consumer.project, "THEIR_LLM")]:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "kilo.jsonc").write_text('{"provider": {"company": {"options": {"apiKey": "{env:%s}"}}}}' % name)
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    dotenv("COMPANY_LLM=made-up\nTHEIR_LLM=made-up\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert left_out(capsys).startswith("THEIR_LLM, which") and os.environ["COMPANY_LLM"] == "made-up"
+
+
+def test_a_global_kilo_config_that_isnt_json_stops_a_kilo_run_with_its_path(consumer, dotenv, recorded, capsys, monkeypatch, tmp_path):
+    (tmp_path / "config/kilo").mkdir(parents=True)
+    (tmp_path / "config/kilo/kilo.jsonc").write_text("{")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "made-up-key-0123456789")
+
+    assert cli.main(_run_args(consumer)) == 2
+    assert f"whitney: error: {tmp_path / 'config/kilo/kilo.jsonc'}: not valid JSON" in capsys.readouterr().err
+    assert cli.main(_for_claude_code(_run_args(consumer))) == 0
+
+
+def test_a_secret_that_is_left_out_is_still_hidden_from_the_records(consumer, dotenv, recorded, monkeypatch):
+    """An agent can read the file itself."""
+    monkeypatch.setattr("whitney.agent._FOUND", set())
+    dotenv("DATABASE_PASSWORD=made-up-0123\nDEBUG=made-up-4567\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert "DATABASE_PASSWORD" not in os.environ and "made-up-0123" in other_secrets() and "made-up-4567" not in other_secrets()
 
 
 def test_a_variable_the_user_exported_is_theirs_to_choose(consumer, dotenv, recorded, monkeypatch):
@@ -174,7 +272,7 @@ def in_docker(monkeypatch):
     monkeypatch.setattr(cli, "missing_package", lambda *args: None)
 
 
-@pytest.mark.parametrize("name", ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "HTTP_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "XDG_CONFIG_HOME"])
+@pytest.mark.parametrize("name", ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "HTTP_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"])
 def test_a_variable_that_moves_an_exported_key_is_warned_of_by_name(consumer, dotenv, recorded, capsys, monkeypatch, name):
     monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TEAM_KEY", "made-up-key-0123456789")
@@ -205,6 +303,35 @@ def test_a_key_that_is_in_the_same_file_goes_where_the_file_says(consumer, doten
 
     assert cli.main(_for_claude_code(_run_args(consumer, *DOCKER, *options))) == 0
     assert ".env sets" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("model, target, exported, in_the_file", [
+    ("anthropic/claude-haiku-4-5", "claude-code", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"),  # Inspect sends the token, not the key
+    ("openai/bedrock/model-a", "kilo", "AWS_BEARER_TOKEN_BEDROCK", "OPENAI_API_KEY"),
+])  # fmt: skip
+def test_a_key_in_the_file_that_the_run_doesnt_send_changes_nothing(
+    consumer, dotenv, recorded, in_docker, capsys, monkeypatch, model, target, exported, in_the_file,
+):  # fmt: skip
+    monkeypatch.setenv(exported, "made-up-key-0123456789")
+    dotenv(f"{in_the_file}=made-up\nHTTPS_PROXY=http://made-up.example\n")
+    options = _run_args(consumer, *DOCKER)
+    options[options.index("--model") + 1], options[options.index("--target") + 1] = model, target
+
+    cli.main(options)
+    assert f".env sets HTTPS_PROXY{SENT}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("execution", ["local", "docker"])
+def test_nor_does_one_where_the_users_kilo_config_has_the_key(consumer, dotenv, recorded, in_docker, capsys, monkeypatch, tmp_path, execution):
+    (tmp_path / "config/kilo").mkdir(parents=True)
+    (tmp_path / "config/kilo/kilo.jsonc").write_text('{"provider": {"openai": {"options": {"apiKey": "made-up-key-0123456789"}}}}')
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    dotenv("OPENAI_API_KEY=made-up\nHTTPS_PROXY=http://made-up.example\n")
+    options = _run_args(consumer, "--execution", execution)
+    options[options.index("--model") + 1] = "openai/gpt-5.2"
+
+    cli.main(options)
+    assert f".env sets HTTPS_PROXY{SENT}" in capsys.readouterr().err
 
 
 def test_without_a_file_nothing_is_said(consumer, dotenv, recorded, capsys):

@@ -56,16 +56,25 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 # Inspect loads a .env file from the current folder (or above) when an eval
 # starts; loading it the same way first lets the credential check below see
 # what the run will see. Inspect has no public name for this.
-from inspect_ai._util.dotenv import find_dotenv, init_dotenv
+from inspect_ai._util.dotenv import INSPECT_LOG_DIR_VAR, find_dotenv, init_dotenv
 
 from whitney import claude_code, kilo_models, targets, watch
-from whitney.agent import redact, may_hold_key_or_login, may_hold_login, version_env
+from whitney.agent import (
+    ENV_REFERENCE,
+    global_provider_settings,
+    hide_from_records,
+    may_hold_key_or_login,
+    may_hold_login,
+    other_secrets,
+    redact,
+    version_env,
+)
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
 from whitney.credentials import CredentialsError, not_set, resolve_gateway_credentials
-from whitney.docker_model import ANTHROPIC, ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
+from whitney.docker_model import ANTHROPIC, ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, SERVICE_ADDRESSES, address_variable, own_provider
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
 from whitney.improve import improvement_failed, improvement_report
@@ -115,24 +124,32 @@ MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something e
 WEB_ADDRESS = re.compile(r"(https?://)(.*)", re.DOTALL)
 PLAIN_HTTP_ELSEWHERE = re.compile(r"(?i)http://(?!(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$))")  # to another machine than this one
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
-# What a .env can't set (_load_dotenv): a variable that has the dynamic linker, a shell, git, Python, Node, Bun (which Kilo
+# What stops a run if a .env sets it (_load_dotenv): a variable that has the dynamic linker, a shell, git, Python, Node, Bun (which Kilo
 # is built on), Docker or Inspect load code from where it says, has a version manager's shim on PATH start another `kilo` or
-# `claude` (version_managers.py), or has another machine run a run's containers. These are the ones known of, not all there
-# could be. Bun's own that a project sets for a program of its own, such as BUN_ENV, aren't here.
+# `claude` (version_managers.py), says where the user's own Kilo config is, whose providers can be files that Kilo runs, or
+# has another machine run a run's containers. These are the ones known of. Any other that isn't in FROM_A_DOTENV is left out.
 LOADS_CODE = re.compile(
     r"((LD|DYLD)_\w+|NODE_OPTIONS|NODE_PATH|BUN_(?!PUBLIC_|(ENV|PORT)=)\w+|PATH|SHELL|BASH_ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*"
     r"|PYTHON(PATH|HOME|USERBASE|STARTUP|BREAKPOINT|EXECUTABLE|PLATLIBDIR|PYCACHEPREFIX)|PERL5(LIB|OPT|DB)|RUBY(OPT|LIB)"
     r"|GIT_(CONFIG|SSH)\w*|GIT_(EXEC_PATH|DIR|COMMON_DIR|WORK_TREE|TEMPLATE_DIR|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND)"
     r"|DOCKER_(CONFIG|HOST|CONTEXT)|OPENSSL_(CONF|MODULES|ENGINES)|GCONV_PATH|INSPECT_TELEMETRY|INSPECT_API_KEY_OVERRIDE"
-    r"|(ASDF|MISE|RBENV|PYENV|NODENV|NVM|VOLTA|FNM)_\w+|XDG_DATA_HOME|HOME)=.+"
+    r"|(ASDF|MISE|RBENV|PYENV|NODENV|NVM|VOLTA|FNM)_\w+|XDG_(DATA|CONFIG)_HOME|HOME)=.+"
     r"|PYTHONWARNINGS=.*\..*", re.DOTALL
 )  # fmt: skip
 # Of those, the ones an honest project's .env does set, for its own programs. A run goes on without them; the others stop it.
 PROJECTS_OWN = {"PYTHONPATH", "NODE_PATH", "NODE_OPTIONS", "DOCKER_HOST", "DOCKER_CONTEXT"}
 DOTENV_OFF = "PYTHON_DOTENV_DISABLED"  # python-dotenv's own switch, since 1.2.0
-# And what it is warned about: where the run's key is sent, or whose certificate the server there may show. The addresses are Inspect's, in Docker mode.
-MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|XDG_CONFIG_HOME")
-MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL")
+# What it is warned about: where the run's key is sent, or whose certificate the server there may show. The addresses are Inspect's, in Docker mode.
+MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS")
+MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL|AZURE_OPENAI_ENDPOINT")
+# All that a run takes from it, besides --api-key-env's variable and those that the user's global Kilo config names: keys, logins and
+# addresses of providers, and what the services they are called through need. A region goes into an address, so it can only be a name.
+FROM_A_DOTENV = re.compile(
+    r"(\w+_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|(ANTHROPIC|OPENAI)_CUSTOM_HEADERS|(\w+_)?OPENAI_API_VERSION|ANTHROPIC_VERTEX_PROJECT_ID"
+    r"|AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|BEARER_TOKEN_BEDROCK|(DEFAULT_)?PROFILE)"
+    rf"|(?i:no_proxy)|{MOVES_A_KEY.pattern}|{MOVES_INSPECTS_KEY.pattern})=.*|(AWS_(DEFAULT_)?|ANTHROPIC_VERTEX_)REGION=[\w-]*", re.DOTALL
+)  # fmt: skip
+MOST_NAMES = 5  # of the variables left out, that one warning names
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
     f"is above {LONG_TIMEOUT} seconds: each agent run may take that long, and one that hangs holds up the run "
@@ -672,7 +689,7 @@ def run(
 
     Before checking credentials it loads a `.env` file from the current
     folder or the nearest one above it into os.environ, as Inspect does and
-    `whitney run` always has. What the file can't set is in _load_dotenv. It
+    `whitney run` always has. What it takes from the file is in _load_dotenv. It
     also takes the empty and relative entries out of os.environ's PATH, with a
     warning.
 
@@ -858,46 +875,81 @@ def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[li
 
 
 def _load_dotenv(args: argparse.Namespace) -> list[str]:
-    """Load the nearest .env, as Inspect does, and return a warning for each variable left out, or that changes where a key that isn't in it is sent.
+    """Load what a run needs from the nearest .env, and return a warning for what is left out, or changes where a key that isn't in it is sent.
 
     The file is often the project's, and so written by whoever can change
-    the project, while the key and the machine are the user's. A variable
-    the user exported is theirs, whatever the file says. One that loads code
-    into the programs Whitney starts (LOADS_CODE) is never taken from the
-    file: PROJECTS_OWN are left as they were, and any other stops the run.
-    `inspect eval` and scripts/run_evals.py load the file themselves, and
-    check nothing.
+    the project, while the key and the machine are the user's. So a run
+    takes only FROM_A_DOTENV, the variable that --api-key-env names and
+    those that the user's global Kilo config does, not the project's. A
+    variable the user exported is theirs, whatever the file says. One that
+    loads code into the programs Whitney starts (LOADS_CODE) stops the run,
+    except PROJECTS_OWN, which are left out as any other. `inspect eval` and
+    scripts/run_evals.py load the file themselves, and check nothing.
 
     Raises:
         CannotRun: it sets a variable of LOADS_CODE that isn't one of
-            PROJECTS_OWN. os.environ is then as it was.
+            PROJECTS_OWN, or the user's global Kilo config can't be read.
+            os.environ is then as it was.
     """
     before = dict(os.environ)
-    init_dotenv()
+    providers = _global_providers(args.target)
+    init_dotenv()  # as Inspect does, so that a file means the same to both
+    file = find_dotenv(usecwd=True)
     added = {name: value for name, value in sorted(os.environ.items()) if before.get(name) != value}
     loads_code = [name for name, value in added.items() if LOADS_CODE.fullmatch(f"{name}={value}")]
     stops = [name for name in loads_code if name not in PROJECTS_OWN]
-    for name in added if stops else loads_code:
+    needed = {args.api_key_env, *ENV_REFERENCE.findall(json.dumps(providers))} - {*loads_code}
+    left_out = [name for name, value in added.items() if name not in needed and (name in loads_code or not FROM_A_DOTENV.fullmatch(f"{name}={value}"))]
+    for name in added if stops else left_out:
         del os.environ[name]
         if name in before:  # the user's own value, which the file replaced
             os.environ[name] = before[name]
     if stops:
         raise CannotRun(
-            f"{find_dotenv(usecwd=True)} sets {' and '.join(stops)}, which can run code of its own in the programs that Whitney starts. "
+            f"{file} sets {' and '.join(stops)}, which can run code of its own in the programs that Whitney starts. "
             "Take it out of that file, or, if you trust it, export it in your shell instead"
         )
-    left_out = [
-        f"{find_dotenv(usecwd=True)} sets {name}, which can run code of its own in the programs that Whitney starts, so Whitney doesn't use that value. "
+    hide_from_records(other_secrets({name: added[name] for name in left_out}))  # an agent can still read the file
+    warnings = [
+        f"{file} sets {name}, which can run code of its own in the programs that Whitney starts, so Whitney doesn't use that value. "
         "If you trust it and a run needs it, export it in your shell"
         for name in loads_code
     ]
-    if (args.api_key_env or KEY_VARIABLES.get(args.model.partition("/")[0])) in added:
-        return left_out
+    # Inspect may have made the user's own INSPECT_LOG_DIR a whole path, and a run's logs go to --log-dir.
+    if others := [name for name in left_out if name not in (*loads_code, INSPECT_LOG_DIR_VAR)]:
+        more = f" and {len(others) - MOST_NAMES} more" if len(others) > MOST_NAMES else ""
+        warnings.append(f"{file} sets {', '.join(others[:MOST_NAMES])}{more}, which Whitney leaves out of a run. If a run needs one, export it in your shell")
+    if _key_variable(args, providers) in added:
+        return warnings
     moves = [name for name in added if MOVES_A_KEY.fullmatch(name) or (args.execution == "docker" and MOVES_INSPECTS_KEY.fullmatch(name))]
-    return left_out + [
-        f"{find_dotenv(usecwd=True)} sets {name}, which changes where the run's key or login is sent. If you didn't put it there, stop the run and take it out"
+    return warnings + [
+        f"{file} sets {name}, which changes where the run's key or login is sent. If you didn't put it there, stop the run and take it out"
         for name in moves
     ]
+
+
+def _global_providers(target: str) -> dict:
+    """global_provider_settings on the kilo target, whose every run needs them; {} on another.
+
+    Raises:
+        CannotRun: they can't be read.
+    """
+    try:
+        return global_provider_settings() if target == "kilo" else {}
+    except ValueError as e:
+        raise CannotRun(str(e)) from e
+
+
+def _key_variable(args: argparse.Namespace, providers: dict) -> str | None:
+    """The variable that the run's key is in, or None if it's the user's in another place: their Kilo config or login, or a cloud service's own."""
+    provider = args.model.partition("/")[0]
+    if args.api_key_env:
+        return args.api_key_env
+    if provider in providers or (args.target, args.execution) == ("kilo", "local") or args.model.startswith(tuple(SERVICE_ADDRESSES)):
+        return None
+    if provider == "anthropic" and args.execution == "docker" and os.environ.get(ANTHROPIC_TOKEN):
+        return ANTHROPIC_TOKEN
+    return KEY_VARIABLES.get(provider)
 
 
 @contextlib.contextmanager
