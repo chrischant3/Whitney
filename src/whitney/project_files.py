@@ -670,8 +670,9 @@ def _unset_allows(config: object) -> list[tuple[dict, str, str]]:
     """Each `allow` rule in a parsed Kilo config that names a variable a run isn't given: the object that holds it, its key there and its full name.
 
     Kilo puts nothing in the variable's place, so `{env:TEAM_SHARED}/**` would
-    allow every path on the machine. An `ask` or a `deny` stays, since one that
-    covers more only takes away.
+    allow every path on the machine. An `ask` or a `deny` stays: one that
+    covers more allows nothing more. Kilo 7.8.28 and 7.11.3 ignore a project's
+    config with a variable in it as a whole (docs/load-order.md).
     """
     from whitney.agent import given_variables  # here, since whitney.agent imports this module
 

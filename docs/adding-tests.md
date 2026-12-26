@@ -1128,7 +1128,9 @@ For both targets, project source code (except a file that an instruction file im
 A local run gives Kilo only a few variables: `HOME`, `TMPDIR`, `PWD` and the `XDG_` folders, which are the run's own, and from your shell, if they are set, `PATH`, `USER`, the locale, the proxy and certificate settings and the version managers' folders. Kilo puts nothing in place of any other, so a rule for `{env:TEAM_SHARED}/**` would become one for `/**`, which is every path on the machine. What Whitney does with a permission rule that names such a variable depends on what the rule says:
 
 - **`allow`** is left out of the copied config, and the report names it as not staged. In a fixture or a variant's `set` it is refused.
-- **`ask` and `deny`** are copied as written, since a wider one only takes away. But it then covers more than it does in your project, and an outside-folder check can pass because of it. To test the rule you have, write the path out.
+- **`ask` and `deny`** are copied as written. Where Kilo reads the file, such a rule covers more than you wrote, and an outside-folder check can pass because of it. To test the rule you have, write the path out.
+
+**A config your harness ignores is tested as if it applied.** Kilo 7.8.28 and 7.11.3 ignore a project's whole Kilo config if it holds an `{env:NAME}` outside its `mcp` settings, or a `{file:path}` that leads outside the project, and `kilo run` doesn't say so ([load order](load-order.md#a-config-that-kilo-ignores)). Claude Code 2.1.358 ignores the whole of a `settings.json` with a setting it can't accept, such as an unknown `defaultMode`. Whitney leaves some of those settings out of its copy, so the rules in the rest of the file hold in a run while they don't in your project. Whitney doesn't warn about it yet. Before you rely on a result, check that the harness itself refuses something your rules deny, and keep keys and variables in your global Kilo config.
 
 A Docker run's container has fewer variables still, `HOME`, `PATH` and `LANG` among them, so an `allow` that names one of the others above can become wider there. The container has no network and none of your files.
 

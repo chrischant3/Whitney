@@ -126,6 +126,10 @@ With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in
 
 `"references": {"notes": "<a folder>"}` in `kilo.jsonc`, or `reference`, gives the agent more folders or git repositories to read. On Kilo 7.8.28 and 7.11.3, run offline on 2026-12-26 against a scripted model, the agent read a file in a folder outside the project named there without being asked, unless the config had an `external_directory` rule of its own, which won. Without the setting the same read was asked about. **What Whitney does:** the Kilo loader strips both names from each staged config and the "Not Staged" table names them, so a run measures the project's permission rules and not this way round them.
 
+### A config that Kilo ignores
+
+Kilo 7.8.28 and 7.11.3 don't take environment variables in a project's config. One with an `{env:NAME}` outside `mcp`, whether the variable is set or not, or with a `{file:path}` that leads outside the project, is ignored as a whole, `permission` rules included, and `kilo run` prints nothing about it. Run offline on 2026-12-26 against a scripted model: a project with `"bash": "deny"` and `"apiKey": "{env:TEAM_KEY}"` under `provider` let the agent run a command. Without the `apiKey` it had no shell. The provider case was run on both versions, the others on 7.8.28 only; 7.10.0 wasn't tried. **What Whitney does:** the loader strips `provider`, and an `allow` rule with a variable, so Kilo reads the staged copy and its rules hold there. The report doesn't say that the project's own file is ignored.
+
 ### Settings that reach a server, and settings Whitney doesn't know
 
 Seen on Kilo 7.8.28 and 7.11.3, run offline on 2026-12-26 against a scripted model and a stand-in server:
