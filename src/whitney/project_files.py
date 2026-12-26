@@ -70,6 +70,10 @@ KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DI
 KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
 KILO_SETTINGS_REASON = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
 ESCAPED_PATH_REASON = "the staged config writes its name with an escape, such as \\u00fc, which Kilo doesn't read in a path"
+OTHER_SETTING_REASON = (
+    "the Kilo config names it in a setting other than a prompt, template or description, so it can hold a key or a login, "
+    "and a staged file is copied into the run's log"
+)
 RUNS_OR_SENDS = "which the harness could use to run commands on this machine, or to send your key elsewhere"  # why unsafe_settings refuses a setting
 READS_OUTSIDE = "naming a path outside the project, so the harness could send one of this machine's files to the model; use a path inside it"
 # Kilo puts a variable's value in place of {env:NAME}, or nothing if it isn't set, and a file's text in place of
@@ -82,6 +86,7 @@ REFERENCE_START = re.compile(r"\{(?:env|file):")
 VARIABLE = re.compile(r"\{env:([^}]*)\}")
 VARIABLE_START = re.compile(r"\{env:(\w*)")
 FILE_PATH = re.compile(r"\{file:([^}]*)")
+TEXT_SETTINGS = ("prompt", "template", "description")  # of an agent, a mode or a command: words for the model, so not a key
 DISGUISED_KEY = re.compile(rf"{REFERENCE_START.pattern}|^__proto__$")
 KILO_PERMISSION = "permission"
 AGENT_SECTIONS = ("agent", "mode", "command")  # the sections of a Kilo config whose entries can have permissions of their own
@@ -294,7 +299,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             files[relative] = (root / relative).read_text(encoding="utf-8")
         except UnicodeDecodeError:
             left_out.append((relative, NOT_UTF8_REASON))
-    instruction_patterns, named_files = set(), set()
+    instruction_patterns, named_files = set(), {}
     for relative in config_paths:
         config = parse_jsonc(files[relative])
         if not isinstance(config, dict):
@@ -312,7 +317,8 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             left_out += [(f"{relative}: {key}.{name}", COMMAND_CONFIG_REASON) for name in _strip_commands(config, key)]
         _refuse_references(relative, config)
         left_out += [(f"{relative}: {name}", UNSET_VARIABLE_REASON) for name in _strip_unset_allows(config)]
-        named_files.update(_files_named(relative, config))
+        for named, in_text in _files_named(relative, config):
+            named_files[named] = in_text or named_files.get(named, False)
         files[relative] = json.dumps(config, indent=2)
 
     for pattern in sorted(instruction_patterns):
@@ -329,8 +335,8 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
                 left_out.append((relative, KILO_SETTINGS_REASON))
             else:
                 files[relative] = _read_text(match)
-    for relative in named_files - files.keys() - {name for name, _ in left_out}:
-        if reason := _named_file_reason(root, relative, evals):
+    for relative in named_files.keys() - files.keys() - {name for name, _ in left_out}:
+        if reason := _named_file_reason(root, relative, evals, named_files[relative]):
             left_out.append((relative, reason))
         else:
             files[relative] = _read_text(root / relative)
@@ -338,16 +344,34 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
     return files, sorted(set(left_out))
 
 
-def _files_named(relative: str, config: dict) -> set[str]:
-    """The files in the project that the Kilo config `relative` names with {file:path}. Kilo takes the path from the config's own folder."""
-    paths = [path.strip() for strings in keys_and_strings(config) for string in strings for path in FILE_PATH.findall(string)]
-    return {posixpath.normpath(posixpath.join(posixpath.dirname(relative), path)) for path in paths}
+def _files_named(relative: str, config: dict) -> list[tuple[str, bool]]:
+    """Each file in the project that the Kilo config `relative` names with {file:path}, and whether that is in one of TEXT_SETTINGS or a permission pattern.
+
+    Kilo takes the path from the config's own folder.
+    """
+    folder = posixpath.dirname(relative)
+    return [(posixpath.normpath(posixpath.join(folder, path.strip())), in_text) for path, in_text in _file_references(config)]
 
 
-def _named_file_reason(root: Path, relative: str, evals: "_EvalsFolder | None") -> str | None:
-    """Why a file that a Kilo config names with {file:path} can't be staged, or None if it can."""
+def _file_references(value: object, in_text: bool = False) -> list[tuple[str, bool]]:
+    """The path of each {file:path} in `value`, a parsed JSON value, and whether it is in text for the model (TEXT_SETTINGS) or a setting's name.
+
+    Only a permission pattern can be such a name (_refuse_references).
+    """
+    if isinstance(value, str):
+        return [(path, in_text) for path in FILE_PATH.findall(value)]
+    if isinstance(value, dict):
+        names = [(path, True) for name in value for path in FILE_PATH.findall(name)]
+        return names + [found for name, item in value.items() for found in _file_references(item, name in TEXT_SETTINGS)]
+    return [found for item in value for found in _file_references(item, in_text)] if isinstance(value, list) else []
+
+
+def _named_file_reason(root: Path, relative: str, evals: "_EvalsFolder | None", in_text: bool) -> str | None:
+    """Why a file that a Kilo config names with {file:path} can't be staged, or None if it can. `in_text` is as _files_named gives it."""
     if reason := _unsafe_to_stage(root, relative, evals):
         return f"the Kilo config names it, but {reason}"
+    if not in_text:
+        return OTHER_SETTING_REASON
     if _is_secret_asset(relative):
         return SECRET_IMPORT_REASON
     if _is_kilo_settings_or_code(relative):

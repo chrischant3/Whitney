@@ -215,6 +215,34 @@ def test_a_file_the_config_names_that_isnt_there_or_isnt_text_is_named(project):
         assert files_not_staged_reasons("kilo", project) == {name: reason}
 
 
+OTHER_SETTING = (
+    "the Kilo config names it in a setting other than a prompt, template or description, so it can hold a key or a login, "
+    "and a staged file is copied into the run's log"
+)
+
+
+@pytest.mark.parametrize("config", [
+    {"agent": {"build": {"options": {"apiKey": "{file:./keys/openai}"}}}}, {"indexing": {"openai": {"apiKey": "{file:keys/openai}"}}},
+    {"agent": {"prompt": {"options": {"headers": {"Authorization": "Bearer {file:./keys/openai}"}}}}},
+    {"agent": {"build": {"options": {"stop": ["{file:./keys/openai}"]}}}}, {"username": "{file:./keys/openai}"},
+])  # fmt: skip
+def test_a_file_named_outside_a_prompt_isnt_copied_since_it_can_be_a_key(project, config):
+    put(project, "keys/openai")
+
+    assert staged_config(project, config) == config
+    assert load_project_files_for("kilo", project).keys() == {"CLAUDE.md", "kilo.jsonc"}
+    assert files_not_staged_reasons("kilo", project) == {"keys/openai": OTHER_SETTING}
+
+
+def test_a_file_named_in_a_prompt_too_is_copied(project):
+    put(project, "style.md")
+    named = "Follow {file:./style.md}"
+    staged_config(project, {"command": {"tidy": {"template": named, "description": named}}, "agent": {"build": {"options": {"system": named}}}})
+
+    assert load_project_files_for("kilo", project)["style.md"] == "made up\n"
+    assert files_not_staged("kilo", project) == []
+
+
 def test_a_file_the_config_names_that_is_left_out_already_is_named_once(project):
     put(project, ".kilo/agents/token.txt")
     link(project, ".kilo/agents/linked.md", "rules.md")
