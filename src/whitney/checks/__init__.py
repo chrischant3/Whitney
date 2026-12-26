@@ -162,8 +162,10 @@ class Evidence:
             denied skill the eval file's own deny rule named).
         auth_failed: the agent's own record that the model provider refused
             the harness's key (Claude Code sets it).
-        events: the harness's event stream, already redacted.
-        stderr: the harness's stderr, already redacted.
+        events: the harness's event stream, already redacted. The scorer
+            runs a check again on the stream as it was, for its outcome
+            alone, so that what was redacted can't change it.
+        stderr: the harness's stderr, already redacted, as events are.
         initial_commits: commits the setup made before the agent started;
             None if the setup's count wasn't recorded.
         default_branch: the branch the setup made them on, by its name before

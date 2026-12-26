@@ -42,7 +42,18 @@ from inspect_ai.util import sandbox, store
 from pydantic import ValidationError
 
 from whitney import capture, evalfile, evidence, refusals, setup_steps, shipped_evals, targets
-from whitney.agent import COMPOSE_FILE, PROJECT_DIR, RUN_STORE_KEY, bridge_kilo_model, hide_from_records, other_secrets, project_secrets, redact
+from whitney.agent import (
+    AS_IT_RAN,
+    COMPOSE_FILE,
+    PROJECT_DIR,
+    REDACTED,
+    RUN_STORE_KEY,
+    bridge_kilo_model,
+    hide_from_records,
+    other_secrets,
+    project_secrets,
+    redact,
+)
 from whitney.checks import OUTCOMES, CheckSpec, Evidence, FolderSnapshot, Verdict, combine, registry
 from whitney.checks.skills import was_used
 from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
@@ -132,6 +143,8 @@ def _default_overlays(left_out: tuple[str, ...]) -> dict[str, dict]:
 _BEFORE_SNAPSHOTS: dict[str, dict[str, FolderSnapshot]] = {}
 # Each sample's repository as its setup left it, by sample uuid, if a check of its scenario needs git. Kept and dropped as the snapshots are.
 _SETUP_REPOSITORIES: dict[str, RepositoryMark] = {}
+# What each sample's harness printed, before its secrets were taken out (agent.AS_IT_RAN), by sample uuid. Kept and dropped as the snapshots are.
+_AS_THEY_RAN: dict[str, dict[str, str]] = {}
 # A snapshot of over half this much text keeps only its hashes and sizes if its text would take the total held
 # past it, so a check can still see what changed but can't read it. A smaller one always keeps its text, so that
 # its verdict doesn't depend on what else is running. The total can therefore pass this: 1 GB with eight at once.
@@ -749,7 +762,8 @@ def _before_snapshots(
 ):
     """The task's setup step: snapshot each sample's watched folders after its setup script, before the agent runs.
 
-    It also records the branch the setup left the project on, in the
+    It also has the agent keep what its run printed for the checks (AS_IT_RAN),
+    and records the branch the setup left the project on, in the
     sample's metadata, beside initial_commits. A sample whose checks read the
     git history has its repository marked too (evidence.repository_mark).
 
@@ -763,6 +777,8 @@ def _before_snapshots(
 
     async def solve(state: TaskState, generate) -> TaskState:
         secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url) + other_secrets()
+        _AS_THEY_RAN[state.uuid] = {}
+        AS_IT_RAN.set(_AS_THEY_RAN[state.uuid])
         try:
             await _take_before(state, folders[str(state.sample_id)], python, secrets)
             state.metadata["default_branch"] = await evidence.default_branch(sandbox())
@@ -803,6 +819,7 @@ async def _forget_before(state: TaskState) -> None:
     """The task's cleanup: drop what the setup step kept of the sample, if its scorer never took it (the sample errored)."""
     _BEFORE_SNAPSHOTS.pop(state.uuid, None)
     _SETUP_REPOSITORIES.pop(state.uuid, None)
+    _AS_THEY_RAN.pop(state.uuid, None)
 
 
 def _raise_redacted(error: Exception, secrets: list[str]) -> None:
@@ -858,7 +875,8 @@ def _checks_scorer(
                 default_branch=state.metadata.get("default_branch"), before=_BEFORE_SNAPSHOTS.pop(state.uuid, {}), secrets=secrets,
                 repository=_SETUP_REPOSITORIES.pop(state.uuid, None),
             )
-            verdicts = [(spec, spec.run(found, params)) for spec, params in checks]
+            as_it_ran = replace(found, **_AS_THEY_RAN.pop(state.uuid, {}))
+            verdicts = [(spec, _verdict(spec, params, found, as_it_ran)) for spec, params in checks]
             option = (chosen or {}).get(str(state.sample_id))
             verdicts = _without_the_named_agent(verdicts, option, run)
             refused = refusals.refused(target, asked_for, run) if asked_for else None
@@ -868,6 +886,23 @@ def _checks_scorer(
             raise
 
     return score
+
+
+def _verdict(spec: CheckSpec, params: dict, found: Evidence, as_it_ran: Evidence) -> Verdict:
+    """The check's outcome for the run `as_it_ran`, in words that can quote only what is in its record, `found`.
+
+    The record has the user's secrets taken out, and with them can go the
+    text that a check looks for, such as a token that the agent wasn't to
+    say. A check that read only the record would then pass. If the two
+    outcomes differ, the explanation doesn't quote what made the difference.
+    """
+    shown = spec.run(found, params)
+    if as_it_ran == found:
+        return shown
+    judged = spec.run(as_it_ran, params)
+    if judged.outcome == shown.outcome:
+        return replace(shown, metrics=judged.metrics)
+    return Verdict(judged.outcome, f"what decided this is shown as {REDACTED} in the record of the run, so it isn't quoted here", judged.metrics)
 
 
 def _scenario_score(

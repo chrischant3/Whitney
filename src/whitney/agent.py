@@ -27,6 +27,7 @@ import subprocess
 import tempfile
 import threading
 from collections.abc import Iterable, Iterator, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, unquote_plus
@@ -1062,13 +1063,21 @@ def _json_escaped(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)[1:-1]
 
 
+# What a run printed, as it was before redact_run took the secrets out, for the checks to judge: the dict that whitney.tasks
+# set for the sample, filled in once. In memory only: what is stored, quoted or logged is the redacted text.
+AS_IT_RAN: ContextVar[dict[str, str] | None] = ContextVar("as_it_ran", default=None)
+
+
 def redact_run(run: dict, secrets: list[str]) -> dict:
     """A copy of `run` with the secrets redacted from every string in it, names included, since it goes into the eval log.
 
     Every field, not only events and stderr: a captured request (`sent`)
     can hold a key in a field of its own, such as a tool result the agent's
     shell printed it into (docs/spike-findings.md, "Phase 5 Task 31").
+    AS_IT_RAN keeps the events and stderr as they were.
     """
+    if (kept := AS_IT_RAN.get()) == {}:  # not yet redacted once
+        kept.update(events=run["events"], stderr=run["stderr"])
     return _redacted(run, secrets)
 
 
