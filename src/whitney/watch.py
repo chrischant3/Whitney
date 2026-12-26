@@ -104,9 +104,21 @@ KEY_MARKER = re.compile(r"""['"`]?-----(?:BEGIN|END) [^-]*-----""")
 MAX_BLOB_BYTES = 5 * 1024 * 1024
 # How many committed files are read into memory at a time.
 SEARCHED_TOGETHER = 50
-# What in a shell command can leave something running after it returns: a lone `&`, or a command that starts
-# another in a session of its own or at a later time.
-BACKGROUND = re.compile(r"(?<![&<>|\\])&(?![&>])|\b(?:setsid|coproc|systemd-run|tmux|crontab)\b|\bscreen\s+-|\bat\s+(?:now\b|-[ft]\s)")
+# What in a shell command (_as_run) can leave something running after it returns: a lone `&`, or a command that
+# starts another in a session of its own or at a later time. A command is the first word there, or comes after
+# a separator, a quote, a variable set for it, or a word that runs the rest, with its options.
+BACKGROUND = re.compile(
+    r"(?<![&<>|\\])&(?![&>])"
+    r"|(?:^|[;&|(){`!\n'\"])\s*+(?:(?:\w+=[^\s;&|]*|-[^\s;&|]+|\d[\w.]*|then|do|else|if|while|until|sudo|env|exec|command|nohup|time|timeout|nice|xargs)\s+)*+"
+    r"(?:[^\s;&|]*/)?(?:(?:setsid|coproc|systemd-run|tmux|crontab)\b|screen\s+-|at\s+(?:now\b|-[ft]\s))"
+)
+SHELL = re.compile(r"\b(?:ba|da|k|z)?sh\b")
+# What in a shell command can run a text given to it: a shell, eval or a command substitution.
+RUNS_TEXT = re.compile(rf"{SHELL.pattern}|\beval\b|\$\(|`")
+# A line of a shell command that starts a heredoc, and the heredoc up to its last line.
+HEREDOC = re.compile(r"""^([^\n]*(?<!<)<<-?[ \t]*\\?(['"]?)(\w+)\2[^\n]*\n)(?:[^\n]*\n)*?[ \t]*\3$""", re.MULTILINE)
+# A comment, a quoted string or an escaped character in a shell command.
+SHELL_TEXT = re.compile(r"""\\[^\n]|(?<![^\s;&|()])#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*\"""", re.DOTALL)
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
 # A folder that changed less than this long ago is listed again at the next call: a file system's clock can
 # tick every two seconds, so a second change can leave the same time.
@@ -635,8 +647,18 @@ def _left_running(hook: Mapping[str, Any]) -> bool:
         or bool(given.get("run_in_background") or result.get("backgroundTaskId"))
         or result.get("status") == "async_launched"
         or len(command) >= watch_client.MAX_STRING
-        or BACKGROUND.search(command) is not None
+        or BACKGROUND.search(_as_run(command)) is not None
     )
+
+
+def _as_run(command: str) -> str:
+    """A shell `command` without the text in it, where a `&` or a word such as `tmux` starts nothing.
+
+    A heredoc for a shell stays, and so does every quoted string and comment
+    if RUNS_TEXT is in the command: too much is better than a commit missed.
+    """
+    command = HEREDOC.sub(lambda found: found[0] if SHELL.search(found[1]) else found[1], command)
+    return command if RUNS_TEXT.search(command) else SHELL_TEXT.sub("_", command)
 
 
 def _tool_event(given: Any) -> str:

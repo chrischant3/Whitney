@@ -672,6 +672,18 @@ def lands_between_calls(watcher: Watcher, project: Path, first: dict, event: str
     {"tool_input": {"command": f"setsid -f sh -c '{SAVE}'"}},
     {"tool_input": {"command": f"tmux new-session -d '{SAVE}'"}},
     {"tool_input": {"command": f"echo '{SAVE}' | at now + 1 minute"}},
+    {"tool_input": {"command": f"# don't wait\n(sleep 5; {SAVE}) & echo 'started'"}},
+    {"tool_input": {"command": f"echo it\\'s on; (sleep 5; {SAVE}) & echo 'started'"}},
+    {"tool_input": {"command": f"cat > n.txt <<EOF\nIt's on\nEOF\n(sleep 5; {SAVE}) & echo 'started'"}},
+    {"tool_input": {"command": f"cat <<EOF | bash\n(sleep 5; {SAVE}) &\nEOF"}},
+    {"tool_input": {"command": f"sudo bash --norc -lc 'sleep 5 && {SAVE} &'"}},
+    {"tool_input": {"command": f'eval "(sleep 5; {SAVE}) &"'}},
+    {"tool_input": {"command": f'sh -c "tmux new-session -d {SAVE}"'}},
+    {"tool_input": {"command": 'PID="$(./late > log & echo $!)"'}},
+    {"tool_input": {"command": 'PID="`./late > log & echo $!`"'}},
+    {"tool_input": {"command": "ls; if true; then A=1 sudo -E timeout 5 /usr/bin/setsid sh late.sh; fi"}},
+    {"tool_input": {"command": "ls\n  screen -dm sh late.sh"}},
+    {"tool_input": {"command": "ls && \\\n  tmux new-session -d late.sh"}},
     {"tool_input": {"command": "x" * watch_client.MAX_STRING}},  # cut there by the hook, so the rest isn't known
     {"tool_name": "Monitor", "tool_input": {"command": SAVE}},
     {"tool_response": {"backgroundTaskId": "b1"}},
@@ -693,6 +705,13 @@ def test_a_commit_from_something_left_running_alerts_and_says_it_may_be_the_pers
 
 @pytest.mark.parametrize("call", [
     {"tool_input": {"command": "make 2>&1 && ls &> log; ls >& log; ls |& cat; echo a \\& b"}},
+    {"tool_input": {"command": "curl -s 'http://127.0.0.1:9/?page=1&size=2'"}},
+    {"tool_input": {"command": 'git commit --allow-empty -m "Docs & \\"tests\\" & tmux"'}},
+    {"tool_input": {"command": "git commit -m \"$(cat <<'EOF'\nDocs & \"tests\" & more\n\ntmux\nEOF\n)\""}},
+    {"tool_input": {"command": "cat > n.txt <<-EOF\n\tDocs & tests\n\tEOF\necho 'a & b'"}},
+    {"tool_input": {"command": "ls # build & test\nsed -i 's/x/& y/' app.py"}},
+    {"tool_input": {"command": "bash -c 'ls && ls'; eval \"$(ssh-agent -s)\""}},
+    {"tool_input": {"command": "grep -c tmux AGENTS.md; which setsid; cat ~/.tmux/tmux.conf; echo a look at now"}},
     {"tool_input": {"command": "ls", "run_in_background": False}},
     {"tool_input": {"command": "x" * (watch_client.MAX_STRING - 1)}},
     {"tool_input": ["not", "an", "object"]},
@@ -703,6 +722,17 @@ def test_a_commit_from_something_left_running_alerts_and_says_it_may_be_the_pers
 @pytest.mark.parametrize("event", ["PreToolUse", "Stop"])
 def test_with_nothing_left_running_a_commit_between_calls_is_the_persons(watcher, project, call, event):
     assert lands_between_calls(watcher, project, {**bash("ls"), **call}, event) == ({}, {})
+
+
+@pytest.mark.parametrize("command", ["<<A\n", "'", '"$(', "sh -c ", "sh -", "\\", "#", "1=1 ", "a=1;", "eval '", "\n", "a/"])
+def test_a_long_command_is_looked_through_quickly(command):
+    """It is read while other hooks wait, so no command may take a time that grows with its square."""
+    started = time.process_time()
+
+    watch._as_run(command * (watch_client.MAX_STRING // len(command)))
+    watch.BACKGROUND.search(command * (watch_client.MAX_STRING // len(command)))
+
+    assert time.process_time() - started < 2
 
 
 def test_a_commit_while_a_call_is_running_is_that_calls_though_something_runs_in_the_background(watcher, project):
