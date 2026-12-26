@@ -818,8 +818,9 @@ class Checks:
         self.record("installed package", outcome, last)
 
     def dependencies(self, distributions: Iterable | None = None) -> None:
-        """Scan the installed distributions for advisories at high or above.
+        """Scan the installed distributions for advisories at high or above, with no severity, or for malware.
 
+        OSV gives most malware no severity, and one that is missing can't be said to be low.
         The list is built in-process rather than from `pip freeze`, which a uv venv may not have.
         An empty list is an error: osv-scanner would otherwise fail on it, or a later version pass it.
         """
@@ -835,9 +836,20 @@ class Checks:
         if result.returncode not in (0, 1):
             self.record("dependency vulnerabilities", ERROR, result.stderr.strip()[-300:])
             return
-        high = re.search(r"\((\d+) Critical, (\d+) High", result.stdout)
-        count = int(high.group(1)) + int(high.group(2)) if high else 0
-        self.numbered("dependency vulnerabilities (high or above)", count == 0, f"{count} found" if count else "none")
+        found = re.search(r"\((\d+) Critical, (\d+) High, \d+ Medium, \d+ Low, (\d+) Unknown\)", result.stdout)
+        if result.returncode == 1 and not found:
+            self.record("dependency vulnerabilities", ERROR, "osv-scanner found vulnerabilities, but its summary has changed and check.py can't read "
+                        "how severe they are; run osv-scanner on requirements.lock, and bring Checks.dependencies up to date")
+            return
+        critical, high, unknown = map(int, found.groups()) if found else (0, 0, 0)
+        malware = sorted(set(re.findall(r"\bMAL-[\w-]+", result.stdout)))
+        count = max(critical + high + unknown, len(malware))  # malware can have a low score
+        detail = f"{count} found" if count else "none"
+        if malware:
+            detail += f", malware: {', '.join(malware)}"
+        elif unknown:
+            detail += f" ({unknown} with no severity, which can hide a high one)"
+        self.numbered("dependency vulnerabilities (high or above)", count == 0, detail)
 
 
 def _at_least_one(text: str) -> int:
