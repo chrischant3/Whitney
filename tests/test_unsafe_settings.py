@@ -88,6 +88,31 @@ def test_validate_names_a_variant_that_puts_such_a_setting_back(evals, project):
     ]
 
 
+WIDER = "which Kilo would read as a wider rule, since a run isn't given the variable it names; write the path out"
+UNSET_ALLOWS = [
+    ({"external_directory": {"*": "ask", "{env:TEAM_SHARED}/**": "allow"}}, "permission.external_directory.{env:TEAM_SHARED}/**"),
+    ({"{env:TEAM_SHARED}*": "allow", "bash": {"{env:TEAM_SHARED}/x": "allow"}}, "permission.{env:TEAM_SHARED}*, permission.bash.{env:TEAM_SHARED}/x"),
+]
+
+
+@pytest.mark.parametrize("rules, named", UNSET_ALLOWS)
+def test_a_variant_or_a_fixture_cant_allow_more_through_a_variable_the_run_isnt_given(evals, monkeypatch, rules, named):
+    """The loader takes such a rule out of a project's own config, but a variant's `set` and a fixture come after it."""
+    monkeypatch.setenv("TEAM_SHARED", "/srv/shared")  # in the person's own shell, which a run doesn't get it from
+
+    assert refusal({"kilo.jsonc": "{}"}, setting({"/permission": rules})) == f"set[\"kilo.jsonc\"]: this gives 'kilo.jsonc' {named}, {WIDER}"
+    with pytest.raises(FixtureError) as raised:
+        fixture_files(put(evals, {"agent": {"build": {"permission": rules}}}, "project/opencode.json"), "repo")
+    assert str(raised.value).endswith(f" with {', '.join(f'agent.build.{name}' for name in named.split(', '))}, {WIDER}")
+
+
+def test_a_variant_and_a_fixture_can_name_a_variable_the_run_has_or_take_away_more(evals):
+    rules = {"external_directory": {"{env:HOME}/x/**": "allow", "{env:TEAM_SHARED}/**": "deny", "{env:TEAM_DOCS}/**": "ask"}}
+
+    assert json.loads(apply_variant({"kilo.jsonc": "{}"}, setting({"/permission": rules}))["kilo.jsonc"]) == {"permission": rules}
+    assert "project/kilo.jsonc" in fixture_files(put(evals, {"permission": rules}), "repo")
+
+
 def test_a_variant_can_still_set_what_stays_in_the_run():
     files = {"kilo.jsonc": '{"permission": {"bash": {}}}', "notes.json": "{}"}
     changes = {

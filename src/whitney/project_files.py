@@ -75,6 +75,7 @@ OTHER_SETTING_REASON = (
     "and a staged file is copied into the run's log"
 )
 RUNS_OR_SENDS = "which the harness could use to run commands on this machine, or to send your key elsewhere"  # why unsafe_settings refuses a setting
+WIDER_IN_A_RUN = "which Kilo would read as a wider rule, since a run isn't given the variable it names; write the path out"
 READS_OUTSIDE = "naming a path outside the project, so the harness could send one of this machine's files to the model; use a path inside it"
 # Kilo puts a variable's value in place of {env:NAME}, or nothing if it isn't set, and a file's text in place of
 # {file:path}, in a config's text before it parses it. So a key that holds one could be read as another, `mcp` among
@@ -433,8 +434,9 @@ def unsafe_settings(relative: str, text: str, before: str | None = None) -> str 
     An eval file has two ways to put settings in a run after the loaders have
     cut the project's own: a fixture, which is copied whole, and a variant's
     `set`. Both are refused with this, so neither can bring what a project
-    can't: a setting that runs or connects to something (reaches_the_host), or
-    a path outside the project for Kilo to read (_reads_outside).
+    can't: a setting that runs or connects to something (reaches_the_host), a
+    path outside the project for Kilo to read (_reads_outside), or an `allow`
+    rule that is wider in a run than it is written (_unset_allows).
 
     A command's, skill's or agent's own text isn't looked at. The harness can
     run or read what it names once a scenario uses it, and a Claude Code agent
@@ -454,7 +456,10 @@ def unsafe_settings(relative: str, text: str, before: str | None = None) -> str 
     if found:
         return f"{', '.join(found)}, {RUNS_OR_SENDS}; leave it out"
     outside = _reads_outside(relative, text)  # needs no `before`: the loader refuses a project whose own config does
-    return f"{' and '.join(outside)} {READS_OUTSIDE}" if outside else None
+    if outside:
+        return f"{' and '.join(outside)} {READS_OUTSIDE}"
+    wider = [name for _, _, name in _unset_allows(parse_jsonc(text))] if relative.casefold() in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS) else []
+    return f"{', '.join(wider)}, {WIDER_IN_A_RUN}" if wider else None
 
 
 def reaches_the_host(relative: str, text: str) -> list[str]:
@@ -573,7 +578,15 @@ def rule_holders(config: dict) -> list[tuple[str, dict]]:
 
 
 def _strip_unset_allows(config: dict) -> list[str]:
-    """Remove each `allow` rule that names a variable a run isn't given; returns their names.
+    """Remove each `allow` rule that names a variable a run isn't given (_unset_allows); returns their names."""
+    found = _unset_allows(config)
+    for rules, pattern, _ in found:
+        del rules[pattern]
+    return [name for _, _, name in found]
+
+
+def _unset_allows(config: object) -> list[tuple[dict, str, str]]:
+    """Each `allow` rule in a parsed Kilo config that names a variable a run isn't given: the object that holds it, its key there and its full name.
 
     Kilo puts nothing in the variable's place, so `{env:TEAM_SHARED}/**` would
     allow every path on the machine. An `ask` or a `deny` stays, since one that
@@ -581,18 +594,20 @@ def _strip_unset_allows(config: dict) -> list[str]:
     """
     from whitney.agent import given_variables  # here, since whitney.agent imports this module
 
-    given, names = given_variables(), []
+    if not isinstance(config, dict):
+        return []
+    given, found = given_variables(), []
     for where, holder in rule_holders(config):
         rules = holder.get(KILO_PERMISSION)
         for tool, rule in list(rules.items()) if isinstance(rules, dict) else []:
             if rule == "allow" and not given.issuperset(VARIABLE.findall(tool)):
-                del rules[tool]
-                names.append(f"{where}{KILO_PERMISSION}.{tool}")
+                found.append((rules, tool, f"{where}{KILO_PERMISSION}.{tool}"))
             elif isinstance(rule, dict):
-                for pattern in [name for name, action in rule.items() if action == "allow" and not given.issuperset(VARIABLE.findall(tool + name))]:
-                    del rule[pattern]
-                    names.append(f"{where}{KILO_PERMISSION}.{tool}.{pattern}")
-    return names
+                found += [
+                    (rule, pattern, f"{where}{KILO_PERMISSION}.{tool}.{pattern}")
+                    for pattern, action in rule.items() if action == "allow" and not given.issuperset(VARIABLE.findall(tool + pattern))
+                ]  # fmt: skip
+    return found
 
 
 def _without_rules(config: dict) -> dict:
