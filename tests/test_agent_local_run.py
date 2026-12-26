@@ -732,7 +732,7 @@ def test_kilos_environment_holds_nothing_but_what_the_runner_gives_it(fake_kilo,
 
     expected = {name for name in LOCAL_ENV_PASSTHROUGH if name in os.environ} | set(ISOLATED_GIT_ENV) | {
         "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
-        "GIT_CEILING_DIRECTORIES", "KILO_CONFIG", "ANTHROPIC_API_KEY", "PWD", "TMPDIR",
+        "GIT_CEILING_DIRECTORIES", "KILO_CONFIG", "KILO_CONFIG_CONTENT", "ANTHROPIC_API_KEY", "PWD", "TMPDIR",
     }  # fmt: skip
     assert set(_env(fake_kilo.sandbox.project)) - {"SHLVL", "_"} == expected
 
@@ -980,3 +980,10 @@ def test_a_kilo_that_has_no_version_in_the_users_home_is_an_error_that_says_so(f
     with pytest.raises(OSError, match=rf"named no program in {user_home}: No version is set for command kilo\. Set a version there"):
         _run(kilo(model=MODEL, timeout=30))
     assert not planted.exists()
+
+
+def test_kilos_own_formatters_and_language_servers_are_off_whatever_the_project_says(fake_kilo):
+    """They'd start programs from the project's node_modules or vendor folder on this machine, and ask no permission."""
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert json.loads(_env(fake_kilo.sandbox.project)["KILO_CONFIG_CONTENT"]) == {"formatter": False, "lsp": False}

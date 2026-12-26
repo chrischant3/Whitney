@@ -68,6 +68,11 @@ LOCAL_ENV_PASSTHROUGH = (
     "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
 )  # fmt: skip
 
+# A local run's last word on Kilo's settings: KILO_CONFIG_CONTENT wins over every file of the project's. Kilo's own
+# formatters and language servers start programs from the project, such as node_modules/.bin/biome, after an edit or a
+# mere read, and ask no permission. They're off unless a config turns them on (seen on 7.8.27 and 7.10.0, 2026-12-26).
+NO_PROJECT_TOOLS = json.dumps({"formatter": False, "lsp": False})
+
 # Global Kilo config files whose provider settings a local run keeps, in the
 # order later files override earlier ones. The rest of the global config
 # (instructions, MCP servers, permissions, agents) stays out of the run.
@@ -726,6 +731,7 @@ async def _run_local_process(
             **isolated_git_env(project_dir),
             "PWD": str(project_dir),
             "TMPDIR": own_temp(project_dir),
+            "KILO_CONFIG_CONTENT": NO_PROJECT_TOOLS,
         }
         command = _kilo_command(state, model, auto, **(named or {}))
         run = await run_process(command, project_dir, process_env, timeout, "kilo run")
