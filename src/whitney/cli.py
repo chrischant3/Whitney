@@ -104,7 +104,7 @@ from whitney.validation import (
     validate_project,
 )
 from whitney.variants import TEMPLATE, declared_variants
-from whitney.version_managers import absolute_path, neutral_folder, program
+from whitney.version_managers import RELATIVE_PATH, leave_out_relative_path, neutral_folder, program
 
 EXECUTIONS = ("local", "docker")
 AUTO = "auto"  # --max-samples: run every task together, at the pace whitney.pace sets
@@ -119,10 +119,6 @@ _TOO_LONG = (
     "until it does; check the limit is in seconds"
 )
 SAMPLE_SHUFFLE_SEED = 42  # as run_evals.py: the same order across variants and runs
-RELATIVE_PATH = (
-    "PATH has an entry that is empty or relative, which in a run would be a folder of the project under test, "
-    "so Whitney leaves it out"
-)
 BROKEN_INSTALL = "Whitney's dependencies don't fit together, so reinstall them from requirements.lock (README, \"Setup\")"  # added to the stop line of a run that hit an ImportError
 
 # Help texts, kept out of the parser's code so each option reads as one line there.
@@ -730,10 +726,8 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
 
     selected, not_run, left_out = _validated(args, found)
     init_dotenv()
-    path = absolute_path()
-    if path != os.environ.get("PATH"):  # Whitney's own git and Inspect's commands start in the project too
+    if leave_out_relative_path():
         found(warnings=[RELATIVE_PATH])
-        os.environ["PATH"] = path
     missing = missing_credential(args.target, args.execution, args.api_key_env, model=args.model)
     if missing:
         raise CannotRun(missing)

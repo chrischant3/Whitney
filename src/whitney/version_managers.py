@@ -37,6 +37,10 @@ ROOT_FOLDERS_IN_HOME = {
 }
 VERSION_PIN_VARIABLES = re.compile(r"ASDF_\w+_VERSION|MISE_\w+_VERSION|RBENV_VERSION|PYENV_VERSION")
 GLOBAL_VERSIONS = ".tool-versions"  # names tool versions and nothing else
+RELATIVE_PATH = (
+    "PATH has an entry that is empty or relative, which in a run would be a folder of the project under test, "
+    "so Whitney leaves it out"
+)
 
 # A shim has the name of the program it stands for. asdf's, nodenv's, pyenv's and rbenv's are scripts that hand over to
 # the manager; Volta's are links to one program beside the manager, and mise's to mise, which answers to mise-<anything>
@@ -93,6 +97,14 @@ def absolute_path(environ: Mapping[str, str] = os.environ) -> str:
     """PATH without its relative and empty entries, each of which means a folder of whatever project a command is started in."""
     folders = [folder for folder in environ.get("PATH", os.defpath).split(os.pathsep) if os.path.isabs(folder)]
     return os.pathsep.join(folders) or os.defpath  # never empty: that means the project's folder too
+
+
+def leave_out_relative_path() -> bool:
+    """Give this process absolute_path for its PATH; True if that changed it. Whitney's git and Inspect's commands start in the project too."""
+    path = absolute_path()
+    changed = path != os.environ.get("PATH")
+    os.environ["PATH"] = path
+    return changed
 
 
 def neutral_folder(environ: Mapping[str, str] = os.environ) -> Path:
