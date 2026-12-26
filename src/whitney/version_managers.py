@@ -152,8 +152,12 @@ def _shims_manager(file: str) -> str | None:
 
 
 def _start_of(file: str) -> bytes:
-    with open(file, "rb") as opened:
-        return opened.read(MAX_SHIM_BYTES)
+    """The first of `file`, or nothing for one the user may start but not read, which can't be a script."""
+    try:
+        with open(file, "rb") as opened:
+            return opened.read(MAX_SHIM_BYTES)
+    except PermissionError:
+        return b""
 
 
 def _behind_the_shim(shim: str, manager: str, environ: Mapping[str, str]) -> str:

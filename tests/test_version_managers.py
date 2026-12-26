@@ -176,6 +176,14 @@ def test_a_program_that_is_no_shim_stands_for_itself(user):
     assert program("claude", user) == [str(file)]
 
 
+def test_a_program_the_user_may_start_but_not_read_stands_for_itself(user):
+    """As a shared machine's admin may install one. It can't be a script, whose interpreter has to read it."""
+    file = write_script(Path(user["HOME"]) / "shims/claude", "exit\n")
+    file.chmod(0o111)
+
+    assert program("claude", user) == [str(file)]
+
+
 def test_only_the_start_of_a_program_is_searched_for_a_manager(user):
     """A harness can be hundreds of megabytes, and hold any text."""
     file = write_script(Path(user["HOME"]) / "shims/claude", "#\n" * 200_000 + 'exec asdf exec "claude" "$@"\n')
