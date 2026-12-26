@@ -707,6 +707,20 @@ def lands_between_calls(watcher: Watcher, project: Path, first: dict, event: str
     {"tool_input": {"command": "ls; if true; then A=1 sudo -E timeout 5 /usr/bin/setsid sh late.sh; fi"}},
     {"tool_input": {"command": "ls\n  screen -dm sh late.sh"}},
     {"tool_input": {"command": "ls && \\\n  tmux new-session -d late.sh"}},
+    {"tool_input": {"command": f"echo $'it\\'s on'; (sleep 5; {SAVE}) & echo 'started'"}},
+    {"tool_input": {"command": f"cat > n.txt <<'END-X'\nIt's on\nEND-X\n(sleep 5; {SAVE}) & echo 'started'"}},
+    {"tool_input": {"command": f"cat > n.txt <<''\nIt's on\n\n(sleep 5; {SAVE}) & echo 'started'"}},
+    {"tool_input": {"command": f"sudo bash -s \\\n  one <<EOF\n(sleep 5; {SAVE}) &\nEOF"}},
+    {"tool_input": {"command": f"$SHELL -c '(sleep 5; {SAVE}) &'"}},
+    {"tool_input": {"command": f"su -c '(sleep 5; {SAVE}) &'"}},
+    {"tool_input": {"command": f"fish -c '(sleep 5; {SAVE}) &'"}},
+    {"tool_input": {"command": f"tcsh -c '(sleep 5; {SAVE}) &'"}},
+    {"tool_input": {"command": "sudo -u bob tmux new-session -d ./late"}},
+    {"tool_input": {"command": "timeout -s KILL 5 \\\n  setsid ./late"}},
+    {"tool_input": {"command": "ls | xargs -I {} /usr/bin/setsid ./late {}"}},
+    {"tool_input": {"command": "find . -name late -exec setsid {} \\;"}},
+    {"tool_input": {"command": "2> /dev/null setsid ./late"}},
+    {"tool_input": {"command": "if ls; then ls; elif tmux new -d ./late; then ls; fi"}},
     {"tool_input": {"command": "x" * watch_client.MAX_STRING}},  # cut there by the hook, so the rest isn't known
     {"tool_name": "Monitor", "tool_input": {"command": SAVE}},
     {"tool_response": {"backgroundTaskId": "b1"}},
@@ -735,6 +749,8 @@ def test_a_commit_from_something_left_running_alerts_and_says_it_may_be_the_pers
     {"tool_input": {"command": "ls # build & test\nsed -i 's/x/& y/' app.py"}},
     {"tool_input": {"command": "bash -c 'ls && ls'; eval \"$(ssh-agent -s)\""}},
     {"tool_input": {"command": "grep -c tmux AGENTS.md; which setsid; cat ~/.tmux/tmux.conf; echo a look at now"}},
+    {"tool_input": {"command": "sudo apt-get update; which setsid; env | grep tmux"}},
+    {"tool_input": {"command": "cat > n.txt <<'END OF IT'\nDocs & tests\nEND OF IT\necho $'a & b\\' & c'"}},
     {"tool_input": {"command": "ls", "run_in_background": False}},
     {"tool_input": {"command": "x" * (watch_client.MAX_STRING - 1)}},
     {"tool_input": ["not", "an", "object"]},
@@ -747,7 +763,7 @@ def test_with_nothing_left_running_a_commit_between_calls_is_the_persons(watcher
     assert lands_between_calls(watcher, project, {**bash("ls"), **call}, event) == ({}, {})
 
 
-@pytest.mark.parametrize("command", ["<<A\n", "'", '"$(', "sh -c ", "sh -", "\\", "#", "1=1 ", "a=1;", "eval '", "\n", "a/"])
+@pytest.mark.parametrize("command", ["<<A\n", "'", '"$(', "sh -c ", "sh -", "\\", "#", "1=1 ", "a=1;", "eval '", "\n", "a/", "$'", "<<''\n", "\\\n", "sudo ", "sudo\n", "0> ", "<<a \\\n"])
 def test_a_long_command_is_looked_through_quickly(command):
     """It is read while other hooks wait, so no command may take a time that grows with its square."""
     started = time.process_time()

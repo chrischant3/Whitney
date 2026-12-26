@@ -109,21 +109,30 @@ WORD = re.compile(r"[a-z]+")
 MAX_BLOB_BYTES = 5 * 1024 * 1024
 # How many committed files are read into memory at a time.
 SEARCHED_TOGETHER = 50
-# What in a shell command (_as_run) can leave something running after it returns: a lone `&`, or a command that
-# starts another in a session of its own or at a later time. A command is the first word there, or comes after
-# a separator, a quote, a variable set for it, or a word that runs the rest, with its options.
+# What starts a command in a session of its own or at a later time, so that it is still running after the call returns.
+STARTER = r"(?:[^\s;&|]*/)?(?:(?:setsid|coproc|systemd-run|tmux|crontab)\b|screen\s+-|at\s+(?:now\b|-[ft]\s))"
+# A word that runs the command after it, which can come after options with values of their own (`sudo -u bob tmux`).
+RUNS_REST = r"(?:sudo|doas|env|exec|command|nohup|time|timeout|nice|ionice|stdbuf|xargs|-exec(?:dir)?)"
+# What in a shell command (_as_run) can leave something running after it returns: a lone `&`, or a STARTER that is
+# the first word there, or comes after a separator, a quote, a variable set for it or a redirection, or is anywhere
+# in a command that RUNS_REST starts. `sudo apt install tmux` counts too: too much is better than a commit missed.
 BACKGROUND = re.compile(
     r"(?<![&<>|\\])&(?![&>])"
-    r"|(?:^|[;&|(){`!\n'\"])\s*+(?:(?:\w+=[^\s;&|]*|-[^\s;&|]+|\d[\w.]*|then|do|else|if|while|until|sudo|env|exec|command|nohup|time|timeout|nice|xargs)\s+)*+"
-    r"(?:[^\s;&|]*/)?(?:(?:setsid|coproc|systemd-run|tmux|crontab)\b|screen\s+-|at\s+(?:now\b|-[ft]\s))"
-)
-SHELL = re.compile(r"\b(?:ba|da|k|z)?sh\b")
+    r"|(?:^|[;&|(){`!\n'\"])\s*+(?:(?:\w+=[^\s;&|]*|\d*[<>]+\s*[^\s;&|<>]+|then|do|else|elif|if|while|until)\s+)*+" + STARTER
+    + rf"|(?:^|[\s;&|(){{`!'\"/]){RUNS_REST}\s(?:\\\n|[^\n;&|])*?(?<=[\s'\"]){STARTER}"
+)  # fmt: skip
+# A shell's name, or another way to say which shell.
+SHELL = re.compile(r"\b(?:ba|da|k|z|fi|c|tc|a|mk)?sh\b|\$\{?SHELL\b|\bsu\b")
 # What in a shell command can run a text given to it: a shell, eval or a command substitution.
 RUNS_TEXT = re.compile(rf"{SHELL.pattern}|\beval\b|\$\(|`")
-# A line of a shell command that starts a heredoc, and the heredoc up to its last line.
-HEREDOC = re.compile(r"""^([^\n]*(?<!<)<<-?[ \t]*\\?(['"]?)(\w+)\2[^\n]*\n)(?:[^\n]*\n)*?[ \t]*\3$""", re.MULTILINE)
-# A comment, a quoted string or an escaped character in a shell command.
-SHELL_TEXT = re.compile(r"""\\[^\n]|(?<![^\s;&|()])#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*\"""", re.DOTALL)
+# A line of a shell command that starts a heredoc, and the heredoc up to its last line. The word that ends it can
+# be anything in quotes, even nothing.
+HEREDOC = re.compile(
+    r"""^([^\n]*(?<!<)<<-?[ \t]*(?:(['"])([^'"\n]*)\2|\\?([^\s'"\\;&|<>()]+))[^\n]*\n)(?:[^\n]*\n)*?[ \t]*(?:\3|\4)$""",
+    re.MULTILINE,
+)
+# A comment, a quoted string ($'...' can hold an escaped quote) or an escaped character in a shell command.
+SHELL_TEXT = re.compile(r"""\\[^\n]|(?<![^\s;&|()])#[^\n]*|\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*\"""", re.DOTALL)
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
 # A folder that changed less than this long ago is listed again at the next call: a file system's clock can
 # tick every two seconds, so a second change can leave the same time.
@@ -666,8 +675,15 @@ def _as_run(command: str) -> str:
     A heredoc for a shell stays, and so does every quoted string and comment
     if RUNS_TEXT is in the command: too much is better than a commit missed.
     """
-    command = HEREDOC.sub(lambda found: found[0] if SHELL.search(found[1]) else found[1], command)
-    return command if RUNS_TEXT.search(command) else SHELL_TEXT.sub("_", command)
+
+    def kept(heredoc: re.Match) -> str:
+        start = heredoc.start()
+        while command.endswith("\\\n", 0, start):  # the line continues the one before it, which can hold the shell's name
+            start = command.rfind("\n", 0, start - 1) + 1
+        return heredoc[0] if SHELL.search(command, start, heredoc.end(1)) else heredoc[1]
+
+    run = HEREDOC.sub(kept, command)
+    return run if RUNS_TEXT.search(run) else SHELL_TEXT.sub("_", run)
 
 
 def _tool_event(given: Any) -> str:
