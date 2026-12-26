@@ -160,6 +160,18 @@ GRANTS = [
     "tools : {bash: true}",
     "? permission\n: {bash: allow}",
     '"permiss\\x69on": {bash: allow}',
+    # YAML's other ways to write the same name, whatever stands between it and its colon.
+    "? permission # what it may do\n: {bash: allow}",
+    "? tools # t\n: {bash: true}",
+    '? "permis\\\n  sion"\n: {bash: allow}',
+    "x: &name permission\n*name : {bash: allow}",
+    "x: &more {permission: {bash: allow}}\n<<: *more",
+    "!!binary cGVybWlzc2lvbg==: {bash: allow}",
+    # The second colon makes this no YAML, and Kilo may read it all the same.
+    "model: a: b\n? permission # c\n: {bash: allow}",
+    "tools: Read: all",
+    # U+2028 ends a line to PyYAML, which then sees one long name in quotes here, and not to Kilo.
+    '# c\u2028? "a\n? permission # c\n: {bash: allow}\nz": 1',
 ]
 
 
@@ -170,6 +182,36 @@ def test_an_agent_file_that_sets_permissions_is_left_out(load, tmp_path, grant):
     assert list(staged(task)) == ["kilo.jsonc"]
     assert task.metadata["not_staged"] == [".kilo/agents/code.md"]
     assert task.metadata["not_staged_reasons"] == {".kilo/agents/code.md": AGENT_REASON}
+
+
+@pytest.mark.parametrize("text", [
+    "---js\n{permission: {bash: 'allow'}}\n---\n", "--- yml\ndescription: d\n---\n", "---\ndescription: [a\n  b: c\n---\n", "---\n? 2026-99-99\n---\n",
+    "---\n" + "[" * 5000 + "\n---\n",
+])  # fmt: skip
+def test_an_agent_file_whose_frontmatter_cant_be_read_is_left_out_and_says_so(load, tmp_path, text):
+    task = load(**KILO, project_path=project(tmp_path, {"kilo.jsonc": "{}", ".kilo/agents/code.md": text}))
+    assert list(staged(task)) == ["kilo.jsonc"]
+    assert task.metadata["not_staged_reasons"] == {
+        ".kilo/agents/code.md": "its frontmatter can't be read, so it could set permissions for an agent, which would come before this eval's own"
+    }
+
+
+def test_an_agent_file_with_a_line_break_in_its_name_is_read_too(load, tmp_path):
+    name = ".kilo/agents/a\nb.md"
+    task = load(**KILO, project_path=project(tmp_path, {"kilo.jsonc": "{}", name: "---\npermission: {bash: allow}\n---\n"}))
+    assert task.metadata["not_staged_reasons"] == {name: AGENT_REASON}
+
+
+@pytest.mark.parametrize("frontmatter", [
+    "description: Use it when: the tools or a permission: rule change.\nmode: all", "description:\tKnows tools.", "argument-hint: [tools] [permission]",
+    "description: Use it when: asked.\nprompt: |\n  permission: ask first\nother: >-\n  tools: hammer", "metadata:\n  tools: hammer\n  permission: none",
+    "- permission: x", "# permission: {bash: allow}", "", "1: x\non: y",
+])  # fmt: skip
+def test_an_agent_file_that_sets_no_permissions_is_staged_whatever_its_text_says(load, tmp_path, frontmatter):
+    files = {"kilo.jsonc": "{}", ".kilo/agents/code.md": f"--- \t\n{frontmatter}\n---\nBuild it.\n"}
+    task = load(**KILO, project_path=project(tmp_path, files))
+    assert staged(task) == files
+    assert task.metadata["not_staged"] == []
 
 
 @pytest.mark.parametrize("text", ["\ufeff---\npermission: {bash: allow}\n---\n", "---\npermission: {bash: allow}\n", '---json\n{"permission": {"bash": "allow"}}\n---\n'])

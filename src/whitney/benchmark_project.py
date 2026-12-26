@@ -15,6 +15,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+import yaml
+
 from whitney import evidence, shipped_evals, targets
 from whitney.agent import redact, redact_run
 from whitney.project_files import (
@@ -33,13 +35,17 @@ from whitney.static_checks import parse_jsonc
 
 PERMISSIONS_REASON = "left out of the staged config: this eval's agent gets no more than the eval's own permissions"
 AGENT_REASON = "it sets permissions for an agent, which would come before this eval's own"
+UNREADABLE_REASON = "its frontmatter can't be read, so it could set permissions for an agent, which would come before this eval's own"
 # What only takes away: an `ask` too, which Kilo turns down where nobody can answer, and False in `tools`, an older form of `permission`.
 TAKES_AWAY = ("ask", "deny", False)
 AGENT_SECTIONS = ("agent", "mode", "command")  # the sections of a Kilo config whose entries can have permissions of their own
 # The files Kilo makes agents and commands of (project_files.KILO_ASSET_DIRS and KILO_WORKFLOW_DIRS), as a Mac's disk reads them.
-AGENT_FILE = re.compile(r"\.kilo(?:code)?/(?:agents?|modes?|commands?|workflows)/.*\.md", re.IGNORECASE)
-# A key of a file's frontmatter that sets permissions, in any of YAML's ways to write one, or an escape that could spell it.
-PERMISSION_KEY = re.compile(r"""(?<![\w-])(?:permission|tools)["']?\s*:|\\[xuU]""")
+AGENT_FILE = re.compile(r"\.kilo(?:code)?/(?:agents?|modes?|commands?|workflows)/.*\.md", re.IGNORECASE | re.DOTALL)
+PERMISSION_SETTINGS = ("permission", "tools")  # what sets permissions, in a Kilo config and in a file's frontmatter
+# Kilo may read frontmatter that YAML refuses for what a line says, as in `description: Use it when: ...`, so Whitney then
+# reads it without what its lines say. A line that opens a block of text (| or >) stays, for the lines in the block.
+LINE_WITH_TEXT = re.compile(r"^([\w-]+):[ \t]*[^|>\s].*$", re.MULTILINE)
+YAML_1_1_LINE_ENDS = re.compile("[\x85\u2028\u2029]")  # PyYAML ends a line at each. YAML 1.2 doesn't, so Kilo may not either
 BOM = "\ufeff"
 
 
@@ -105,15 +111,16 @@ def _within(permissions: Mapping[str, Any], files: Mapping[str, str]) -> tuple[d
 
     A config keeps every rule that only takes away, and a file it doesn't
     need to change is staged as written. A file that makes an agent or a
-    command is left out whole if its frontmatter sets permissions, and
-    .kilocodemodes always is, since the groups of each of its modes do.
-    Two ways to hide a rule aren't seen: a frontmatter key written as a YAML
-    alias, and a setting's name that Kilo fills in from `{env:NAME}`.
+    command is left out whole if its frontmatter sets permissions or can't be
+    read, and .kilocodemodes always is, since the groups of each of its modes
+    set them. One way to hide a rule isn't seen: a setting's name that Kilo
+    fills in from `{env:NAME}`.
     """
     staged, left_out = {}, {}
     for path, text in files.items():
-        if path.casefold() == KILO_MODES_FILE or (AGENT_FILE.fullmatch(path) and PERMISSION_KEY.search(_frontmatter(text))):
-            left_out[path] = AGENT_REASON
+        reason = AGENT_REASON if path.casefold() == KILO_MODES_FILE else _agent_reason(text) if AGENT_FILE.fullmatch(path) else None
+        if reason:
+            left_out[path] = reason
             continue
         if path in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS):
             config = parse_jsonc(text)
@@ -123,6 +130,23 @@ def _within(permissions: Mapping[str, Any], files: Mapping[str, str]) -> tuple[d
                 left_out |= {f"{path}: {name}": PERMISSIONS_REASON for name in taken}
         staged[path] = text
     return staged, left_out
+
+
+def _agent_reason(text: str) -> str | None:
+    """Why the text of a file that Kilo makes an agent or a command of can't be staged, or None if its frontmatter sets no permissions."""
+    opening, _, settings = _frontmatter(text).partition("\n")
+    if opening.strip("- \t"):  # `---js` or `---json`: written in another language than YAML
+        return UNREADABLE_REASON
+    settings = YAML_1_1_LINE_ENDS.sub("_", settings)
+    for written in (settings, LINE_WITH_TEXT.sub(r"\1: text", settings)):
+        try:
+            read = yaml.safe_load(written)
+        except (yaml.YAMLError, ValueError, RecursionError):  # a ValueError is for a date that isn't one
+            continue
+        # YAML can write a name in base64 too, which PyYAML reads as bytes.
+        sets = isinstance(read, dict) and any(isinstance(key, bytes) or key in PERMISSION_SETTINGS for key in read)
+        return AGENT_REASON if sets else None
+    return UNREADABLE_REASON
 
 
 def _frontmatter(text: str) -> str:
@@ -140,7 +164,7 @@ def _hold_config(permissions: Mapping[str, Any], config: dict) -> list[str]:
             holders += [(f"{section}.{name}.", entry) for name, entry in entries.items() if isinstance(entry, dict)]
     taken = []
     for where, holder in holders:
-        for key in ("permission", "tools"):
+        for key in PERMISSION_SETTINGS:
             written = holder.get(key, "deny")
             if isinstance(written, dict):
                 held = {tool: _held(permissions, tool, rule) for tool, rule in written.items()}
