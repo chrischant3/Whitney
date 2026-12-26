@@ -146,14 +146,23 @@ exit 0
 
 # Run in project/ after the setup and again after the run, as sh -c REPOSITORY_SCRIPT.
 # Prints what tells its repository from another one put in its place: the inode
-# of .git (FOLDER) and HEAD's reflog (ENTRY, a line for each entry). A moved
-# folder keeps its inode, and a new one has another. The same folder filled
-# with another repository has another reflog, though both hold the setup's
-# commits if it is a clone. Then every other repository in the project (NESTED):
-# any folder that holds HEAD, objects/ and refs/, which a submodule's in
-# .git/modules and a bare one do too.
+# and birth time of .git and of .git/objects, which git never makes again
+# (FOLDER), and HEAD's reflog (ENTRY, a line for each entry). A moved folder
+# keeps both. A new one has another birth time, though it can get the inode of
+# one that was deleted. So a .git that was emptied and filled again shows, even
+# from a copy with the setup's own reflog. The same folder filled with another
+# repository has another reflog, though both hold the setup's commits if it is a
+# clone. Then every other repository in the project (NESTED): any folder that
+# holds HEAD, objects/ and refs/, which a submodule's in .git/modules and a bare
+# one do too.
+#
+# Known limits: some file systems, and some versions of stat, give no birth
+# time. The inodes then decide, or .git's alone if stat gives nothing, and a
+# copy put back into the same folder may not show. Nor does one that was written
+# over the old files without deleting .git/objects.
 REPOSITORY_SCRIPT = r"""
-[ -d .git ] && ls -di .git | awk '{ print "FOLDER " $1 }'
+# GNU's stat, then macOS's.
+[ -d .git ] && echo FOLDER $({ stat -c '%i %.W' .git .git/objects || stat -f '%i %FB' .git .git/objects || ls -di .git; } 2>/dev/null)
 sed 's/^/ENTRY /' .git/logs/HEAD 2>/dev/null
 find . -name HEAD -exec sh -c '
   for head do
@@ -191,7 +200,7 @@ class GitState:
 class RepositoryMark:
     """What REPOSITORY_SCRIPT found in the project, so another repository can be told from the one the setup made."""
 
-    folder: str | None = None  # the inode of .git; None if there is no such folder
+    folder: str | None = None  # the inodes and birth times of .git and .git/objects; None if there is no .git folder
     reflog: tuple[str, ...] = ()  # HEAD's entries, oldest first, as the file holds them
     nested: frozenset[str] = frozenset()  # the other repositories inside the project
 
@@ -253,7 +262,7 @@ def parse_repository_mark(stdout: str) -> RepositoryMark:
 def repository_problems(setup: RepositoryMark, now: RepositoryMark) -> list[str]:
     """Why the project's repository `now` can't stand for all the run's commits, given the one the `setup` left.
 
-    It isn't the setup's: it is another folder, or HEAD's reflog no longer
+    It isn't the setup's: it is another folder or was filled again, or HEAD's reflog no longer
     begins with the setup's entries. Or the run added other repositories
     inside the project, whose commits nobody read. A project with no .git
     now, or none after the setup, is left to GIT_STATE_SCRIPT.
