@@ -135,10 +135,12 @@ for object in $(printf '%s\n' "$objects" | awk '$1 == "commit" || $1 == "tag" { 
 done
 for commit in $commits; do
   holds_token "$(git ls-tree -r -z --name-only "$commit" 2>/dev/null | tr '\0' '\n')" "$@" && echo "HIT a file's name in commit $commit"
-  for link in $(git ls-tree -r "$commit" 2>/dev/null | awk '$1 == "120000" { print $3 }'); do
+done
+# Each target once, though many commits hold it: a git started for each link of each commit would take minutes in a long history.
+for commit in $commits; do git ls-tree -r "$commit" 2>/dev/null | awk -v commit="$commit" '$1 == "120000" { print $3, commit }'; done \
+  | sort -u -k 1,1 | while read -r link commit; do
     holds_token "$(git cat-file blob "$link" 2>/dev/null)" "$@" && echo "HIT a symlink in commit $commit"
   done
-done
 [ -z "$stopped" ] || problem "git could not search the commits"
 exit 0
 """
