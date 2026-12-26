@@ -16,6 +16,7 @@ from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 
 from whitney.lines import split_lines
 from whitney.static_checks import parse_jsonc
@@ -54,7 +55,8 @@ NOT_UTF8_REASON = "not UTF-8 text"
 # skills.paths names more skill folders, which can be anywhere on the machine, so it is stripped
 # from the staged config as the connection keys are, and named in the report. Kilo takes a list too, of folders and
 # web addresses (7.8.28 and 7.11.3), and then the ones outside the project are.
-SKILLS_KEY, SKILL_PATHS_KEY = "skills", "paths"
+SKILLS_KEY, SKILL_PATHS_KEY, SKILL_URLS_KEY = "skills", "paths", "urls"
+WEB_ADDRESS = ("http://", "https://")
 SKILL_PATHS_REASON = "left out of the staged config: its folders can be outside the project"
 # So are references: folders and git repositories that Kilo 7.8.28 and 7.11.3 have the agent read without asking, wherever
 # they are, unless the config has a rule of its own for external_directory (seen 2026-12-26). It takes either name.
@@ -521,7 +523,7 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
         for key, setting in other_settings.items() for string in keys_and_strings(setting)[1] for variable in VARIABLE_START.findall(string)
     ]
     loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text) else []
-    found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS or key in (*REFERENCE_KEYS, SHELL_CONFIG_KEY)), *paths, *commands, *disguised, *variables, *loose]
+    found = [*(key for key in config if key in CONNECTION_CONFIG_KEYS or key in (*REFERENCE_KEYS, SHELL_CONFIG_KEY)), *paths, *_fetches(config), *commands, *disguised, *variables, *loose]
     return list(dict.fromkeys(found))
 
 
@@ -672,7 +674,32 @@ def _skill_folders(config: dict) -> str | None:
 
 
 def _is_a_folder_outside(skill: object) -> bool:
-    return isinstance(skill, str) and not skill.lower().startswith(("http://", "https://")) and _leaves_the_project(skill)
+    return isinstance(skill, str) and not _is_an_address(skill) and _leaves_the_project(skill)
+
+
+def _is_an_address(entry: object) -> bool:
+    return isinstance(entry, str) and entry.lower().startswith(WEB_ADDRESS)
+
+
+def _fetches(config: dict) -> list[str]:
+    """Each server that a Kilo config has Kilo fetch skills or instructions from when it starts, with the setting that names it.
+
+    What it serves can change after an eval has been read and trusted, so only
+    a project may name one, for itself. The server alone is given, since the
+    rest of an address can hold a key.
+    """
+    skills = config.get(SKILLS_KEY)
+    listed = keys_and_strings(skills.get(SKILL_URLS_KEY))[1] if isinstance(skills, dict) else [*filter(_is_an_address, skills if isinstance(skills, list) else [])]
+    instructions = [*filter(_is_an_address, instructions_in(config))]
+    return [f"a fetch from {_server(address)} in `{key}`" for key, addresses in ((SKILLS_KEY, listed), ("instructions", instructions)) for address in addresses]
+
+
+def _server(address: str) -> str:
+    try:
+        parts = urlsplit(address)
+    except ValueError:  # an address no program could use, such as http://[
+        return "an address"
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
 
 def _with_a_command(config: dict, key: str) -> list[str]:

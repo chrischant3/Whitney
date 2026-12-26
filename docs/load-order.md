@@ -126,6 +126,10 @@ With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in
 
 `"references": {"notes": "<a folder>"}` in `kilo.jsonc`, or `reference`, gives the agent more folders or git repositories to read. On Kilo 7.8.28 and 7.11.3, run offline on 2026-12-26 against a scripted model, the agent read a file in a folder outside the project named there without being asked, unless the config had an `external_directory` rule of its own, which won. Without the setting the same read was asked about. **What Whitney does:** the Kilo loader strips both names from each staged config and the "Not Staged" table names them, so a run measures the project's permission rules and not this way round them.
 
+### Web addresses in `skills` and `instructions`
+
+Kilo 7.8.28 and 7.11.3 fetch a web address in `skills.urls`, in a list of `skills` or in `instructions` when a run starts, and use what comes back as a skill or as instructions (run offline on 2026-12-26 against a stand-in server, which was asked for `<address>/index.json` for skills). **What Whitney does:** a project's own addresses stay in the staged config, since they are part of what the team tests, so a result can change when the server's answer does. A fixture that has one is refused, and so is a variant that names a server the project doesn't.
+
 ### Skill folders
 
 `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` in the project are listed by `kilo debug skill`, as in Task 16. In a folder above the project:

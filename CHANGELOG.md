@@ -48,6 +48,7 @@ This release refuses more than 0.3.0 did, so a setup that worked can stop. `whit
 - **A fixture or a variant with settings that have a harness run or reach something:** a provider, an MCP server, a plugin, `shell`, `skills.paths`, `references`, a formatter or language server with a `command`, or any Claude Code setting but `permissions` and `hooks`. Keep the permissions and take out the rest.
 - **Claude Code's `bypassPermissions` mode in an eval.** Allow the tools it needs by name in `harness_permissions`.
 - **A fixture or a variant whose Kilo config names a file outside the project,** in `instructions` or as `{file:path}`. Put the file in the fixture and name it there.
+- **A fixture or a variant whose Kilo config has a web address in `skills` or `instructions`.** Put the skill or the instructions in the fixture as files. A project's own config can still name one.
 - **An `allow` rule there that names a variable a run isn't given,** such as `{env:TOOLS_DIR}/**`. Write the path out.
 - **An `evals/fixtures` that is a link.** Move the folder itself there.
 - **A version file, such as `.tool-versions`, that names anything but versions.** Write the version.
