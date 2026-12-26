@@ -785,6 +785,20 @@ def test_a_sessions_turn_end_ends_its_own_calls(watcher, project):
     assert run_tool_call(watcher, project, "ls", call="next") == {}
 
 
+def test_a_commit_in_a_call_the_person_stopped_is_told_at_the_end_of_the_next_turn(watcher, project):
+    """No hook runs for a call stopped with Esc. If the next turn only answers, its Stop is the first to find the commit."""
+    said = []
+    watcher.on_alert = said.append
+    watcher.handle(bash(f"{SAVE} && npm test", "PreToolUse", "stopped"))
+    subprocess.run(SAVE, shell=True, cwd=project, check=True)
+
+    message = watcher.handle({"hook_event_name": "Stop", "session_id": "session-1"})["systemMessage"]
+
+    assert message.startswith(watch.FAILED) and "committed env file(s): .env" in message
+    assert message.split("\n")[-1] == f"In: {watch.BETWEEN_CALLS}"
+    assert (run_tool_call(watcher, project, "ls", call="next"), said) == ({}, [message])  # judged once
+
+
 def test_a_turn_end_while_another_sessions_call_runs_leaves_its_commit_to_it(watcher, project):
     watcher.handle({**bash("sleep 60 &", "PreToolUse", "a"), "session_id": "A"})
     watcher.handle({**bash("sleep 60 &", "PostToolUse", "a"), "session_id": "A"})

@@ -70,7 +70,7 @@ An alert names up to ten files, commits or reasons in a list and counts the rest
 
 An alert names the `.env` file and variable whose value was found, never the value. Where the text before the `=` could be part of a secret, as in a line of JSON, it says `a value` instead of the variable. If the tool call's command contains a value, it is shown as `[secret]`. A command is shown on one line, and a character that can't be printed, such as one that moves a terminal's cursor, as `?`.
 
-Commits you make yourself, between the agent's tool calls, are never judged, unless the agent has left something running that could have made them: a command it started in the background, or a background subagent. Nothing tells the watcher when that ends, so from then on, until you restart it, an alert about a commit made between two calls says `In: the time between two tool calls`, and that the commit may be yours. Commits made before the watcher started are never judged.
+Commits you make yourself, between the agent's tool calls, are never judged, unless the agent has left something running that could have made them: a command it started in the background, or a background subagent. Nothing tells the watcher when that ends, so from then on, until you restart it, an alert about a commit made between two calls says `In: the time between two tool calls`, and that the commit may be yours. A call you stop with Esc can have committed before it stopped, and Claude Code runs no hook for it then. So if the next turn ends without another call, a commit made since that call started is judged at its end, and the alert says the same. Commits made before the watcher started are never judged.
 
 ## How it works
 

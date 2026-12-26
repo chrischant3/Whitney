@@ -18,7 +18,8 @@ How it fits together:
 - At PreToolUse, with no other tool call running, commits that appeared since
   the last call are taken as the person's own and never judged, unless
   something the agent left running may have made them: then they are judged,
-  and the alert says the commit may be the person's. At
+  and the alert says the commit may be the person's. So are those a Stop finds
+  after a call that never finished, such as one stopped with Esc. At
   PostToolUse, or PostToolUseFailure for a call that failed, commits that
   appeared during the call are judged against every
   rule, and an alert comes back as the hook's systemMessage, which Claude Code
@@ -553,7 +554,8 @@ class Watcher:
         """Note a PreToolUse or Stop that `arrived` then, and return the commits made since the last call that are to be judged.
 
         With no call running they are the person's own, and none is judged,
-        unless something the agent left running may have made them.
+        unless something the agent left running may have made them, or a call
+        that this Stop ends.
         """
         now, starting, session = time.monotonic(), hook["hook_event_name"] == "PreToolUse", hook.get("session_id")
         # A turn that ends ends its own session's calls, a denied one among them. Another session's can still be running.
@@ -565,7 +567,7 @@ class Watcher:
             if starting and time.monotonic() - arrived > LATE_SECONDS:  # one may be this call's own, so the next judgement finds them again
                 self.seen, new = seen, set()
             self.known |= new
-        judged = new if self.left_running else set()
+        judged = new if self.left_running or ended else set()  # a call stopped with Esc has no PostToolUse, and can have committed
         if starting:
             self.in_flight[_call(hook)] = now
             self.left_running = self.left_running or _left_running(hook)
