@@ -281,6 +281,21 @@ def test_a_projects_skill_addresses_cant_carry_a_variable_and_its_other_settings
     )
 
 
+@pytest.mark.parametrize("skills", [["{file:where.txt}"], {"urls": ["https://example.invalid/{file:where.txt}/"]}], ids=["a list", "urls"])
+def test_nothing_can_take_where_its_skills_come_from_out_of_a_file(evals, project, skills):
+    """Kilo puts the file's text there, which can be a web address that whoever reads the config doesn't see."""
+    (project / "where.txt").write_text("https://example.invalid/skills/")
+    with pytest.raises(ValueError) as raised:
+        loaded(project, {"skills": skills})
+    assert str(raised.value) == (
+        "kilo.jsonc has {file:...} in `skills`, so Whitney can't tell which folder or address Kilo would take skills from; write it out"
+    )
+
+    with pytest.raises(FixtureError, match=re.escape("{file:...} in `skills`, which")):
+        fixture_files(put(evals, {"skills": skills}), "repo")
+    assert "{file:...} in `skills`, which" in refusal({"kilo.jsonc": "{}"}, setting({"/skills": skills}))
+
+
 def filled_in(text: str) -> dict:
     """A config as Kilo would read it, were the variables not set and the files to hold the end of a comment."""
     return parse_jsonc(re.sub(r"\{file:[^}]+\}", "*/", re.sub(r"\{env:[^}]+\}", "", text)))

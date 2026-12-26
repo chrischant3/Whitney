@@ -442,7 +442,7 @@ def _refuse_references(relative: str, config: dict) -> None:
 
     Raises:
         ValueError: a key that Kilo could read as another (DISGUISED_KEY), a loose reference (_has_a_loose_reference), a
-            variable in an address in `skills`, or a {file:...} outside the project. (_instruction_matches refuses a
+            variable or a {file:...} in `skills`, or a {file:...} outside the project. (_instruction_matches refuses a
             variable or a file in `instructions`.)
     """
     for key in keys_and_strings(_without_rules(config))[0]:
@@ -461,8 +461,17 @@ def _refuse_references(relative: str, config: dict) -> None:
             f"{relative} names an environment variable ({{env:...}}) in `{SKILLS_KEY}`, so Kilo could send its value, such as your key, "
             "to that address; write the address out"
         )
+    if _hides_where_skills_are(config):
+        raise ValueError(
+            f"{relative} has {{file:...}} in `{SKILLS_KEY}`, so Whitney can't tell which folder or address Kilo would take skills from; write it out"
+        )
     if _file_reference_leaves(relative, json.dumps(config, ensure_ascii=False)):
         raise ValueError(f"{relative} has {{file:...}} {READS_OUTSIDE}")
+
+
+def _hides_where_skills_are(config: dict) -> bool:
+    """True if a {file:...} is in `skills` of a Kilo config: Kilo puts the file's text there, which can be a folder's or a server's address."""
+    return any(FILE_PATH.search(string) for string in keys_and_strings(config.get(SKILLS_KEY))[1])
 
 
 def _is_kilo_settings_or_code(relative: str) -> bool:
@@ -550,6 +559,7 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
         f"{{env:{variable}}}{f' in `{SKILLS_KEY}`' if key == SKILLS_KEY else ''}"
         for key, setting in other_settings.items() for string in keys_and_strings(setting)[1] for variable in VARIABLE_START.findall(string)
     ]
+    hidden = [f"{{file:...}} in `{SKILLS_KEY}`"] if _hides_where_skills_are(config) else []
     loose = ["a {env:...} or {file:...} in a comment, or without its }"] if _has_a_loose_reference(text) else []
     reaching = {*CONNECTION_CONFIG_KEYS, *REFERENCE_KEYS, SHELL_CONFIG_KEY, *REACHING_CONFIG_KEYS}
     # One that Whitney doesn't know could be a later Kilo's. A number, true, false or one plain word names no server, nor a file to run.
@@ -558,7 +568,7 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
         if key not in reaching | STAGED_CONFIG_KEYS and key not in disguised
         and any(string != setting or re.search(r"\W", string) for string in keys_and_strings(setting)[1])
     ]
-    found = [*(key for key in config if key in reaching), *paths, *_fetches(config), *commands, *disguised, *variables, *loose, *unknown]
+    found = [*(key for key in config if key in reaching), *paths, *_fetches(config), *commands, *disguised, *variables, *hidden, *loose, *unknown]
     return list(dict.fromkeys(found))
 
 
