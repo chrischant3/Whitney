@@ -214,3 +214,21 @@ def test_settings_ask_before_editing_the_rules_files():
         "Edit(/.claude/worktrees/*/CONSTRAINTS.md)",
         "Edit(/.claude/worktrees/*/AGENTS.md)",
     } <= set(settings["permissions"]["ask"])
+
+
+KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "KILO_API_KEY", "OPENAI_API_KEY"]
+
+
+def test_the_check_gets_none_of_the_sessions_keys(project, monkeypatch):
+    # It is the worktree's own code, which can be a branch someone else wrote.
+    for name in KEYS:
+        monkeypatch.setenv(name, "made-up-key-0123456789")
+    monkeypatch.setenv("KEPT_FOR_THE_CHECK", "yes")
+    (project / "scripts" / "check.py").write_text(
+        "import os, pathlib\npathlib.Path('seen').write_text(' '.join(sorted(k for k, v in os.environ.items() if 'made-up-key' in v or k.startswith('KEPT'))))\n"
+    )
+
+    result = run_hook(project, str(project / "app.py"))
+
+    assert (result.returncode, result.stderr) == (0, "")
+    assert (project / "seen").read_text() == "KEPT_FOR_THE_CHECK"

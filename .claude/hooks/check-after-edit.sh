@@ -47,6 +47,11 @@ worktree=$(cd "$folder" && git rev-parse --show-toplevel 2>/dev/null) || exit 0
 python="$worktree/.venv/bin/python"
 [ -x "$python" ] || python=python3
 
-output=$(cd "$worktree" && "$python" scripts/check.py fast 2>&1) && exit 0
+# What runs is the worktree's own check.py and Python, which can be a branch someone else wrote, so it
+# gets none of the session's keys. It still runs as you, with your files and other processes in reach:
+# read such a branch before you let Claude edit files in it.
+without_keys=(env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN
+  -u GH_TOKEN -u GITHUB_TOKEN -u KILO_API_KEY -u OPENAI_API_KEY)
+output=$(cd "$worktree" && "${without_keys[@]}" "$python" scripts/check.py fast 2>&1) && exit 0
 printf '%s\n' "$output" >&2
 exit 2
