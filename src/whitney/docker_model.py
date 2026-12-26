@@ -133,7 +133,8 @@ def answering_model(
             has a login in it, or an address from the environment or a header
             has one that can't be kept out of the log, or that no client can
             read; or that address could have a key in it and there's none for
-            the provider.
+            the provider; or Inspect would call the provider with a client
+            whose replies aren't cleaned.
     """
     from whitney.agent import (
         CUSTOM_HEADERS, ENV_REFERENCE, _secret_name, address_logins, docker_secrets, may_hold_key, may_hold_key_or_login, may_hold_login,
@@ -166,6 +167,9 @@ def answering_model(
         if private and key is None and provider != "kilo":
             remedy = f"set {KEY_VARIABLES[provider]}" if provider in KEY_VARIABLES else f"give {provider}'s address and key in your global Kilo config"
             raise ValueError(f"{source} could have a key in its path or query, which can't be kept out of the log without a key for {provider}; {remedy}")
+        if own and provider not in KEY_VARIABLES:
+            set_there = f"{provider}'s baseURL in your global Kilo config, with its apiKey if it has one"
+            raise ValueError(f"Docker mode needs {set_there}, to keep the key out of the log")
         to_hide = private or os.environ.get(custom) or address_logins()  # the last can be the login of a proxy that calls go through
         if provider == "kilo" and key is None and to_hide:
             key, _ = _gateway(None, None)  # the user's Kilo login
@@ -313,23 +317,28 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
         secrets: the run's others, some of which only could be a key (docker_secrets).
         source: where the address is from: a variable, GLOBAL_CONFIG, or None for one that the log names whole or the provider's own.
     """
-    from whitney.agent import _secret_name, address_logins, header_logins, may_hold_key, may_hold_secret, plain_words
+    from whitney.agent import _secret_name, address_keys, address_logins, header_logins, may_hold_key, may_hold_secret, plain_words, telling_keys
 
     renew = api.initialize
     logins = [*address_logins(), *header_logins([*headers.values(), *secrets])]
     keys = _parts([key, *(value for name, value in headers.items() if _secret_name(name))])
-    others = _parts([*(value for name, value in headers.items() if may_hold_key({name: value})), *secrets])
-    hidden = [secret for secret in keys + others if secret not in api.model_name]  # an address can have the model's name in it, as the log does
-    private = urlsplit(str(api.client.base_url) if source == GLOBAL_CONFIG else "")
-    in_an_error = _without([*logins, *hidden, private.hostname, private.path.rstrip("/")])
-    like_a_key = [secret for secret in hidden if not plain_words(secret) and (secret in keys or not ORDINARY.fullmatch(secret))]
-    in_an_answer = _without([*logins, *like_a_key])
+    called = str(api.client.base_url) if source else ""  # as it is sent, where a character that isn't ASCII is encoded
+    others = _parts([*(value for name, value in headers.items() if may_hold_key({name: value})), *secrets, *telling_keys(called)])
+    like_a_key = [*keys, *(secret for secret in others if not ORDINARY.fullmatch(secret))]
+    private = urlsplit(called if source == GLOBAL_CONFIG else "")
+
+    def hidden(found: list[str]) -> list[str]:
+        return [secret for secret in found if secret not in api.model_name]  # which an address can have in it, and the log names
+
+    in_an_error = _without([*logins, *hidden([*keys, *others, *address_keys(called)]), private.hostname, private.path.rstrip("/")])
+    in_an_answer = _without([*logins, *hidden([secret for secret in like_a_key if not plain_words(secret)])])
 
     async def clean(response) -> None:
         cleaned = in_an_error if response.is_error else in_an_answer
         response.request = response.request.extensions.get(ASKED, response.request)
-        # A redirect is still to be followed, to where `location` says, and nothing logs that.
-        headers = [(name, value if name.lower() == b"location" else cleaned(value)) for name, value in response.headers.raw]
+        # A redirect is still to be followed, to where `location` says, and nothing logs that one.
+        kept = b"location" if response.has_redirect_location else None
+        headers = [(name, value if name.lower() == kept else cleaned(value)) for name, value in response.headers.raw]
         response.headers = type(response.headers)(headers)
         response.extensions["reason_phrase"] = cleaned(response.reason_phrase.encode())  # what follows the status
         response._content = cleaned(await response.aread())
@@ -339,7 +348,7 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
         client.event_hooks["response"].insert(0, clean)  # before Inspect's own, which logs a header and the reason
         if address.userinfo:
             client.auth = (address.username, address.password)
-            api.client.base_url = address = address.copy_with(userinfo=b"")
+        api.client.base_url = address = address.copy_with(userinfo=b"", fragment=None)  # what follows a `#` is never sent
         if source == GLOBAL_CONFIG:
             api.client.base_url = address.copy_with(host=TOLD_HOST, port=None, raw_path=TOLD_PATH)
         elif source and may_hold_secret(str(address)):
@@ -353,6 +362,12 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
     api.initialize = initialize  # which Inspect calls again after some refusals
     clean_first()
     logging.getLogger("httpcore2").setLevel(logging.INFO)  # its debug lines have the private host, and a reply's headers as they came
+    logging.getLogger("httpx2").addFilter(_warns)  # its line for each request has the address
+
+
+def _warns(record: logging.LogRecord) -> bool:
+    """Whether `record` is a warning or worse. A filter, since ANTHROPIC_LOG sets the logger's level when Anthropic's client is loaded, which can be later."""
+    return record.levelno >= logging.WARNING
 
 
 class _Sending:

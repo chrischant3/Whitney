@@ -11,19 +11,22 @@ import logging
 import re
 import socket
 import threading
+import traceback
 import zipfile
 from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import quote
 
+import httpx2
 import pytest
 from inspect_ai import Task, eval
+from inspect_ai.model import GenerateConfig
 from inspect_ai.model._providers.util import hooks
 from inspect_ai.solver import generate
 
 from whitney import cli, docker_model, kilo_models, targets, tasks
-from whitney.agent import address_keys, basic_login, docker_secrets, sent_login
+from whitney.agent import address_keys, basic_login, docker_secrets, sent_login, telling_keys
 from whitney.evidence import run_secrets
 from whitney.report import _model_access_label
 
@@ -437,12 +440,14 @@ def test_an_address_that_the_config_keeps_private_is_left_out_of_an_error_and_no
     assert ask("company/model-a") == "It listens on 127.0.0.1"
 
 
-def test_an_address_given_with_base_url_which_the_log_names_anyway_is_kept_in_an_error(kilo_config, proxy):
+@pytest.mark.parametrize("path", ["/v1", "/team-Zq83mLt92/v1"])
+def test_an_address_given_with_base_url_which_the_log_names_anyway_is_kept_in_an_error(kilo_config, proxy, path):
     kilo_config(company=company())
-    proxy.replies.append((401, "application/json", json.dumps({"error": {"message": f"No route to {proxy.url}"}}).encode()))
+    address = proxy.url.replace("/v1", path)
+    proxy.replies.append((401, "application/json", json.dumps({"error": {"message": f"No route to {address}"}}).encode()))
 
-    with pytest.raises(Exception, match=f"No route to {proxy.url}"):
-        ask("company/model-a", base_url=proxy.url)
+    with pytest.raises(Exception, match=f"No route to {address}"):
+        ask("company/model-a", base_url=address)
 
 
 def test_an_answer_keeps_its_own_words_and_numbers_where_a_setting_is_like_them(kilo_config, proxy):
@@ -1122,6 +1127,17 @@ def test_a_login_in_an_address_that_inspect_would_call_by_itself_is_refused(kilo
     assert str(refused.value) == f"{variable} has a user or password in it, which can't be kept out of the log {says}"
 
 
+def test_a_provider_with_neither_an_address_nor_a_key_in_the_config_is_refused(kilo_config, monkeypatch):
+    """Inspect has a client of its own for it, which would log a key, or the login of the proxy it calls through, if a server repeats one."""
+    kilo_config(groq={"npm": "@ai-sdk/openai-compatible", "models": {"model-a": MODEL_A}})
+    monkeypatch.setenv("GROQ_API_KEY", KEY)
+
+    with pytest.raises(ValueError) as refused:
+        docker_model.answering_model("groq/model-a", "groq/model-a", None, None, docker_model.own_provider("groq/model-a"))
+
+    assert str(refused.value) == "Docker mode needs groq's baseURL in your global Kilo config, with its apiKey if it has one, to keep the key out of the log"
+
+
 def asked_once(model: str):
     """What answers `model`, without the client's own retries, which wait a few seconds after an answer it can't read."""
     answering = docker_model.answering_model(model, model, None, None)
@@ -1402,6 +1418,26 @@ def test_an_error_still_says_why_nothing_could_be_reached(behind_a_key, tmp_path
     assert IN_PATH not in str(written)
 
 
+def test_an_error_says_why_each_address_of_a_host_with_several_couldnt_be_reached(behind_a_key):
+    """A name such as localhost can stand for two, ::1 and 127.0.0.1. Which this machine has isn't certain, so the client's `send` fails here as it does then."""
+    model = behind_a_key(*IN_THE_CONFIG[0])
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+    answering.api.client.max_retries = 0
+
+    async def fails(request, **options):
+        each = [OSError(f"Connect call failed ('{IN_PATH}', 80)"), OSError("Network is unreachable")]
+        raise httpx2.ConnectError("All connection attempts failed") from ExceptionGroup("multiple connection attempts failed", each)
+
+    answering.api.client._client.send.send = fails
+
+    with pytest.raises(Exception) as failed:
+        asyncio.run(answering.generate("ping", config=GenerateConfig(max_retries=0)))
+
+    said = "".join(traceback.format_exception(failed.value))
+    assert "Connect call failed" in said and "Network is unreachable" in said
+    assert IN_PATH not in said
+
+
 @BY_ANY_ROUTE
 def test_a_key_in_an_addresss_path_is_left_out_after_inspect_renews_its_client(behind_a_key, proxy, monkeypatch, route):
     model = behind_a_key(*route)
@@ -1428,7 +1464,7 @@ def test_a_redirect_is_followed_from_the_real_address(behind_a_key, proxy, monke
     monkeypatch.setattr(hooks.logger, "log", lambda level, message: written.append(message))
     path = {"@ai-sdk/openai-compatible": "/v1/chat/completions", "@ai-sdk/anthropic": "/v1/messages"}.get(route[1], "/v1/responses")
     location = f"{moved_to.format(host=proxy.url.split('/')[2])}/{IN_PATH}/moved{path}"
-    proxy.replies.append((307, "text/plain", b"", ("location", location)))
+    proxy.replies.append((307, "text/plain", b"", ("Location", location)))
 
     assert ask(model) == "PONG"
 
@@ -1467,17 +1503,47 @@ def test_a_host_header_of_the_users_own_is_sent_as_it_is(kilo_config, proxy, mon
     assert written and IN_PATH not in str(written)
 
 
+@pytest.mark.parametrize("key", [IN_PATH, "Zq83m/Lt92x/Vb7=="], ids=["plain", "with a slash"])
 @pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_THE_CONFIG[1], IN_A_VARIABLE[0]])
-def test_a_key_in_an_addresss_query_is_sent_as_before_and_left_out(behind_a_key, proxy, tmp_path, caplog, capsys, route):
-    model = behind_a_key(*route, f"{proxy.url}?code={IN_PATH}")
-    refusal = json.dumps({"error": {"type": "invalid_request_error", "message": f"No code {IN_PATH}"}})
+def test_a_key_in_an_addresss_query_is_sent_as_before_and_left_out(behind_a_key, proxy, tmp_path, caplog, capsys, route, key):
+    model = behind_a_key(*route, f"{proxy.url}?code={key}")
+    refusal = json.dumps({"error": {"type": "invalid_request_error", "message": f"No code {key}"}})
     proxy.replies += [(400, "application/json", refusal.encode())] * 2
 
     written = all_it_writes(docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)), tmp_path, caplog, capsys)
 
     path = proxy.seen[0].path
-    assert path in (f"/v1/?code={IN_PATH}chat/completions", f"/v1/?code={IN_PATH}responses")  # which is what OpenAI's client makes of one
+    assert path in (f"/v1/?code={key}chat/completions", f"/v1/?code={key}responses")  # which is what OpenAI's client makes of one
     assert "No code [redacted]" in written
+    assert key not in written
+
+
+@pytest.mark.parametrize("status", [401, 200])
+def test_a_key_that_isnt_ascii_is_left_out_as_it_was_sent_too(behind_a_key, proxy, status):
+    """One in the global Kilo config stops the run, as any setting there that isn't ASCII does."""
+    key = "cl\u00e9-Zq83mLt92xVb"
+    model = behind_a_key(*IN_A_VARIABLE[0], proxy.url.replace("/v1", f"/{key}/v1"))
+    said = f"No entry with {quote(key)}, which is {key}"
+    reply = json.dumps({"error": {"message": said}} if status == 401 else ANSWERS["/v1/responses"]).replace("PONG", said)
+    proxy.replies += [(status, "application/json", reply.encode())] * 2
+
+    try:
+        answer = ask(model)
+    except Exception as refused:
+        answer = str(refused)
+
+    assert proxy.seen[0].path == f"/{quote(key)}/v1/responses"
+    assert "No entry with [redacted], which is [redacted]" in answer
+
+
+@pytest.mark.parametrize("route, path", [(IN_THE_CONFIG[0], "/v1#"), (IN_THE_CONFIG[2], "/#"), (IN_A_VARIABLE[0], "/v1#"), (IN_A_VARIABLE[2], "/#")])
+def test_what_follows_a_hash_in_an_address_is_never_sent_and_is_left_out(behind_a_key, proxy, tmp_path, caplog, capsys, route, path):
+    model = behind_a_key(*route, proxy.url.replace("/v1", f"{path}{IN_PATH}/v1"))
+
+    written = all_it_writes(docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)), tmp_path, caplog, capsys)
+
+    assert "PONG" in written
+    assert proxy.seen[0].path.startswith("/v1/") and IN_PATH not in proxy.seen[0].path
     assert IN_PATH not in written
 
 
@@ -1494,6 +1560,35 @@ def test_a_replys_headers_are_left_out_of_a_log_of_everything(behind_a_key, prox
     assert IN_PATH not in written and "127.0.0.1" not in written
 
 
+@pytest.mark.parametrize("status", [200, 300, 401])
+def test_where_a_reply_that_isnt_followed_points_to_is_left_out_of_a_log_of_everything(behind_a_key, proxy, tmp_path, caplog, capsys, status):
+    """Anthropic's client logs a reply's headers at that level."""
+    model = behind_a_key(*IN_A_VARIABLE[2])
+    answer = json.dumps(ANSWERS["/v1/messages"] if status == 200 else {"error": {"message": "Not here"}}).encode()
+    proxy.replies += [(status, "application/json", answer, ("location", f"/{IN_PATH}/login"))] * 2
+
+    written = all_it_writes(
+        docker_model.answering_model(model, model, None, None), tmp_path, caplog, capsys, log_level="debug", log_level_transcript="debug",
+    )  # fmt: skip
+
+    assert "/[redacted]/login" in written
+    assert IN_PATH not in written
+
+
+@pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_A_VARIABLE[0], IN_A_VARIABLE[2]])
+def test_the_line_that_the_library_below_the_clients_writes_of_a_request_is_left_out(behind_a_key, proxy, caplog, route):
+    """It names the address as it was called. `ANTHROPIC_LOG=info` turns it on when Anthropic's client is first loaded, which can be after Inspect turned it off."""
+    model = behind_a_key(*route)
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+    caplog.set_level(logging.INFO, logger="httpx2")
+
+    assert asyncio.run(answering.generate("ping")).completion == "PONG"
+    logging.getLogger("httpx2").warning("What it warns of")
+
+    assert proxy.seen[0].path.startswith(f"/{IN_PATH}/v1/")
+    assert [record.message for record in caplog.records if record.name == "httpx2"] == ["What it warns of"]
+
+
 def test_the_name_of_the_model_in_an_addresss_path_is_kept_in_an_answer(kilo_config, proxy):
     kilo_config(company=company(proxy.url.replace("/v1", f"/deployments/gpt-4o-mini/{IN_PATH}/v1"), models={"gpt-4o-mini": MODEL_A}))
     answer = json.dumps(ANSWERS["/v1/chat/completions"]).replace("PONG", f"I'm gpt-4o-mini at {IN_PATH}")
@@ -1502,11 +1597,32 @@ def test_the_name_of_the_model_in_an_addresss_path_is_kept_in_an_answer(kilo_con
     assert ask("company/gpt-4o-mini") == "I'm gpt-4o-mini at [redacted]"
 
 
+@pytest.mark.parametrize("status", [200, 401])
+def test_the_name_of_the_model_is_kept_however_long_it_is(kilo_config, proxy, status):
+    name = "gpt-5.2-codex-2026-12-11"
+    kilo_config(company=company(proxy.url.replace("/v1", f"/deployments/{name}/{IN_PATH}/v1"), models={name: MODEL_A}))
+    said = f"{name} is at {IN_PATH}"
+    reply = json.dumps({"error": {"message": said}} if status == 401 else ANSWERS["/v1/chat/completions"]).replace("PONG", said)
+    proxy.replies += [(status, "application/json", reply.encode())] * 2
+
+    try:
+        answer = ask(f"company/{name}")
+    except Exception as refused:
+        answer = str(refused)
+
+    assert f"{name} is at [redacted]" in answer
+
+
 @pytest.mark.parametrize("url, keys", [
     (f"https://llm.example.com/{IN_PATH}/v1", [IN_PATH]),
     ("https://llm.example.com/a%2Fkey-17/v1beta", ["a%2Fkey-17", "a/key-17"]),
     ("https://llm.example.com/v1?code=Zq83==&region=eu-1", ["Zq83==", "eu-1"]),
     ("https://llm.example.com/v1?Zq83mLt92", ["Zq83mLt92"]),
+    ("https://llm.example.com/v1;code=Zq83mLt92&region=eu-1", ["Zq83mLt92", "eu-1"]),
+    ("https://llm.example.com/v1?Zq83==;region=eu-1#Lt92x/Vb7", ["Zq83==", "eu-1", "Lt92x/Vb7"]),
+    ("https://llm.example.com/v1#Lt92x/Vb7", ["Lt92x/Vb7"]),
+    ("https://llm.example.com/v1?code=Zq83m/Lt92x/Vb7==", ["Zq83m/Lt92x/Vb7=="]),  # as base64 is written if nobody encodes it
+    ("https://llm.example.com/v1?sig=Zq83m+Lt92x%2FVb7", ["Zq83m+Lt92x%2FVb7", "Zq83m+Lt92x/Vb7", "Zq83m Lt92x/Vb7"]),  # as a server may read a `+`
     ("https://llm.example.com/k3y", ["k3y"]),
     ("https://team:pw-Zq83@llm.example.com:8080/v1", []),
     ("https://llm.example.com/openai/v1/", []),
@@ -1516,6 +1632,20 @@ def test_the_name_of_the_model_in_an_addresss_path_is_kept_in_an_answer(kilo_con
 ])  # fmt: skip
 def test_what_could_be_a_key_in_an_address(url, keys):
     assert address_keys(url) == keys
+
+
+@pytest.mark.parametrize("name", [
+    "us-central1", "europe-southwest-10", "gpt-4o-mini", "gpt-5.2-codex", "2024-10-21", "openai_v1", "serving-endpoints", "123456789012", "gpt4-turbo",
+])  # fmt: skip
+def test_a_part_of_an_address_that_only_names_something_doesnt_give_a_key_away(name):
+    assert (address_keys(f"https://llm.example.com/{name}/v1"), telling_keys(f"https://llm.example.com/{name}/v1")) == ([name], [])
+
+
+@pytest.mark.parametrize("key", [
+    "a-part-that-is-too-17", "a-part-of-two-tens-0", "Zq83mLt92", "a-team-17b2", "a-team-17bc", "a-team-Zq83", "company17", "company7", "qzwvbnmxlprtysdk", "a--team",
+])  # fmt: skip
+def test_any_other_part_of_an_address_could_be_one(key):
+    assert telling_keys(f"https://llm.example.com/{key}/v1") == [key]
 
 
 def test_the_record_of_a_run_is_redacted_of_the_keys_in_addresses(kilo_config, tmp_path):
@@ -1529,6 +1659,41 @@ def test_the_record_of_a_run_is_redacted_of_the_keys_in_addresses(kilo_config, t
     assert run_secrets("claude-code", "docker", None, environ) == ["theirs-Zq83mLt"]
 
 
+@pytest.mark.parametrize("address", [
+    "https://llm.example.com/serving-endpoints",
+    "https://llm.example.com/v1beta1/projects/evals-2026/locations/us-central1/endpoints/openapi",
+    "https://llm.example.com/openai/deployments/gpt-4o-mini?api-version=2024-10-21",
+    "https://llm.example.com/openai_v1",
+])  # fmt: skip
+def test_the_ordinary_words_of_an_address_are_kept_in_the_record(kilo_config, tmp_path, address):
+    """Else the report would lose a word that the project uses, such as a region, and a run whose setup has it would be refused."""
+    kilo_config(company=company(address))
+    environ = {"HOME": str(tmp_path), "ANTHROPIC_API_KEY": KEY, "ANTHROPIC_BASE_URL": address}
+
+    assert run_secrets("claude-code", "docker", None, environ) == [KEY]
+    assert run_secrets("kilo", "docker", None, environ) == [KEY, "unused"]
+
+
+def test_the_record_is_redacted_of_the_keys_in_the_addresses_of_models_and_of_nothing_elses(kilo_config, tmp_path):
+    """A project can have an address of its own in a variable, with its own name in it."""
+    kilo_config(company=company())
+    environ = {
+        "HOME": str(tmp_path), "API_BASE_URL": "http://localhost:8080/customer-notifications-service/v1",
+        "COMPANY_BASE_URL": f"https://llm.example.com/{IN_PATH}/v1", "INSPECT_EVAL_MODEL_BASE_URL": "https://llm.example.com/theirs-Zq83mLt/v1",
+    }  # fmt: skip
+
+    assert run_secrets("kilo", "docker", None, environ) == ["unused", IN_PATH, "theirs-Zq83mLt"]
+    assert run_secrets("claude-code", "docker", None, environ) == ["theirs-Zq83mLt"]
+
+
+def test_an_answer_keeps_the_ordinary_words_of_an_address(kilo_config, proxy):
+    kilo_config(company=company(proxy.url.replace("/v1", f"/locations/us-central1/openai_v1/{IN_PATH}/v1")))
+    answer = json.dumps(ANSWERS["/v1/chat/completions"]).replace("PONG", f"region = 'us-central1'  # {IN_PATH}, not openai_v1")
+    proxy.replies.append((200, "application/json", answer.encode()))
+
+    assert ask("company/model-a") == "region = 'us-central1'  # [redacted], not openai_v1"
+
+
 def test_inspects_own_note_of_the_address_names_its_variable(behind_a_key, tmp_path):
     model = behind_a_key(*IN_A_VARIABLE[4])
 
@@ -1536,6 +1701,26 @@ def test_inspects_own_note_of_the_address_names_its_variable(behind_a_key, tmp_p
 
     assert json.loads(log)["eval"]["model_base_url"] == "$KILO_BASE_URL"
     assert IN_PATH not in log
+
+
+def test_inspects_own_record_of_each_call_has_an_address_given_with_base_url_as_it_is(kilo_config, proxy, monkeypatch):
+    kilo_config(company=company())
+    written = []
+    monkeypatch.setattr(hooks.logger, "log", lambda level, message: written.append(message))
+
+    assert ask("company/model-a", base_url=with_a_key(proxy.url)) == "PONG"
+
+    assert len(written) == 1 and f"POST {with_a_key(proxy.url)}/chat/completions" in written[0]
+
+
+@pytest.mark.parametrize("path, with_base_url", [("/v1", False), (f"/{IN_PATH}/v1", True)], ids=["nothing to hide", "given with --base-url"])
+def test_inspects_own_note_of_any_other_address_is_the_address(behind_a_key, proxy, tmp_path, path, with_base_url):
+    address = proxy.url.replace("/v1", path)
+    model = behind_a_key(*IN_A_VARIABLE[4], proxy.url)
+
+    log = logged(model, tmp_path, docker_model.answering_model(model, model, "KILO_API_KEY", address if with_base_url else None))
+
+    assert json.loads(log)["eval"]["model_base_url"] == address
 
 
 def test_a_key_in_the_address_of_a_provider_with_no_key_stops_the_run(kilo_config, monkeypatch):
@@ -1571,6 +1756,14 @@ def test_a_kilo_logins_calls_are_cleaned_too(kilo_login, proxy, monkeypatch, nam
 
     api = docker_model.answering_model(model, model, None, None).api
     assert (api.api_key, IN_PATH in str(api.client.base_url)) == ("a-kilo-login-0123456789", False)
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-5.2", "anthropic/claude-haiku-4-5"])
+def test_a_kilo_login_isnt_used_for_another_provider_that_has_no_key(kilo_login, monkeypatch, model):
+    """It would be sent to that provider. Inspect refuses the run instead, as there's no key."""
+    monkeypatch.setenv("HTTPS_PROXY", with_login("http://proxy.example.com:8080"))
+
+    assert docker_model.answering_model(model, model, None, None) == model
 
 
 # --- The same login in a header, which a server can decode and repeat.
@@ -1617,6 +1810,39 @@ def test_a_login_in_a_header_is_left_out_of_a_reply_that_decodes_it(with_a_heade
     assert "The password [redacted] has expired" in written
     assert PASSWORD not in written and basic(LOGIN) not in written
     assert {PASSWORD, basic(LOGIN)} <= set(docker_secrets())
+
+
+@pytest.mark.parametrize("name", ["User-Agent", "Referer"])
+def test_a_login_is_left_out_whatever_its_header_is_called(kilo_config, proxy, monkeypatch, name):
+    """These hold no key as a rule, so nothing else in them is taken for one."""
+    kilo_config()
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setenv("OPENAI_BASE_URL", proxy.url)
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", f"X-Title: The team's evals\n{name}: {HEADER_LOGIN}")
+    refusal = json.dumps({"error": {"message": f"No {PASSWORD} for the team's evals"}})
+    proxy.replies += [(401, "application/json", refusal.encode())] * 2
+
+    with pytest.raises(Exception, match=r"No \[redacted\] for the team's evals"):
+        ask("openai/gpt-5.2")
+
+    assert proxy.seen[0].headers[name] == HEADER_LOGIN
+    assert {PASSWORD, basic(LOGIN)} <= set(docker_secrets()) and "The team's evals" not in docker_secrets()
+
+
+@pytest.mark.parametrize("in_the_config", [True, False], ids=["config", "variable"])
+def test_a_login_in_any_header_is_left_out_of_an_answer_even_if_it_reads_like_a_date(kilo_config, proxy, monkeypatch, in_the_config):
+    login = f"Basic {basic('team:Summer-2026')}"
+    if in_the_config:
+        model, path = "company/model-a", "/v1/chat/completions"
+        kilo_config(company=company(options={"baseURL": proxy.url, "apiKey": "unused", "headers": {"User-Agent": login}}))
+    else:
+        model, path = "openai/gpt-5.2", "/v1/responses"
+        kilo_config()
+        for name, value in [("OPENAI_API_KEY", KEY), ("OPENAI_BASE_URL", proxy.url), ("OPENAI_CUSTOM_HEADERS", f"User-Agent: {login}")]:
+            monkeypatch.setenv(name, value)
+    proxy.replies += [(200, "application/json", json.dumps(ANSWERS[path]).replace("PONG", "Summer-2026 has expired").encode())] * 2
+
+    assert ask(model) == "[redacted] has expired"
 
 
 @IN_A_HEADER

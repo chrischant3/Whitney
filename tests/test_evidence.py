@@ -728,7 +728,8 @@ def test_a_local_kilo_run_is_given_the_literal_secrets_in_its_global_provider_se
     secrets = evidence.run_secrets("kilo", "local", None, environ)
 
     assert sorted(secrets) == sorted(["sk-literal-0123", "eve:pw@", "eve:pw@proxy.example:3128", "http://eve:pw@proxy.example:3128"])
-    assert evidence.run_secrets("kilo", "docker", None, environ) == ["sk-literal-0123"]  # Inspect calls the provider with it, and no proxy is copied
+    # No proxy is copied into the container, but Inspect calls the provider through it, with the login in a header in base64.
+    assert evidence.run_secrets("kilo", "docker", None, environ) == ["sk-literal-0123", "eve:pw", "ZXZlOnB3"]
     assert evidence.run_secrets("claude-code", "local", None, environ) == []
 
 

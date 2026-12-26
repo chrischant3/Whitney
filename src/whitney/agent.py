@@ -29,7 +29,7 @@ import threading
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_plus
 
 from inspect_ai.agent import Agent, AgentState, agent, sandbox_agent_bridge
 from inspect_ai.log import transcript
@@ -42,7 +42,7 @@ from whitney.checks.stream import final_reply
 from whitney.container import STARTED, harness_version, run_harness
 from whitney.credentials import CredentialsError, check_login_goes_to_kilo, kilo_auth_path
 from whitney.docker_bridge import as_a_local_run_records, asking_to_think, replies_to_kilo
-from whitney.docker_model import ENTITIES, FILE_REFERENCE, ORDINARY, however_written
+from whitney.docker_model import ENTITIES, FILE_REFERENCE, KEY_VARIABLES, ORDINARY, address_variable, however_written
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
 from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import AGENT_SECTIONS, CLAUDE_CODE_ASSET_DIRS, CONFIG_PATHS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
@@ -172,7 +172,11 @@ _FOUND: set[str] = set()
 URL_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?([^/?#]*)")
 URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 OF_THE_HOSTS = re.compile(rf"{URL_SCHEME.pattern}|\{{(env|file):")  # an address, or a value Kilo reads from a variable or a file
-PATH_PARTS = re.compile(r"[/?#&;](?:[^/?#&;=]+=(?=[^/?#&;=]))?")  # what comes before each part of an address's path or query, a query's `name=` with it
+# What comes before each part of an address's path, and of its query, where a key can have a `/` in it. A `name=` goes with it.
+PATH_PARTS = re.compile(r"[/&;](?:[^/&;=]+=(?=[^/&;=]))?")
+QUERY_PARTS = re.compile(r"[?#&;](?:[^?#&;=]+=(?=[^?#&;=]))?")
+# A part that names a region, a date or a model (us-central1, 2024-10-21, gpt-4o-mini), as a project's files and a model's answers can too.
+NAMES_SOMETHING = re.compile(r"(?=.{1,19}$)(?:\d+|(?:[A-Za-z]+\d?|\d+[a-z]?)(?:[._-](?:[A-Za-z]+\d?|\d+[a-z]?))+)")
 VERSION = re.compile(r"v\d+(?:[a-z]+\d*)?")  # v1 or v1beta, where an address's path could have a key
 BASIC = re.compile(r"(?i:Basic) +([A-Za-z0-9+/_-]+)=*")  # a header's value that is a user and password, in base64
 # The variables in LOCAL_ENV_PASSTHROUGH that can hold a proxy's user and password.
@@ -534,8 +538,8 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
 
     They are the keys in DOCKER_HOST_KEYS and api_key_env, those in
     CUSTOM_HEADERS and the user's global provider settings, with the login in
-    a header (header_logins), the logins and keys in the addresses Inspect may
-    call (address_secrets, address_keys), and the Kilo login.
+    a header (header_logins) of any name, the logins and keys in the
+    addresses Inspect may call (address_secrets, telling_keys), and the Kilo login.
 
     The container is given none of them (Inspect's bridge answers it), so
     this should find nothing; the record goes into the eval log all the same.
@@ -544,10 +548,11 @@ def docker_secrets(environ: Mapping[str, str] = os.environ, api_key_env: str | N
     names = [*DOCKER_HOST_KEYS, *filter(None, [api_key_env])]
     keys = [environ[name] for name in names if environ.get(name)]
     lines = [line.partition(":") for name in CUSTOM_HEADERS if name in environ for line in environ[name].splitlines()]
-    headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()})]
+    headers = [value.strip() for header, _, value in lines if may_hold_key({header: value.strip()}) or basic_login(value)]
     config = [*referenced_env(settings, environ).values(), *provider_secrets(settings, environ)]
-    in_paths = [key for address in _provider_addresses(settings["provider"], environ) for key in address_keys(address)]
-    return [*keys, *headers, *config, *header_logins([*headers, *config]), *in_paths, *login_secrets(environ), *address_secrets(environ)]
+    in_paths = [key for address in _provider_addresses(settings["provider"], environ) for key in telling_keys(address)]
+    logins = header_logins([*headers, *config])
+    return [*keys, *headers, *config, *logins, *in_paths, *login_secrets(environ), *address_secrets(environ, settings["provider"])]
 
 
 def _provider_addresses(providers: dict, environ: Mapping[str, str]) -> list[str]:
@@ -881,14 +886,17 @@ def header_logins(values: Iterable[str]) -> list[str]:
 
 
 def address_keys(url: str) -> list[str]:
-    """Each part of `url`'s path or query that could be a key, as written there and percent-decoded; [] without one.
+    """Each part of `url`'s path or query that could be a key, as written there and as a server decodes it; [] without one.
 
     That is any part but a version, such as `v1`, and a few plain words. One
     shorter than MIN_SECRET_LENGTH is given too, and kept out of the log's
     record of the address, but it can't be told from the rest of a reply.
     """
-    parts = [part for part in PATH_PARTS.split(url[URL_AUTHORITY.match(url).end():]) if part and not (VERSION.fullmatch(part) or plain_words(part))]
-    return list(dict.fromkeys(text for part in parts for text in (part, unquote(part))))
+    after = url[URL_AUTHORITY.match(url).end():]
+    path = re.match(r"[^?#]*", after)[0]
+    parts = PATH_PARTS.split(path) + QUERY_PARTS.split(after.removeprefix(path))
+    parts = [part for part in parts if part and not (VERSION.fullmatch(part) or plain_words(part))]
+    return list(dict.fromkeys(text for part in parts for text in (part, unquote(part), unquote_plus(part))))
 
 
 def may_hold_secret(url: str) -> bool:
@@ -896,10 +904,20 @@ def may_hold_secret(url: str) -> bool:
     return "@" in url or "?" in url or bool(address_keys(url))
 
 
-def address_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
-    """What gives away the login (address_logins) or a key (address_keys) in each address that Inspect may call in Docker mode."""
-    keys = [key for name, address in environ.items() if name.endswith("_BASE_URL") for key in address_keys(address)]
-    return address_logins(environ) + keys
+def telling_keys(url: str) -> list[str]:
+    """The address_keys of `url` less any that only names something (NAMES_SOMETHING): what an answer and a run's record are redacted of."""
+    return [key for key in address_keys(url) if not NAMES_SOMETHING.fullmatch(key)]
+
+
+def address_secrets(environ: Mapping[str, str] = os.environ, providers: Iterable[str] = ()) -> list[str]:
+    """What gives away the login (address_logins) or a key in each address that a variable has Inspect call in Docker mode.
+
+    Such a variable is that of a provider Inspect knows, or of one of
+    `providers`, those in the global Kilo config. A project can have others
+    that end in _BASE_URL, and its own name can be in them.
+    """
+    names = dict.fromkeys(address_variable(provider, environ) for provider in (*providers, *KEY_VARIABLES))
+    return address_logins(environ) + [key for name in names if name for key in telling_keys(environ[name])]
 
 
 def address_logins(environ: Mapping[str, str] = os.environ) -> list[str]:
