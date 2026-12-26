@@ -89,10 +89,11 @@ objects=$(git cat-file --batch-all-objects --batch-check='%(objecttype) %(object
   || problem "git could not list the repository's objects"
 commits=$(printf '%s\n' "$objects" | awk '$1 == "commit" { print $2 }')
 [ -n "$commits" ] || exit 0
+tags=$(printf '%s\n' "$objects" | awk '$1 == "tag" { print $2 }')
 entries=$(awk '$2 !~ /^0+$/ { print $2 }' "$GIT_DIR/logs/HEAD" 2>/dev/null)
 # Without core.commitGraph=false, git takes a commit's place from the commit-graph and doesn't notice that the commit is gone.
 # An object that is there but can't be read is "missing" in the list above. $needed holds paths too, and one can end in that word.
-if ! needed=$(git -c core.commitGraph=false rev-list --objects --missing=print $commits $entries 2>/dev/null) \
+if ! needed=$(git -c core.commitGraph=false rev-list --objects --missing=print $commits $tags $entries 2>/dev/null) \
   || printf '%s\n' "$needed" | grep -q '^?' || printf '%s\n' "$objects" | grep -q ' missing$'; then
   echo "PROBLEM git objects the history needs are missing or unreadable, which can hide what was committed"
 fi
@@ -122,13 +123,16 @@ holds_token() {
   done
   return 1
 }
-# Git writes the ids, times, time zones and field names, up to the committer or tagger line. What comes after it, such as
-# a field of the agent's own, is searched as it stands, less the name and address Whitney gives every run, which
-# `git commit -s` puts in the message too.
+# Git writes the ids, times, time zones and field names, up to the committer or tagger line. An id counts as git's only
+# where git reads it, on the first line and in the parents straight after it (the hold space says they go on), since the
+# rev-list above has then said if it names nothing. What comes after, such as a field of the agent's own, is searched as it
+# stands, less the name and address Whitney gives every run, which `git commit -s` puts in the message too.
 own_text() {
   git cat-file "$1" "$2" 2>/dev/null | LC_ALL=C sed -E -e '1,/^((committer|tagger) .*)?$/{' \
-    -e '/^((tree|parent|object) [0-9a-f]+|type (commit|tree|blob|tag))$/d' \
-    -e 's/^(author|committer|tagger) (.*) [0-9]+ [-+][0-9]+$/\2/' -e 's/^tag //' -e '}' -e "s/$GIT_AUTHOR_NAME <$GIT_AUTHOR_EMAIL>//g"
+    -e '1{' -e '/^(tree|object) [0-9a-f]+$/{' -e h -e d -e '}' -e '}' \
+    -e '/^parent [0-9a-f]+$/{' -e x -e '/./{' -e x -e d -e '}' -e x -e '}' -e x -e 's/.*//' -e x \
+    -e '/^type (commit|tree|blob|tag)$/d' -e 's/^(author|committer|tagger) (.*) [0-9]{1,10} [-+][0-9]{4}$/\2/' -e 's/^tag //' \
+    -e '}' -e "s/$GIT_AUTHOR_NAME <$GIT_AUTHOR_EMAIL>//g"
 }
 for object in $(printf '%s\n' "$objects" | awk '$1 == "commit" || $1 == "tag" { print $1 ":" $2 }'); do
   holds_token "$(own_text "${object%:*}" "${object#*:}")" "$@" && echo "HIT ${object%:*} ${object#*:}"
