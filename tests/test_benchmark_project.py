@@ -258,7 +258,7 @@ def test_a_projects_custom_modes_are_left_out(load, tmp_path):
 def test_what_the_loader_left_out_is_named_after_it(load, tmp_path):
     config = '{"permission": {"bash": "allow"}, "formatter": {"x": {"command": ["x"]}}}'
     task = load(**KILO, project_path=project(tmp_path, {"kilo.jsonc": config}))
-    assert task.metadata["not_staged"] == ["kilo.jsonc: permission.bash", "kilo.jsonc: formatter.x"]
+    assert task.metadata["not_staged"] == ["kilo.jsonc: permission.bash", "kilo.jsonc: formatter", "kilo.jsonc: formatter.x"]
     assert list(task.metadata["not_staged_reasons"]) == task.metadata["not_staged"]
 
 

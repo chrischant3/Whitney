@@ -50,11 +50,13 @@ from whitney.docker_model import answering_model, own_provider
 from whitney.evalfile import DEFAULT_SETUP, FIXTURES_FOLDER, V1_COMMIT_SETUP, EvalFile, EvalFileError, Variant
 from whitney.project_files import (
     CONFIG_PATHS,
+    OPENCODE_CONFIG_PATHS,
     files_not_staged,
     files_not_staged_reasons,
     files_renamed,
     load_project_files_for,
     project_hooks,
+    turned_off,
 )
 from whitney.report_text import printable
 from whitney.scenarios import _default_fixtures_dir, load_scenarios
@@ -605,6 +607,8 @@ def _scenario_task(
     hide_from_records(project_secrets(template_staged))
     secrets += other_secrets()  # not for the setups above: a run isn't refused for a secret that it isn't given
     watched = _watched(capture_prompt, thinking, target, plan.source, template_staged, secrets)
+    left_out = files_not_staged(target, project_path, evals_path=plan.evals_dir) if project_path else []
+    off = _turned_off(staged, left_out, fixtures_dir, {sample.metadata["fixture"] for sample in samples}) if (target, execution) == ("kilo", "local") else {}
     return Task(
         name=f"{plan.eval_name}_{variant}",
         dataset=MemoryDataset(samples, name=plan.path.stem),
@@ -633,8 +637,8 @@ def _scenario_task(
             "asset_source": "local project" if project_path else "template",
             "evaluation_assets": {path: redact(text, secrets) for path, text in staged.items()},
             "renamed": files_renamed(target, project_path, staged) if project_path else {},
-            "not_staged": files_not_staged(target, project_path, evals_path=plan.evals_dir) if project_path else [],
-            "not_staged_reasons": files_not_staged_reasons(target, project_path, evals_path=plan.evals_dir) if project_path else {},
+            "not_staged": [*off, *left_out],
+            "not_staged_reasons": {**off, **(files_not_staged_reasons(target, project_path, evals_path=plan.evals_dir) if project_path else {})},
             "project_hooks": project_hooks(target, project_path) if project_path else [],
             "harness_permissions": plan.harness_permissions[target],
             "harness_permissions_left_out": list(plan.left_out) if target == "kilo" else [],
@@ -1065,6 +1069,21 @@ def _scenario_setups(path: Path) -> tuple[dict[str, tuple[SetupStep, ...]], bool
     if isinstance(parsed, evalfile.V1File):
         return {s.id: tuple(SetupStep(**step) for step in evalfile.version_1_setup(s.metadata)) for s in parsed.scenarios}, True
     return {s.id: s.setup for s in parsed.resolved()}, False
+
+
+def _turned_off(staged: dict[str, str], left_out: list[str], fixtures_dir: Path, fixtures: Iterable[str]) -> dict[str, str]:
+    """project_files.turned_off for the project's files and each fixture's, whose names start with the fixture's own folder.
+
+    The project's own replaces a fixture's of the same name, which then has no say. One from pending/ comes last, and replaces the project's.
+    """
+    found = turned_off(staged, left_out)
+    for fixture in sorted(fixtures):
+        for folder, replaced in ((PROJECT_DIR, staged), (setup_steps.PENDING_DIR, ())):
+            root = fixtures_dir / fixture / folder
+            configs = [path for path in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS) if path not in replaced and (root / path).is_file()]
+            own = turned_off({path: (root / path).read_text(encoding="utf-8") for path in configs})
+            found |= {f"{FIXTURES_FOLDER}/{fixture}/{folder}/{name}": reason for name, reason in own.items()}
+    return found
 
 
 def _with_project_files(sample: Sample, extra: dict[str, str], **metadata) -> Sample:

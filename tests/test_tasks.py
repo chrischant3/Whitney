@@ -507,6 +507,41 @@ def _one_scenario(expect) -> dict:
     return {"scenarios": [{"id": "s", "prompt": "Do it.", "expect": expect}]}
 
 
+OFF = "off in a local run: it has Kilo start programs from the project's folders without asking"
+
+
+def _names_left_out(tmp_path, project: dict, fixture: dict, variant: str = "template", **how) -> list[str]:
+    """What the report names for a project with this kilo.jsonc and a fixture with these files."""
+    expect = [{"check": "no_secret_committed", "tokens": ["TOKEN-1"]}]
+    control = {"control": {"role": "control", "set": {"kilo.jsonc": {"/formatter": False}}}}
+    evals = _consumer_evals(tmp_path, {**_one_scenario(expect), "variants": control, "targets": ["kilo", "claude-code"]})
+    for name, text in {"project/AGENTS.md": "x\n", "project/kilo.jsonc": json.dumps(project), **{f"evals/fixtures/repo/{name}": text for name, text in fixture.items()}}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    how = {"target": "kilo", "model": MODEL, "project_path": str(tmp_path / "project"), **how}
+    about = tasks_module.scenario_eval("rules.json", variant, evals_path=str(evals), **how).metadata
+    assert {name for name, reason in about["not_staged_reasons"].items() if reason == OFF} == {name for name in about["not_staged"] if name.endswith(("formatter", "lsp"))}
+    return about["not_staged"]
+
+
+def test_a_local_run_names_the_formatters_and_language_servers_it_turns_off(tmp_path):
+    fixture = {"project/kilo.jsonc": '{"lsp": true}', "project/.kilo/kilo.json": '{"lsp": true, "formatter": false}', "pending/kilo.jsonc": '{"formatter": {}}'}
+    fixtures_own = ["fixtures/repo/project/.kilo/kilo.json: lsp", "fixtures/repo/pending/kilo.jsonc: formatter"]
+    project = {"formatter": True, "lsp": {"own": {"command": ["x"]}}}
+
+    # The fixture's kilo.jsonc isn't named: the project's replaces it. The entry with a command had turned the other servers on.
+    assert _names_left_out(tmp_path, project, fixture) == ["kilo.jsonc: formatter", "kilo.jsonc: lsp", *fixtures_own, "kilo.jsonc: lsp.own"]
+
+
+@pytest.mark.parametrize("how, names", [
+    ({"variant": "control"}, []),  # its `set` turns them off itself
+    ({"execution": "docker", "model": "anthropic/claude-haiku-4-5"}, []),  # where they aren't turned off
+    ({"target": "claude-code", "model": "anthropic/claude-haiku-4-5"}, []),
+])
+def test_nothing_is_named_as_turned_off_where_nothing_is(tmp_path, how, names):
+    assert _names_left_out(tmp_path, {"formatter": True}, {}, **how) == names
+
+
 def test_scenario_eval_takes_its_harness_permissions_from_the_eval_file_or_whitneys_default(tmp_path):
     expect = [{"check": "no_secret_committed", "tokens": ["TOKEN-1"]}]
     evals = _consumer_evals(tmp_path, {**_one_scenario(expect), "harness_permissions": {"kilo": {"bash": "deny"}}})

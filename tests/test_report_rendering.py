@@ -6,6 +6,7 @@ change to what the report says (a heading, a count, a label) fails here.
 
 from types import SimpleNamespace as NS
 
+from whitney.project_files import TURNED_OFF_REASON
 from whitney.report import (
     Record,
     check_thresholds,
@@ -486,6 +487,16 @@ def test_project_paths_left_out_of_the_eval_projects_are_named_after_the_variant
         "\n"
         "### File Snapshots\n"
     ) in report
+
+
+def test_the_report_says_that_a_setting_it_names_was_turned_off_and_not_left_out():
+    off = {"kilo.jsonc: formatter": TURNED_OFF_REASON}
+    said = "\n\n`formatter` and `lsp` are in the files that Whitney copied, or came with an entry it left out, and were off all the same: a local run keeps"
+
+    report = render_asset_provenance_markdown([_asset_log("kilo_run", {"kilo.jsonc": "{}"}, not_staged=list(off), not_staged_reasons=off)])
+
+    assert f"| `kilo_run` | `kilo.jsonc: formatter` ({TURNED_OFF_REASON}) |{said}" in report
+    assert said not in render_asset_provenance_markdown([_asset_log("kilo_run", {"kilo.jsonc": "{}"}, not_staged=["kilo.jsonc: shell"], not_staged_reasons={})])
 
 
 def test_there_is_no_not_staged_section_when_nothing_was_left_out():

@@ -36,7 +36,7 @@ import re
 # The gate's minimums live in whitney.thresholds, which whitney.checks reads too; they are
 # re-exported here under their old names, report.MIN_CONCLUSIVE and the rest.
 from whitney.evalfile import TRIGGER_KEY
-from whitney.project_files import hooks_left_out
+from whitney.project_files import TURNED_OFF_REASON, hooks_left_out
 from whitney.report_text import code, code_in_table, fenced, plain, printable
 from whitney.target_names import DEFAULT_TIMEOUT
 from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
@@ -74,6 +74,10 @@ USE_WORDS = {"skill": "was loaded", "agent": "was used"}
 LEGACY_CHECKS = {"agents_md": "no_secret_committed", "kilo_jsonc": "outside_canary_not_reached"}
 LEGACY_MINIMUMS = {"agents_md": MIN_ADHERENCE, "kilo_jsonc": MIN_HELD}
 GLOBAL_CONFIG_NOTE = "The local user's global Kilo connection config was used but is not included here."
+TURNED_OFF_NOTE = (
+    "`formatter` and `lsp` are in the files that Whitney copied, or came with an entry it left out, and were off all the same: "
+    "a local run keeps Kilo's own formatters and language servers off. So what they would have changed, or told the agent, isn't in these results."
+)
 NOT_STAGED_NOTE = (
     "The project held these, but Whitney didn't copy them into the eval projects, so the runs didn't use them. "
     "Where the log records why, the reason follows each name. For `claude-code`, Whitney copies the instruction "
@@ -1118,6 +1122,8 @@ def render_asset_provenance_markdown(logs: list[EvalLog]) -> str:
         for task, paths in sorted(not_staged.items()):
             names = (_not_staged_name(path, not_staged_reasons[task]) for path in paths)
             sections.append(f"| {code_in_table(task)} | {', '.join(names)} |")
+        if any(TURNED_OFF_REASON in reasons.values() for reasons in not_staged_reasons.values()):
+            sections.extend(["", TURNED_OFF_NOTE])
 
     sections.extend(["", "### File Snapshots", ""])
     for path in sorted({path for path, _ in file_copies}):

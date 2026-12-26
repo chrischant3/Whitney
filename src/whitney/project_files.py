@@ -73,6 +73,7 @@ CONNECTION_CONFIG_KEYS = {"provider", "enabled_providers", "disabled_providers",
 COMMAND_CONFIG_KEYS = ("formatter", "lsp")
 SHELL_CONFIG_KEY = "shell"  # the program Kilo starts for each bash call, which can be any file; without it, Kilo uses the user's own
 COMMAND_CONFIG_REASON = "left out of the staged config: it runs a command on the machine running the eval"
+TURNED_OFF_REASON = "off in a local run: it has Kilo start programs from the project's folders without asking"
 # Kilo 7.10.0 also takes the settings in these (`kilo debug config`). Whitney stages neither from a project, so only a fixture can bring one.
 OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)) for ending in ("jsonc", "json"))
 KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DIRS)
@@ -1270,6 +1271,27 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
         FileNotFoundError, ValueError: as files_not_staged raises them.
     """
     return _not_staged(target, project_dir, evals_path)[1]
+
+
+def turned_off(files: Mapping[str, str], left_out: Iterable[str] = ()) -> dict[str, str]:
+    """Kilo's own formatters and language servers, where a config turns them on, since a local run keeps them off (agent.NO_PROJECT_TOOLS).
+
+    Args:
+        files: a run's files, by their path in the project. The configs among them are looked at.
+        left_out: the project's files_not_staged. An entry of either setting there turned the rest on, though nothing of it is in `files`.
+
+    Returns:
+        {"<config>: formatter" or "<config>: lsp": TURNED_OFF_REASON}, for the report. A Docker run doesn't turn them off.
+    """
+    found = {}
+    for path, text in files.items():
+        if path.casefold() not in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS) or not isinstance(config := parse_jsonc(text), dict):
+            continue
+        for key in COMMAND_CONFIG_KEYS:
+            name = f"{path}: {key}"
+            if config[key] not in (False, None) if key in config else any(entry.startswith(f"{name}.") for entry in left_out):
+                found[name] = TURNED_OFF_REASON
+    return found
 
 
 def project_hooks(target: str, project_dir: Path) -> list[tuple[str, str]]:

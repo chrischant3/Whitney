@@ -18,6 +18,7 @@ from whitney.project_files import (
     load_template_files,
     not_staged_reason,
     set_external_directory,
+    turned_off,
 )
 from whitney.static_checks import parse_jsonc
 
@@ -1257,6 +1258,29 @@ def test_formatter_and_lsp_settings_that_run_no_command_of_their_own_are_kept(tm
 
     assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"formatter": setting, "lsp": setting}
     assert files_not_staged("kilo", tmp_path) == []
+
+
+OFF = "off in a local run: it has Kilo start programs from the project's folders without asking"
+
+
+@pytest.mark.parametrize("config, left_out, named", [
+    ({"formatter": True, "lsp": {}}, [], ["formatter", "lsp"]),
+    ({"formatter": {"prettier": {"disabled": True}}, "lsp": False}, [], ["formatter"]),
+    ({"formatter": None, "permission": {"bash": "ask"}}, [], []),
+    ({}, ["kilo.jsonc: lsp.own"], ["lsp"]),  # an entry with a command, which turned the others on too
+    ({"lsp": False}, ["kilo.jsonc: lsp.own"], []),
+    ({}, [".kilo/kilo.json: lsp.own", "kilo.jsonc: shell"], []),
+])  # fmt: skip
+def test_what_a_local_run_turns_off_is_named_if_a_config_turned_it_on(config, left_out, named):
+    files = {"kilo.jsonc": json.dumps(config), "AGENTS.md": '{"formatter": true}'}
+
+    assert turned_off(files, left_out) == {f"kilo.jsonc: {name}": OFF for name in named}
+
+
+def test_every_name_of_a_kilo_config_is_looked_at_and_one_that_isnt_an_object_is_passed_over():
+    files = {".Kilo/Kilo.json": '{"lsp": true} // on', "opencode.json": '{"formatter": true}', "kilo.json": "[]"}
+
+    assert turned_off(files) == {".Kilo/Kilo.json: lsp": OFF, "opencode.json: formatter": OFF}
 
 
 VERSION_FILE_REASON = "it names a program that a version manager could run on the machine running the eval"

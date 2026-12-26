@@ -30,6 +30,7 @@ from whitney.project_files import (
     load_template_files,
     project_hooks,
     rule_holders,
+    turned_off,
     without_instructions,
 )
 from whitney.static_checks import parse_jsonc
@@ -69,7 +70,8 @@ def benchmark_project(
     Returns:
         (path to text, task metadata). For Kilo the files are held to
         `permissions` (_within), and the metadata names what that left out
-        in `not_staged`, ahead of what the loader did.
+        in `not_staged`, and what a local run turns off, ahead of what the
+        loader did.
 
     Raises:
         ValueError: a file holds one of the run's own secrets. Inspect logs
@@ -92,11 +94,14 @@ def benchmark_project(
                 f"{redact(path, secrets)} holds the value of a secret this run is given, and Inspect logs every file it stages; "
                 "take the value out of the file, or give the run another key"
             )
+    not_staged = files_not_staged(target, project_path, evals_path=shipped_evals.EVALS_DIR) if project_path else []
+    if target == "kilo":
+        left_out |= turned_off(files, not_staged)
     about = {
         "asset_source": "local project" if project_path else "template",
         "evaluation_assets": files,
         "renamed": files_renamed(target, project_path, files) if project_path else {},
-        "not_staged": [*left_out, *(files_not_staged(target, project_path, evals_path=shipped_evals.EVALS_DIR) if project_path else [])],
+        "not_staged": [*left_out, *not_staged],
         "not_staged_reasons": {
             **left_out,
             **(files_not_staged_reasons(target, project_path, evals_path=shipped_evals.EVALS_DIR) if project_path else {}),
