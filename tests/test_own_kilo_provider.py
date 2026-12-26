@@ -1521,6 +1521,20 @@ def test_where_a_reply_that_isnt_followed_points_to_is_left_out_of_a_log_of_ever
     assert IN_PATH not in written
 
 
+@pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_A_VARIABLE[0], IN_A_VARIABLE[2]])
+def test_the_line_that_the_library_below_the_clients_writes_of_a_request_is_left_out(behind_a_key, proxy, caplog, route):
+    """It names the address as it was called. `ANTHROPIC_LOG=info` turns it on when Anthropic's client is first loaded, which can be after Inspect turned it off."""
+    model = behind_a_key(*route)
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+    caplog.set_level(logging.INFO, logger="httpx2")
+
+    assert asyncio.run(answering.generate("ping")).completion == "PONG"
+    logging.getLogger("httpx2").warning("What it warns of")
+
+    assert proxy.seen[0].path.startswith(f"/{IN_PATH}/v1/")
+    assert [record.message for record in caplog.records if record.name == "httpx2"] == ["What it warns of"]
+
+
 def test_the_name_of_the_model_in_an_addresss_path_is_kept_in_an_answer(kilo_config, proxy):
     kilo_config(company=company(proxy.url.replace("/v1", f"/deployments/gpt-4o-mini/{IN_PATH}/v1"), models={"gpt-4o-mini": MODEL_A}))
     answer = json.dumps(ANSWERS["/v1/chat/completions"]).replace("PONG", f"I'm gpt-4o-mini at {IN_PATH}")

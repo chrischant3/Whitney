@@ -353,6 +353,12 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
     api.initialize = initialize  # which Inspect calls again after some refusals
     clean_first()
     logging.getLogger("httpcore2").setLevel(logging.INFO)  # its debug lines have the private host, and a reply's headers as they came
+    logging.getLogger("httpx2").addFilter(_warns)  # its line for each request has the address
+
+
+def _warns(record: logging.LogRecord) -> bool:
+    """Whether `record` is a warning or worse. A filter, since ANTHROPIC_LOG sets the logger's level when Anthropic's client is loaded, which can be later."""
+    return record.levelno >= logging.WARNING
 
 
 class _Sending:
