@@ -153,7 +153,7 @@ ID_KEYED_SETTINGS = ("models", "variants")
 ID_KEYED_IN_A_CONFIG = (*ID_KEYED_SETTINGS, "agent", "mode", "command")
 NEVER_SECRETS = ("permission", "permissions", "tools", "keybinds")
 FRONTMATTER = re.compile(r"---\r?\n(.*?)\r?\n---", re.DOTALL)
-FRONTMATTER_SETTING = re.compile(r"""^[ \t-]*["']?([\w-]+)["']?:[ \t]+(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"'#][^\r\n]*?))[ \t]*(?:[ \t]#.*)?\r?$""", re.MULTILINE)
+FRONTMATTER_SETTING = re.compile(r"""^[ \t-]*["']?([\w-]+)["']?:[ \t]+(?:"([^"\n]+)"|'([^'\n]+)'|(\S.*))""", re.MULTILINE)
 # The ends of a variable's name that mark its value as a secret, besides the words above.
 SECRET_VARIABLE_ENDINGS = (*SEVERAL_SECRETS, "_pass", "_passwd", "_pwd", "_pat", "_creds")
 LOOKS_LIKE_A_TOKEN = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])\S{20,}")
@@ -618,8 +618,8 @@ def project_secrets(files: Mapping[str, str], environ: Mapping[str, str] = os.en
         if path in CONFIG_PATHS:
             found += config_secrets(parse_jsonc(text), environ)
         elif path.endswith(".md") and (settings := FRONTMATTER.match(text)):
-            for name, *values in FRONTMATTER_SETTING.findall(settings[1]):
-                found += config_secrets({name: "".join(values)}, environ)
+            for name, double, single, plain in FRONTMATTER_SETTING.findall(settings[1]):
+                found += config_secrets({name: double or single or re.split(r"\s#", plain)[0].strip()}, environ)
     return found
 
 
@@ -677,7 +677,7 @@ def other_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
     for name, value in environ.items():
         if URL_SCHEME.match(value):
             found += url_credentials(value)
-        elif _secret_name(name) or name.lower().endswith(SECRET_VARIABLE_ENDINGS):
+        if _secret_name(name) or name.lower().endswith(SECRET_VARIABLE_ENDINGS):
             found += [] if plain_words(value.replace("_", " ")) or os.path.lexists(value) else [value]
     return found
 

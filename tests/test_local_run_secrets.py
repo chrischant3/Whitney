@@ -204,6 +204,7 @@ def test_the_scorers_text_hides_a_secret_the_run_wasnt_given(host, tmp_path):
     ("GH_PAT", "made-up-0123", True),
     ("DB_PASS", "made-up-0123", True),
     ("PIP_INDEX_URL", "https://token-0123:@pypi.example/simple", True),
+    ("WEBHOOK_SECRET", "https://hooks.example/made-up-0123", True),
     ("SORT_KEY", "created_at", False),  # a few plain words
     ("DESKTOP_SESSION", "ubuntu-wayland", False),
     ("SHORT_TOKEN", "abc1234", False),
@@ -328,6 +329,17 @@ def test_only_a_projects_settings_are_read_for_secrets():
     rule = json.dumps({"permissions": {"deny": ["Bash(PGPASSWORD=made-up-0123 psql *)"]}, "token": "made-up-0123"})
     assert project_secrets({".claude/settings.json": rule, "AGENTS.md": "---\ntoken: made-up-0123\n", "docs/a.json": '{"token": "made-up-0123"}'}, {}) == []
     assert project_secrets({".kilo/kilo.json": '{"token": "made-up-0123"}', "a.md": "---\n---\ntoken: made-up-4567\n"}, {}) == ["made-up-0123"]
+
+
+@pytest.mark.parametrize("line, secret", [
+    ("apiKey: made-up-0123 # the team's", "made-up-0123"), ('  - token: "made-up #0123" # a', "made-up #0123"), ("'token': 'made \"up\" 0123'", 'made "up" 0123'),
+    ("api-key:\tmade#up-0123  ", "made#up-0123"), ("url: https://eve:made-up@h.example/a", "https://eve:made-up@h.example/a"), ("token: made-up-0123\r", "made-up-0123"),
+    ("token:made-up-0123", None), ("# token: made-up-0123", None), ("tokens per day: made-up-0123", None),
+])  # fmt: skip
+def test_how_a_secret_at_the_top_of_a_markdown_file_is_read(line, secret):
+    found = project_secrets({"a.md": f"---\nname: a\n{line}\nmode: b\n---\nText"}, {})
+
+    assert secret in found if secret else found == []
 
 
 # A solution that the agent wrote a key in

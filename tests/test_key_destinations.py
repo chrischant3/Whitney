@@ -8,6 +8,7 @@ from test_local_run_secrets import Host, host
 
 from whitney import cli
 from whitney.agent import kilo
+from whitney.docker_model import answering_model
 
 __all__ = ["consumer", "host", "recorded"]  # fixtures, which pytest finds by their names here
 
@@ -26,7 +27,7 @@ def logged_in(host) -> Host:
     (ELSEWHERE, "gateway.example"), ("https://notkilo.ai/v1", "notkilo.ai"), ("https://api.kilo.ai.example/v1", "api.kilo.ai.example"),
     ("http://127.0.0.1:8080/v1", "127.0.0.1"), ("https://gateway.example\\@api.kilo.ai/v1", "gateway.example"),
     ("https://{env:ELSEWHERE}.kilo.ai/v1", "gateway.example"), ("https://{file:x}.kilo.ai", "{file"),
-    ("https://apixkilo.ai", "apixkilo.ai"),
+    ("https://apixkilo.ai", "apixkilo.ai"), ("https://{env:NOT_SET_ANYWHERE}gateway.example/v1", "gateway.example"),
 ])  # fmt: skip
 def test_a_kilo_login_isnt_given_to_a_local_run_that_would_send_it_elsewhere(logged_in, url, points_at):
     logged_in.monkeypatch.setenv("ELSEWHERE", "gateway.example/x")
@@ -56,6 +57,20 @@ def test_a_key_of_the_gateways_own_is_sent_where_the_user_says(logged_in):
     assert ELSEWHERE in logged_in.run(kilo(GATEWAY, api_key_env="TEAM_KEY", base_url=ELSEWHERE))
     logged_in.providers(kilo={"options": {"apiKey": "{env:TEAM_KEY}"}})
     assert ELSEWHERE in logged_in.run(kilo(GATEWAY, base_url=ELSEWHERE))
+
+
+def test_other_settings_for_the_gateway_dont_stand_in_for_a_key(logged_in):
+    for settings in ({"name": "Ours"}, {"options": {"timeout": 1}}, {"options": {"apiKey": ""}}):
+        logged_in.providers(kilo=settings)
+        with pytest.raises(ValueError, match="not Kilo, so your Kilo login won't be sent there"):
+            kilo(GATEWAY, base_url=ELSEWHERE)
+
+
+def test_docker_mode_has_its_own_check_when_inspect_is_given_the_address(logged_in):
+    kilo(GATEWAY, base_url=ELSEWHERE, execution="docker")
+
+    with pytest.raises(ValueError, match="^--base-url points at gateway.example, not Kilo"):
+        answering_model(GATEWAY, GATEWAY, None, ELSEWHERE)
 
 
 def test_only_a_kilo_login_is_kept_from_another_address(logged_in):

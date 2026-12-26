@@ -135,6 +135,13 @@ def test_a_variable_that_isnt_set_is_still_named(name):
     targets.build_agent("kilo", "p/m", {"kilo": {}}, api_key_env=name)
 
 
+def test_the_refusal_says_what_to_do():
+    assert cli.missing_credential("kilo", "local", "sk-ant-made-up", {}, model="p/m") == (
+        "the name given for a key's variable could be the key itself, so it isn't shown here, and no variable of that name is set. "
+        "--api-key-env, and {env:NAME} in a Kilo config, take the name of a variable, such as ANTHROPIC_API_KEY: put the key in .env or the environment under one"
+    )
+
+
 def test_any_name_will_do_for_a_variable_that_is_set(monkeypatch):
     monkeypatch.setenv("teamKey2026abcdefg", "made-up-0123456789")
 
