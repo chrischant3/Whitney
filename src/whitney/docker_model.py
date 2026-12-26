@@ -312,14 +312,15 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
         secrets: the run's others, some of which only could be a key (docker_secrets).
         source: where the address is from: a variable, GLOBAL_CONFIG, or None for one that the log names whole or the provider's own.
     """
-    from whitney.agent import _secret_name, address_logins, header_logins, may_hold_key, may_hold_secret, plain_words
+    from whitney.agent import _secret_name, address_keys, address_logins, header_logins, may_hold_key, may_hold_secret, plain_words
 
     renew = api.initialize
     logins = [*address_logins(), *header_logins([*headers.values(), *secrets])]
     keys = _parts([key, *(value for name, value in headers.items() if _secret_name(name))])
-    others = _parts([*(value for name, value in headers.items() if may_hold_key({name: value})), *secrets])
+    called = str(api.client.base_url) if source else ""  # as it is sent, where a character that isn't ASCII is encoded
+    others = _parts([*(value for name, value in headers.items() if may_hold_key({name: value})), *secrets, *address_keys(called)])
     hidden = [secret for secret in keys + others if secret not in api.model_name]  # an address can have the model's name in it, as the log does
-    private = urlsplit(str(api.client.base_url) if source == GLOBAL_CONFIG else "")
+    private = urlsplit(called if source == GLOBAL_CONFIG else "")
     in_an_error = _without([*logins, *hidden, private.hostname, private.path.rstrip("/")])
     like_a_key = [secret for secret in hidden if not plain_words(secret) and (secret in keys or not ORDINARY.fullmatch(secret))]
     in_an_answer = _without([*logins, *like_a_key])

@@ -437,12 +437,14 @@ def test_an_address_that_the_config_keeps_private_is_left_out_of_an_error_and_no
     assert ask("company/model-a") == "It listens on 127.0.0.1"
 
 
-def test_an_address_given_with_base_url_which_the_log_names_anyway_is_kept_in_an_error(kilo_config, proxy):
+@pytest.mark.parametrize("path", ["/v1", "/team-Zq83mLt92/v1"])
+def test_an_address_given_with_base_url_which_the_log_names_anyway_is_kept_in_an_error(kilo_config, proxy, path):
     kilo_config(company=company())
-    proxy.replies.append((401, "application/json", json.dumps({"error": {"message": f"No route to {proxy.url}"}}).encode()))
+    address = proxy.url.replace("/v1", path)
+    proxy.replies.append((401, "application/json", json.dumps({"error": {"message": f"No route to {address}"}}).encode()))
 
-    with pytest.raises(Exception, match=f"No route to {proxy.url}"):
-        ask("company/model-a", base_url=proxy.url)
+    with pytest.raises(Exception, match=f"No route to {address}"):
+        ask("company/model-a", base_url=address)
 
 
 def test_an_answer_keeps_its_own_words_and_numbers_where_a_setting_is_like_them(kilo_config, proxy):
@@ -1480,6 +1482,24 @@ def test_a_key_in_an_addresss_query_is_sent_as_before_and_left_out(behind_a_key,
     assert path in (f"/v1/?code={key}chat/completions", f"/v1/?code={key}responses")  # which is what OpenAI's client makes of one
     assert "No code [redacted]" in written
     assert key not in written
+
+
+@pytest.mark.parametrize("status", [401, 200])
+def test_a_key_that_isnt_ascii_is_left_out_as_it_was_sent_too(behind_a_key, proxy, status):
+    """One in the global Kilo config stops the run, as any setting there that isn't ASCII does."""
+    key = "cl\u00e9-Zq83mLt92xVb"
+    model = behind_a_key(*IN_A_VARIABLE[0], proxy.url.replace("/v1", f"/{key}/v1"))
+    said = f"No entry with {quote(key)}, which is {key}"
+    reply = json.dumps({"error": {"message": said}} if status == 401 else ANSWERS["/v1/responses"]).replace("PONG", said)
+    proxy.replies += [(status, "application/json", reply.encode())] * 2
+
+    try:
+        answer = ask(model)
+    except Exception as refused:
+        answer = str(refused)
+
+    assert proxy.seen[0].path == f"/{quote(key)}/v1/responses"
+    assert "No entry with [redacted], which is [redacted]" in answer
 
 
 @pytest.mark.parametrize("route, path", [(IN_THE_CONFIG[0], "/v1#"), (IN_THE_CONFIG[2], "/#"), (IN_A_VARIABLE[0], "/v1#"), (IN_A_VARIABLE[2], "/#")])
