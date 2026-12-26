@@ -66,7 +66,7 @@ def test_a_quoted_value_with_a_comment_after_it_is_hidden_in_the_alert(project):
     assert SECRET not in message
 
 
-@pytest.mark.parametrize("value", [KEY_FILE.strip(), KEY_FILE.strip().replace("\n", "\\n")], ids=["over several lines", "with \\n in it"])
+@pytest.mark.parametrize("value", [KEY_FILE.strip(), KEY_FILE.strip().replace("\n", "\\n")], ids=["over several lines", "on one line"])
 @pytest.mark.parametrize("committed", [KEY_FILE, KEY_FILE.replace("\n", "\r\n"), KEY_FILE.replace("\n", "\n    ")], ids=["as it is", "crlf", "indented"])
 def test_a_private_key_in_quotes_is_found_in_a_key_file(project, value, committed):
     (project / ".env").write_text(f'PRIVATE_KEY="{value}"\nOTHER=1\n')

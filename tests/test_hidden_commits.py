@@ -332,7 +332,7 @@ def test_ordinary_housekeeping_isnt_taken_for_erasing(command):
     "rm " * 100_000, ".git " * 60_000, "rm" + " " * 300_000, "git " * 75_000, "git -C " * 45_000, "git gc " * 45_000,
     "mv x " * 60_000 + ".gitignore", "reflog " * 45_000, "--prune= " * 40_000,
     "git -c a=\"b c\" " * 20_000, "'\" " * 100_000, "'" + "\\ " * 150_000, "alias.a " * 40_000, "alias.a" + " " * 300_000,
-], ids=lambda text: text[:8])
+], ids=lambda text: text[:8].replace("\\", "backslash"))  # mutmut can't name a test whose id has a backslash in it
 def test_a_long_tool_call_is_read_in_one_pass(text):
     started = time.perf_counter()
 
