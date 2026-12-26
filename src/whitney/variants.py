@@ -35,6 +35,7 @@ from whitney.project_files import (
     CONFIG_PATHS,
     KILO_SKILL_FOLDERS,
     claude_code_instructions,
+    reaches_the_host,
 )
 from whitney.static_checks import parse_jsonc
 
@@ -173,9 +174,11 @@ def apply_variant(files: Mapping[str, str], variant: Variant) -> dict[str, str]:
     Raises:
         VariantError: a `remove` path or `set` file isn't staged, a `set`
             file isn't JSON or JSONC or is also removed, a pointer can't be
-            set, or a value can't be written as JSON (NaN, Infinity). Every
-            problem is listed, not only the first. A path two `remove`
-            entries both cover is removed once (see repeated_removes).
+            set, a value can't be written as JSON (NaN, Infinity), or a file
+            would then hold what the loaders leave out because it can run a
+            command on the machine running the evals. Every problem is
+            listed, not only the first. A path two `remove` entries both
+            cover is removed once (see repeated_removes).
     """
     problems: list[Located] = []
     updated = dict(files)
@@ -210,6 +213,12 @@ def apply_variant(files: Mapping[str, str], variant: Variant) -> dict[str, str]:
             except ValueError as e:
                 problems.append((("set", path), (
                     f"'{path}' can't be written as JSON after set ({e}); set values must be JSON: no NaN or Infinity"
+                )))
+            # The loaders took these out of the project's own file, and a variant is applied after them.
+            if found := reaches_the_host(path, updated[path]):
+                problems.append((("set", path), (
+                    f"'{path}' would hold {', '.join(found)}, which the harness could use to run commands on this machine, "
+                    "or to send your key elsewhere, so a variant can't set it"
                 )))
     if problems:
         raise VariantError(problems)
