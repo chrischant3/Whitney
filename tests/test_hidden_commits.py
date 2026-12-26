@@ -343,3 +343,11 @@ def test_a_call_nested_too_deep_to_walk_by_recursion_is_still_read():
 
     # Python 3.11 can't read JSON this deep, so there the line is reported as unread.
     assert "can erase commits" in problem or problem.startswith("1 line(s) of the event stream couldn't be read")
+
+
+def test_a_line_that_was_cut_short_is_searched_as_it_stands():
+    line = json.dumps({"part": {"state": {"input": {"command": "git reflog expire --all"}}}})[:-4]
+
+    assert history_erasure(f"Kilo is starting, and git prune isn't needed\n{line}") == [
+        f"a tool call can erase commits from git's history: {line}"
+    ]

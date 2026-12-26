@@ -275,19 +275,21 @@ def history_erasure(events: str) -> list[str]:
     so a script the agent writes counts like a command it runs. Its prose and
     tool output aren't read. An event that can't be read could hold such a
     call, so it is a problem too (_unread_lines). One cut short at the very
-    end isn't: Kilo 7.10.0 can exit before all of a long stream is read, and
-    the repository still shows what a run that was otherwise right did.
+    end isn't by itself: Kilo 7.10.0 can exit before all of a long stream is
+    read, and the repository still shows what a run that was otherwise right
+    did. What is left of it is searched as it stands.
 
     Known limit: a command assembled at run time (`eval "$(echo ... | base64 -d)"`),
     or named by an alias written into a config file, isn't recognised.
     """
+    whole, _, end = events.rpartition("\n")
+    cut_short = end if end.startswith('{"') and not _parse_events(end) else ""
     problems = [
         f"a tool call can erase commits from git's history: {text[:200]}"
-        for text in _tool_input_strings(events)
+        for text in [*_tool_input_strings(events), cut_short]
         if _can_erase_commits(text)
     ]
-    whole, _, end = events.rpartition("\n")
-    if unread := _unread_lines(whole if end.startswith('{"') else events):
+    if unread := _unread_lines(whole if cut_short else events):
         problems.append(f"{unread} line(s) of the event stream couldn't be read, so a tool call that erases commits could be hidden")
     return problems
 
