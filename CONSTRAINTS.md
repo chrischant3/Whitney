@@ -31,6 +31,7 @@ guard runs inside pytest, so a plain `pytest` or `mutmut run` has it too.
 Human decisions are recorded as commit-message trailers, so they show up in review:
 - `Skip-reason: <test file> <why>` allows the skips added in that test file.
 - The same trailer allows deleting that test file, and it's the only thing that does, even for a test in `.constraintsignore`.
+- The floor guard asks for that trailer in three more cases, naming the file: a skip added in a `conftest.py` or a test helper, an `--ignore` or `--deselect` in `pyproject.toml`, and a test file moved to another folder or to a name that isn't `test_*.py`.
 - `Exception-approved: E3` allows a new Exceptions row. Only a human adds this line.
 - The same trailer allows a new entry in `.constraintsignore` (citing its ID inline, `path  # E3`) or `.gitleaksignore` (citing it in the comment line above the entry). Without it the entry is flagged, and a new `.constraintsignore` glob doesn't take effect.
 - A `.constraintsignore` path is exempt from the pattern rules (suppressions, stubs, skips) only. A test there still can't lose assertions or be deleted.
