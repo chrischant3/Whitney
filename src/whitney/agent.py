@@ -46,7 +46,7 @@ from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import CLAUDE_CODE_ASSET_DIRS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
 from whitney.steady_folders import SteadyFolder, own_temp, settle
-from whitney.version_managers import copy_global_versions, version_manager_env
+from whitney.version_managers import absolute_path, copy_global_versions, program, version_manager_env
 
 PROJECT_DIR = "project"
 # Package data, so an installed Whitney has it too. Docker needs a real file with its Dockerfile beside it,
@@ -69,6 +69,11 @@ LOCAL_ENV_PASSTHROUGH = (
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
     "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
 )  # fmt: skip
+
+# A local run's last word on Kilo's settings: KILO_CONFIG_CONTENT wins over every file of the project's. Kilo's own
+# formatters and language servers start programs from the project, such as node_modules/.bin/biome, after an edit or a
+# mere read, and ask no permission. They're off unless a config turns them on (seen on 7.8.27 and 7.10.0, 2026-12-26).
+NO_PROJECT_TOOLS = json.dumps({"formatter": False, "lsp": False})
 
 # Global Kilo config files whose provider settings a local run keeps, in the
 # order later files override earlier ones. The rest of the global config
@@ -833,6 +838,7 @@ async def _run_local_process(
             **isolated_git_env(project_dir),
             "PWD": str(project_dir),
             "TMPDIR": own_temp(project_dir),
+            "KILO_CONFIG_CONTENT": NO_PROJECT_TOOLS,
         }
         command = _kilo_command(state, model, auto, **(named or {}))
         run = await run_process(command, project_dir, process_env, timeout, "kilo run")
@@ -945,14 +951,25 @@ async def copy_outputs(sbox, project_dir: Path, targets: dict[str, str]) -> tupl
 
 
 async def run_process(
-    command: list[str], cwd: Path, env: dict[str, str], timeout: int, name: str, stdin: int | None = None
+    command: list[str], cwd: Path, env: dict[str, str] | None, timeout: int, name: str, stdin: int | None = None
 ) -> dict:
     """Run `command` on the host and return {exit_code, events (stdout), stderr}; 124 on timeout.
 
+    `cwd` is a project that isn't trusted to choose what runs, so its files
+    and the PATH entries that would point into it have no say in which
+    program `command` names (whitney.version_managers.program).
+
     Args:
         name: how the timeout message names the command.
+        env: the subprocess's variables; None inherits the caller's.
         stdin: passed to the subprocess; None inherits the caller's.
+
+    Raises:
+        OSError: there is no such program, or it can't be started.
     """
+    env = {**(os.environ if env is None else env)}
+    env["PATH"] = absolute_path(env)
+    command = [*program(command[0], {**os.environ, "PATH": env["PATH"]}), *command[1:]]
     # Not asyncio's create_subprocess_exec. That gives us the process only once its output is connected, when it may
     # have started a tool already, and a cancel before then kills the agent alone and leaves the tool (issue #222).
     with subprocess.Popen(

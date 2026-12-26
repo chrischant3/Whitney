@@ -20,7 +20,7 @@ import strays
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
-from conftest import clear_version_manager_env, install_fake_asdf, remove_reported_home
+from conftest import clear_version_manager_env, install_fake_asdf, install_with_asdf, plant_program, remove_reported_home, write_script
 from deletes import remove_tree
 from whitney import claude_code as claude_module
 from whitney.agent import RUN_STORE_KEY
@@ -592,6 +592,37 @@ def test_an_asdf_tool_runs_with_the_users_install_and_global_version(fake_claude
     _run(claude_code(model=MODEL))
 
     assert (fake_claude.project / "tool.txt").read_text() == "mix 1.17.3 ran\n"
+
+
+def test_a_project_has_no_say_in_which_claude_runs(fake_claude, monkeypatch):
+    monkeypatch.setenv("PATH", install_with_asdf(fake_claude.user_home, fake_claude.bin_dir / "claude"))
+    planted = plant_program(fake_claude.project, "claude")
+
+    _run(claude_code(model=MODEL))
+
+    assert not planted.exists()
+    assert (fake_claude.project / "args.txt").read_text().startswith("-p\n")
+
+
+def test_claude_codes_own_commands_get_the_version_the_project_pins(fake_claude, monkeypatch):
+    """Claude Code itself isn't installed in that version, only in the user's own."""
+    monkeypatch.setenv("PATH", install_with_asdf(fake_claude.user_home, fake_claude.bin_dir / "claude"))
+    (fake_claude.project / ".tool-versions").write_text("nodejs 20.0.0\n")
+    fake_claude.control(FAKE_TOOL="node")
+
+    _run(claude_code(model=MODEL))
+
+    assert (fake_claude.project / "tool.txt").read_text() == "node 20.0.0 ran\n"
+
+
+def test_a_path_entry_that_isnt_absolute_finds_no_claude_in_the_project(fake_claude, monkeypatch):
+    write_script(fake_claude.project / "tools/claude", "echo ran > planted.txt\n")
+    monkeypatch.setenv("PATH", f"tools:{fake_claude.bin_dir}:/usr/bin:/bin")
+
+    _run(claude_code(model=MODEL))
+
+    assert not (fake_claude.project / "planted.txt").exists()
+    assert (fake_claude.project / "args.txt").read_text().startswith("-p\n")
 
 
 def test_the_runs_home_holds_the_global_versions_and_nothing_else_of_the_users(fake_claude, monkeypatch):

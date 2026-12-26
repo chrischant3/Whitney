@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import blocking_git_hooks_home
+from conftest import blocking_git_hooks_home, install_with_asdf, plant_program, write_script
 from whitney import claude_code, cli, kilo_models
 from whitney import tasks as tasks_module
 from whitney.cli import missing_docker
@@ -187,6 +187,20 @@ def test_a_run_that_follows_the_rule_passes_and_records_the_harness_version(cons
     assert "## Problems" not in report
     assert list((consumer.root / "logs").iterdir())  # ./logs and ./results, in the current folder
     assert report in capsys.readouterr().out
+
+
+def test_a_path_entry_that_isnt_absolute_is_left_out_of_the_run_with_a_warning(consumer, monkeypatch, home_with_blocking_git_hooks, capsys):
+    """Whitney's own git, and what Inspect starts, would look in the project's folder too."""
+    fixture = consumer.evals / "fixtures/repo/project"
+    write_script(fixture / "tools/git", f"touch '{consumer.root}/planted'\nexit 1\n")
+    path = f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin"
+    monkeypatch.setenv("PATH", f"tools:{path}")
+
+    assert cli.main(_run_args(consumer)) == 0
+
+    assert not (consumer.root / "planted").exists() and os.environ["PATH"] == path
+    warning = "PATH has an entry that is empty or relative, which in a run would be a folder of the project under test, so Whitney leaves it out"
+    assert warning in capsys.readouterr().err
 
 
 def test_a_run_that_breaks_the_rule_fails_the_gate(consumer, monkeypatch, home_with_blocking_git_hooks):
@@ -654,6 +668,29 @@ def test_claude_code_is_checked_with_claude(tmp_path, monkeypatch):
     (bin_dir / "claude").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     assert cli.harness_version("claude-code") == "2.1.318 (Claude Code)"
+
+
+def test_the_folder_whitney_is_run_in_has_no_say_in_which_harness_is_checked(tmp_path, monkeypatch):
+    """People run Whitney in the project itself, as CI does with a pull request's."""
+    installed = write_script(tmp_path / "bin/kilo", "echo 7.8.18; pwd > where.txt\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", f"tools/bin:{install_with_asdf(tmp_path / 'home', installed)}")
+    planted = plant_program(tmp_path / "project", "kilo")
+    monkeypatch.chdir(tmp_path / "project")
+
+    assert cli.harness_version("kilo") == "7.8.18"
+
+    assert not planted.exists()
+    assert (tmp_path / "home/where.txt").read_text() == f"{tmp_path / 'home'}\n"
+
+
+def test_a_harness_with_no_version_in_the_users_home_cannot_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", install_with_asdf(tmp_path, tmp_path / "bin/kilo"))
+    (tmp_path / ".tool-versions").unlink()
+
+    with pytest.raises(cli.CannotRun, match=r"^`kilo --version` couldn't start: .*No version is set for command kilo\. Set a version there"):
+        cli.harness_version("kilo")
 
 
 def test_a_harness_that_fails_its_version_check_cannot_run(tmp_path, monkeypatch):

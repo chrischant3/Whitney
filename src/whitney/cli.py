@@ -104,6 +104,7 @@ from whitney.validation import (
     validate_project,
 )
 from whitney.variants import TEMPLATE, declared_variants
+from whitney.version_managers import absolute_path, neutral_folder, program
 
 EXECUTIONS = ("local", "docker")
 AUTO = "auto"  # --max-samples: run every task together, at the pace whitney.pace sets
@@ -118,6 +119,10 @@ _TOO_LONG = (
     "until it does; check the limit is in seconds"
 )
 SAMPLE_SHUFFLE_SEED = 42  # as run_evals.py: the same order across variants and runs
+RELATIVE_PATH = (
+    "PATH has an entry that is empty or relative, which in a run would be a folder of the project under test, "
+    "so Whitney leaves it out"
+)
 BROKEN_INSTALL = "Whitney's dependencies don't fit together, so reinstall them from requirements.lock (README, \"Setup\")"  # added to the stop line of a run that hit an ImportError
 
 # Help texts, kept out of the parser's code so each option reads as one line there.
@@ -650,7 +655,8 @@ def run(
 
     Before checking credentials it loads a `.env` file from the current
     folder or the nearest one above it into os.environ, as Inspect does and
-    `whitney run` always has.
+    `whitney run` always has, and takes the empty and relative entries out of
+    os.environ's PATH, with a warning.
 
     Returns:
         The exit code, the report and where it was written, what validation
@@ -724,6 +730,10 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
 
     selected, not_run, left_out = _validated(args, found)
     init_dotenv()
+    path = absolute_path()
+    if path != os.environ.get("PATH"):  # Whitney's own git and Inspect's commands start in the project too
+        found(warnings=[RELATIVE_PATH])
+        os.environ["PATH"] = path
     missing = missing_credential(args.target, args.execution, args.api_key_env, model=args.model)
     if missing:
         raise CannotRun(missing)
@@ -1137,6 +1147,9 @@ def missing_package(target: str, execution: str, model: str = "") -> str | None:
 def harness_version(target: str, secrets: Iterable[str] = ()) -> str:
     """The first line `<harness> --version` prints, such as "7.8.18" for Kilo, cut to MAX_VERSION_LENGTH characters.
 
+    It asks the program that a run starts, which the folder Whitney is run in
+    has no say in (whitney.version_managers.program).
+
     Args:
         target: the harness to check.
         secrets: the run's secret values (evidence.run_secrets), redacted
@@ -1149,7 +1162,7 @@ def harness_version(target: str, secrets: Iterable[str] = ()) -> str:
     command = HARNESS_COMMANDS[target]
     try:
         done = subprocess.run(
-            [command, "--version"], capture_output=True, encoding="utf-8", errors="replace",
+            [*program(command), "--version"], cwd=neutral_folder(), capture_output=True, encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, timeout=VERSION_TIMEOUT,
         )
     except FileNotFoundError as e:
