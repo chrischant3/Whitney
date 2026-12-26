@@ -229,8 +229,32 @@ def test_a_manager_that_names_no_program_is_an_error_that_says_what_it_said(user
 
     assert str(raised.value) == (
         f"{shim} is a version manager's shim, and `{manager} which claude` named no program in {user['HOME']}: "
-        f"{said.replace('HOME', user['HOME'])}. Set a version there: a project's own version file doesn't decide which one Whitney starts"
+        f"{said.replace('HOME', user['HOME'])}. Set a version there: a project's own version file doesn't decide which one Whitney starts. "
+        "To set it, run `asdf set -u nodejs <version>` (`asdf global nodejs <version>` before asdf 0.16), giving the one that has `claude`"
     )
+
+
+@pytest.mark.parametrize("name, how", [("nodenv", "`nodenv global <version>`"), ("pyenv", "`pyenv global <version>`"), ("rbenv", "`rbenv global <version>`")])
+def test_the_error_says_how_to_set_a_version_with_the_manager_that_has_none(user, name, how):
+    write_script(Path(user["HOME"]) / "shims/kilo", f'exec {_manager(user, name, "exit 1")} exec "kilo" "$@"\n')
+
+    with pytest.raises(OSError, match=rf"\. To set it, run {how}, giving the one that has `kilo`$"):
+        program("kilo", user)
+
+
+@pytest.mark.parametrize("file, manager, how", [
+    ("mise", "mise", "`mise use --global node@<version>`"), ("mise-v2026.12.18-linux-x64", "mise", "`mise use --global node@<version>`"),
+    ("volta-shim", "volta", "`volta install <package>`"),
+])
+def test_the_error_says_it_for_a_manager_whose_shims_are_links_too(user, file, manager, how):
+    bin_dir = Path(user["HOME"]) / "manager"
+    for name in {file, manager}:
+        write_script(bin_dir / name, "exit 1\n")
+    (Path(user["HOME"]) / "shims").mkdir(exist_ok=True)
+    (Path(user["HOME"]) / "shims/kilo").symlink_to(bin_dir / file)
+
+    with pytest.raises(OSError, match=rf"\. To set it, run {how}, giving the one that has `kilo`$"):
+        program("kilo", user)
 
 
 def test_a_shim_whose_manager_is_gone_is_an_error_that_names_it(user):

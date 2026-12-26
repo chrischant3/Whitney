@@ -48,6 +48,15 @@ RELATIVE_PATH = (
 SHIM_SCRIPT = re.compile(rb'^exec "?((?:[^"\n]*/)?(?:asdf|nodenv|pyenv|rbenv))"? exec ', re.MULTILINE)
 SHIM_LINK = re.compile(r"(mise(?:[-.].*)?)|(volta)-shim")
 MAX_SHIM_BYTES = 256 * 1024  # asdf's has a line for each version installed; a harness can be hundreds of megabytes
+# How the user sets the version that a manager starts in their home folder, by the manager's name.
+SETS_A_VERSION = {
+    "asdf": "`asdf set -u nodejs <version>` (`asdf global nodejs <version>` before asdf 0.16)",
+    "mise": "`mise use --global node@<version>`",
+    "nodenv": "`nodenv global <version>`",
+    "pyenv": "`pyenv global <version>`",
+    "rbenv": "`rbenv global <version>`",
+    "volta": "`volta install <package>`",
+}
 WHICH_TIMEOUT = 30  # seconds; a manager answers in under 0.1
 # A script that finds its interpreter on PATH: the interpreter, then any options `env -S` would give it.
 ENV_SHEBANG = re.compile(rb"#! *\S*/env +(?:-S *)?(\S+)(.*)")
@@ -184,9 +193,11 @@ def _behind_the_shim(shim: str, manager: str, environ: Mapping[str, str]) -> str
         said = os.fsdecode(done.stderr.strip()) or file or "it said nothing"
     except (OSError, subprocess.TimeoutExpired) as e:
         said = str(e)
+    how = SETS_A_VERSION[re.split("[-.]", os.path.basename(manager))[0]]
     raise OSError(
         f"{shim} is a version manager's shim, and `{' '.join(ask)}` named no program in {home}: {said}. "
-        "Set a version there: a project's own version file doesn't decide which one Whitney starts"
+        "Set a version there: a project's own version file doesn't decide which one Whitney starts. "
+        f"To set it, run {how}, giving the one that has `{ask[-1]}`"
     )
 
 
