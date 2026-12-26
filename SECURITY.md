@@ -35,6 +35,8 @@ Whitney doesn't find a key in every place it could be. These limits are known, s
 - a key, or a part of one, that is shorter than 8 characters;
 - a key in the host name or the port of an address;
 - a key in an address given with `--base-url`. Every log and report names that address whole;
+- a key in the project's own files, in the log of a benchmark eval, which has each file it gives the agent, and in the log of a Docker run whose agent read it;
+- a key in a log made with `INSPECT_TRACEBACK_LOCALS=1` exported in your shell, which has Inspect write out the values that a failed run was working with;
 - a key that a server repeats in two pieces of a streamed reply, or that the agent itself has encoded or split.
 
 These are out of scope:
