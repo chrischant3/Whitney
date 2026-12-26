@@ -9,7 +9,7 @@ import json
 import math
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from inspect_ai import Task
@@ -153,7 +153,7 @@ class CostCap:
     def _count(self, run: dict | None) -> None:
         if run is None:  # it errored before its agent ran
             return
-        cost = _run(run["events"])
+        cost = _run(run)
         self._costs.append(cost.usd)
         priced = _priced(self._costs)
         unpriced = not priced and len(self._costs) >= UNPRICED_RUNS
@@ -246,12 +246,22 @@ def _priced(costs: Iterable[float | None]) -> list[float]:
 def _runs(log: object) -> Iterator[RunCost]:
     for sample in log.samples or []:
         run = (getattr(sample, "store", None) or {}).get(RUN_STORE_KEY)
-        events = run.get("events") if isinstance(run, dict) else None
-        yield _run(events if isinstance(events, str) else "")
+        yield _run(run if isinstance(run, dict) else {})
 
 
-def _run(events: str) -> RunCost:
+def run_cost_record(run: dict) -> dict:
+    """What a run cost, for its record's `cost`, which _run reads (agent.redact_run)."""
+    return asdict(_run(run))
+
+
+def _run(run: dict) -> RunCost:
+    """A run's cost by its record's `cost`, which one has only if its events don't say the same (agent.redact_run), or else by those."""
+    cost, events = run.get("cost"), run.get("events")
     try:
+        if isinstance(cost, dict):
+            usd, resent, cached = (_amount(cost.get(name)) for name in ("usd", "resent", "cached"))
+            return RunCost(usd or None, cost.get("subagent") is True, resent, cached, cost.get("unreadable") is True)
+        events = events if isinstance(events, str) else ""
         return RunCost(run_cost(events), any(_ran_subagent(event) for event in _events(events)), *_sent_again(events))
     except UNREADABLE:
         return RunCost(None, False, unreadable=True)

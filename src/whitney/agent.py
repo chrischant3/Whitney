@@ -1071,12 +1071,19 @@ AS_IT_RAN: ContextVar[dict | None] = ContextVar("as_it_ran", default=None)
 def redact_run(run: dict, secrets: list[str]) -> dict:
     """A copy of `run` with the secrets redacted from its entries (redact_entries), since it goes into the eval log.
 
-    AS_IT_RAN keeps the run as it was. Redacted a second time, as a captured
-    local Kilo run is, it only adds the entries that weren't there the first.
+    If that takes what the run cost out of its events, which a project's own
+    text could do, the copy says it in an entry of its own, `cost`
+    (costs.run_cost_record). AS_IT_RAN keeps the run as it was. Redacted a
+    second time, as a captured local Kilo run is, it only adds the entries
+    that weren't there the first, and the run keeps its `cost`.
     """
+    from whitney.costs import run_cost_record
+
     if (kept := AS_IT_RAN.get()) is not None:
         kept.update({**run, **kept})
-    return redact_entries(run, secrets)
+    redacted = redact_entries(run, secrets)
+    cost = run.get("cost") or run_cost_record(run)
+    return redacted if cost == run_cost_record({"events": redacted.get("events")}) else {**redacted, "cost": cost}
 
 
 def redact_entries(record: dict, secrets: list[str]) -> dict:

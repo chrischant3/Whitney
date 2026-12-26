@@ -7,6 +7,7 @@ what the project's own files call a token.
 
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -53,12 +54,15 @@ def lines(events: list[dict]) -> str:
 def scored(tmp_path, monkeypatch, private_temp):
     """Runs one scenario with the check, what the harness prints and the user's variables given, and returns the exit code, the score's metadata and the log as text."""
 
-    def run(target: str, check: dict, stream: str, *, stderr: str = "", team: dict | None = None, rules: dict | None = None, option: dict | None = None, **variables: str):
+    def run(
+        target: str, check: dict, stream: str, *, stderr: str = "", team: dict | None = None, rules: dict | None = None, option: dict | None = None,
+        options: Sequence[str] = (), scenarios: int = 1, **variables: str,
+    ):  # fmt: skip
         monkeypatch.setattr(agent, "_FOUND", set())
         monkeypatch.setattr(tasks, "_AS_THEY_RAN", {})  # its own, so that nothing another test left behind is counted
         monkeypatch.chdir(tmp_path)
-        scenario = {"id": "s", "prompt": "Do it.", **(option or {})}
-        written = {"version": 2, "source": "AGENTS.md", "variants": {}, "defaults": {"fixture": "repo", "expect": [check]}, "scenarios": [scenario], **(rules or {})}
+        scenario_list = [{"id": f"s{number}", "prompt": "Do it.", **(option or {})} for number in range(scenarios)]
+        written = {"version": 2, "source": "AGENTS.md", "variants": {}, "defaults": {"fixture": "repo", "expect": [check]}, "scenarios": scenario_list, **(rules or {})}
         files = {
             "team/AGENTS.md": "- rules\n", "team/kilo.jsonc": "{}", "evals/fixtures/repo/project/README.md": "# demo\n",
             "evals/rules.json": json.dumps(written), "stream": stream, "stderr": stderr, **(team or {}),
@@ -72,7 +76,7 @@ def scored(tmp_path, monkeypatch, private_temp):
         for name, value in {"ANTHROPIC_API_KEY": "made-up-key-0123456789", "PATH": f"{tmp_path}/bin:{os.environ['PATH']}", **variables}.items():
             monkeypatch.setenv(name, value)
         code = cli.main([
-            "run", "--target", target, "--model", MODELS[target], "--project-path", str(tmp_path / "team"), "--evals-path", str(tmp_path / "evals"), "--epochs", "1",
+            "run", "--target", target, "--model", MODELS[target], "--project-path", str(tmp_path / "team"), "--evals-path", str(tmp_path / "evals"), "--epochs", "1", *options,
         ])  # fmt: skip
         [log] = [read_eval_log(str(path)) for path in (tmp_path / "logs").iterdir()]
         [score] = log.samples[0].scores.values()
@@ -180,3 +184,21 @@ def test_a_refusal_the_eval_file_asked_for_still_counts_as_one(scored):
 
     assert (code, metadata["checks"][0]["outcome"]) == (0, "pass")
     assert metadata["refusals"] == [{"rule": f"Skill({SKILL})", "calls": 1, "said": "Skill execution blocked by permission rules"}]
+
+
+@pytest.mark.parametrize("target, hides", [("kilo", '"cost": 2'), ("claude-code", '"total_cost_usd": 2')])
+def test_what_a_run_cost_still_counts_though_the_log_hides_the_figures(scored, capsys, target, hides):
+    events = kilo_stream("ls", "Done.") if target == "kilo" else claude_stream("ls", "Done.")
+    if target == "kilo":
+        events[2]["part"]["cost"], events[-1]["part"]["cost"] = 0.25, 2.5
+    else:
+        events[-1]["total_cost_usd"] = 2.75
+    team = {"team/AGENTS.md": f"---\ntoken: '{hides}'\n---\n- Be brief.\n"}
+    check = {"check": "reply_contains", "pattern": "Done."}
+
+    code, _, log = scored(target, check, lines(events), team=team, options=["--max-cost-usd", "2.75", "--max-samples", "1"], scenarios=2)
+
+    said = capsys.readouterr().out
+    assert hides.replace('"', '\\"') not in log
+    assert code == 1  # the first of the two runs reached the cap
+    assert "which reached the cap (`--max-cost-usd 2.75`)" in said and "The agent runs made cost $2.75" in said
