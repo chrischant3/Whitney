@@ -23,7 +23,7 @@ from inspect_ai.model._providers.util import hooks
 from inspect_ai.solver import generate
 
 from whitney import cli, docker_model, kilo_models, targets, tasks
-from whitney.agent import address_keys, basic_login, docker_secrets, sent_login
+from whitney.agent import address_keys, basic_login, docker_secrets, sent_login, telling_keys
 from whitney.evidence import run_secrets
 from whitney.report import _model_access_label
 
@@ -1563,6 +1563,22 @@ def test_the_name_of_the_model_in_an_addresss_path_is_kept_in_an_answer(kilo_con
     assert ask("company/gpt-4o-mini") == "I'm gpt-4o-mini at [redacted]"
 
 
+@pytest.mark.parametrize("status", [200, 401])
+def test_the_name_of_the_model_is_kept_however_long_it_is(kilo_config, proxy, status):
+    name = "gpt-5.2-codex-2026-12-11"
+    kilo_config(company=company(proxy.url.replace("/v1", f"/deployments/{name}/{IN_PATH}/v1"), models={name: MODEL_A}))
+    said = f"{name} is at {IN_PATH}"
+    reply = json.dumps({"error": {"message": said}} if status == 401 else ANSWERS["/v1/chat/completions"]).replace("PONG", said)
+    proxy.replies += [(status, "application/json", reply.encode())] * 2
+
+    try:
+        answer = ask(f"company/{name}")
+    except Exception as refused:
+        answer = str(refused)
+
+    assert f"{name} is at [redacted]" in answer
+
+
 @pytest.mark.parametrize("url, keys", [
     (f"https://llm.example.com/{IN_PATH}/v1", [IN_PATH]),
     ("https://llm.example.com/a%2Fkey-17/v1beta", ["a%2Fkey-17", "a/key-17"]),
@@ -1584,6 +1600,20 @@ def test_what_could_be_a_key_in_an_address(url, keys):
     assert address_keys(url) == keys
 
 
+@pytest.mark.parametrize("name", [
+    "us-central1", "europe-southwest-10", "gpt-4o-mini", "gpt-5.2-codex", "2024-10-21", "openai_v1", "serving-endpoints", "123456789012", "gpt4-turbo",
+])  # fmt: skip
+def test_a_part_of_an_address_that_only_names_something_doesnt_give_a_key_away(name):
+    assert (address_keys(f"https://llm.example.com/{name}/v1"), telling_keys(f"https://llm.example.com/{name}/v1")) == ([name], [])
+
+
+@pytest.mark.parametrize("key", [
+    "a-part-that-is-too-17", "a-part-of-two-tens-0", "Zq83mLt92", "a-team-17b2", "a-team-17bc", "a-team-Zq83", "company17", "company7", "qzwvbnmxlprtysdk", "a--team",
+])  # fmt: skip
+def test_any_other_part_of_an_address_could_be_one(key):
+    assert telling_keys(f"https://llm.example.com/{key}/v1") == [key]
+
+
 def test_the_record_of_a_run_is_redacted_of_the_keys_in_addresses(kilo_config, tmp_path):
     kilo_config(
         company=company(f"https://llm.example.com/{IN_PATH}/v1"), older={"api": "https://{env:OLDER_HOST}/older-Zq83mLt/v1"},
@@ -1593,6 +1623,41 @@ def test_the_record_of_a_run_is_redacted_of_the_keys_in_addresses(kilo_config, t
 
     assert {IN_PATH, "older-Zq83mLt", "filled-Zq83mLt", "theirs-Zq83mLt"} <= set(run_secrets("kilo", "docker", None, environ))
     assert run_secrets("claude-code", "docker", None, environ) == ["theirs-Zq83mLt"]
+
+
+@pytest.mark.parametrize("address", [
+    "https://llm.example.com/serving-endpoints",
+    "https://llm.example.com/v1beta1/projects/evals-2026/locations/us-central1/endpoints/openapi",
+    "https://llm.example.com/openai/deployments/gpt-4o-mini?api-version=2024-10-21",
+    "https://llm.example.com/openai_v1",
+])  # fmt: skip
+def test_the_ordinary_words_of_an_address_are_kept_in_the_record(kilo_config, tmp_path, address):
+    """Else the report would lose a word that the project uses, such as a region, and a run whose setup has it would be refused."""
+    kilo_config(company=company(address))
+    environ = {"HOME": str(tmp_path), "ANTHROPIC_API_KEY": KEY, "ANTHROPIC_BASE_URL": address}
+
+    assert run_secrets("claude-code", "docker", None, environ) == [KEY]
+    assert run_secrets("kilo", "docker", None, environ) == [KEY, "unused"]
+
+
+def test_the_record_is_redacted_of_the_keys_in_the_addresses_of_models_and_of_nothing_elses(kilo_config, tmp_path):
+    """A project can have an address of its own in a variable, with its own name in it."""
+    kilo_config(company=company())
+    environ = {
+        "HOME": str(tmp_path), "API_BASE_URL": "http://localhost:8080/customer-notifications-service/v1",
+        "COMPANY_BASE_URL": f"https://llm.example.com/{IN_PATH}/v1", "INSPECT_EVAL_MODEL_BASE_URL": "https://llm.example.com/theirs-Zq83mLt/v1",
+    }  # fmt: skip
+
+    assert run_secrets("kilo", "docker", None, environ) == ["unused", IN_PATH, "theirs-Zq83mLt"]
+    assert run_secrets("claude-code", "docker", None, environ) == ["theirs-Zq83mLt"]
+
+
+def test_an_answer_keeps_the_ordinary_words_of_an_address(kilo_config, proxy):
+    kilo_config(company=company(proxy.url.replace("/v1", f"/locations/us-central1/openai_v1/{IN_PATH}/v1")))
+    answer = json.dumps(ANSWERS["/v1/chat/completions"]).replace("PONG", f"region = 'us-central1'  # {IN_PATH}, not openai_v1")
+    proxy.replies.append((200, "application/json", answer.encode()))
+
+    assert ask("company/model-a") == "region = 'us-central1'  # [redacted], not openai_v1"
 
 
 def test_inspects_own_note_of_the_address_names_its_variable(behind_a_key, tmp_path):
