@@ -605,7 +605,8 @@ def provider_secrets(overlay: dict | None, environ: Mapping[str, str] = os.envir
     a user, a header such as `Content-Type`, and a whole `{env:NAME}`
     reference, whose value referenced_env redacts. Text with a reference in
     it is given as Kilo fills it in too, and so is each file that any setting
-    names as `{file:...}` (_from_files).
+    names as `{file:...}` (_from_files). A Basic login is given as its
+    password as well, which a server can repeat on its own (header_logins).
 
     Args:
         overlay: from local_config_overlay, or None.
@@ -614,7 +615,8 @@ def provider_secrets(overlay: dict | None, environ: Mapping[str, str] = os.envir
         The secret strings, in no particular order; [] for no provider settings.
     """
     texts = _filled_in(_secret_settings((overlay or {}).get("provider") or {}, True, ID_KEYED_SETTINGS), environ)
-    return texts + [secret for setting in _strings(overlay or {}) for secret in _from_files(setting, environ)]
+    texts += [secret for setting in _strings(overlay or {}) for secret in _from_files(setting, environ)]
+    return texts + header_logins(texts)
 
 
 def config_secrets(config: object, environ: Mapping[str, str] = os.environ) -> list[str]:

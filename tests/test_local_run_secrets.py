@@ -5,6 +5,7 @@ could, and the tests read what the run stored for the eval log.
 """
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -223,6 +224,16 @@ def test_the_scorers_text_hides_a_secret_the_run_wasnt_given(host, tmp_path):
 ])
 def test_which_of_the_users_variables_are_secrets(name, value, hidden):
     assert redact(f"said {value}.", other_secrets({name: value})) == (f"said {'[redacted]' if hidden else value}.")
+
+
+def test_the_password_of_a_basic_header_that_a_proxy_repeats_is_redacted_from_the_record(host):
+    login = base64.b64encode(b"alice:made-up-pass-0123").decode()
+    host.providers(company={"options": {"baseURL": "https://llm.example/v1", "headers": {"Authorization": f"Basic {login}"}}})
+    host.harness("echo 'the proxy refused alice with password made-up-pass-0123'")
+
+    record = json.loads(host.run(kilo("company/model-a")))
+
+    assert record["events"] == "the proxy refused alice with password [redacted]\n"
 
 
 # A login that Kilo refreshes during the run
