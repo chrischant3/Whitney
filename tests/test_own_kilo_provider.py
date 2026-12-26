@@ -11,14 +11,17 @@ import logging
 import re
 import socket
 import threading
+import traceback
 import zipfile
 from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import quote
 
+import httpx2
 import pytest
 from inspect_ai import Task, eval
+from inspect_ai.model import GenerateConfig
 from inspect_ai.model._providers.util import hooks
 from inspect_ai.solver import generate
 
@@ -1415,6 +1418,26 @@ def test_an_error_still_says_why_nothing_could_be_reached(behind_a_key, tmp_path
     assert IN_PATH not in str(written)
 
 
+def test_an_error_says_why_each_address_of_a_host_with_several_couldnt_be_reached(behind_a_key):
+    """A name such as localhost can stand for two, ::1 and 127.0.0.1. Which this machine has isn't certain, so the client's `send` fails here as it does then."""
+    model = behind_a_key(*IN_THE_CONFIG[0])
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+    answering.api.client.max_retries = 0
+
+    async def fails(request, **options):
+        each = [OSError(f"Connect call failed ('{IN_PATH}', 80)"), OSError("Network is unreachable")]
+        raise httpx2.ConnectError("All connection attempts failed") from ExceptionGroup("multiple connection attempts failed", each)
+
+    answering.api.client._client.send.send = fails
+
+    with pytest.raises(Exception) as failed:
+        asyncio.run(answering.generate("ping", config=GenerateConfig(max_retries=0)))
+
+    said = "".join(traceback.format_exception(failed.value))
+    assert "Connect call failed" in said and "Network is unreachable" in said
+    assert IN_PATH not in said
+
+
 @BY_ANY_ROUTE
 def test_a_key_in_an_addresss_path_is_left_out_after_inspect_renews_its_client(behind_a_key, proxy, monkeypatch, route):
     model = behind_a_key(*route)
@@ -1678,6 +1701,26 @@ def test_inspects_own_note_of_the_address_names_its_variable(behind_a_key, tmp_p
 
     assert json.loads(log)["eval"]["model_base_url"] == "$KILO_BASE_URL"
     assert IN_PATH not in log
+
+
+def test_inspects_own_record_of_each_call_has_an_address_given_with_base_url_as_it_is(kilo_config, proxy, monkeypatch):
+    kilo_config(company=company())
+    written = []
+    monkeypatch.setattr(hooks.logger, "log", lambda level, message: written.append(message))
+
+    assert ask("company/model-a", base_url=with_a_key(proxy.url)) == "PONG"
+
+    assert len(written) == 1 and f"POST {with_a_key(proxy.url)}/chat/completions" in written[0]
+
+
+@pytest.mark.parametrize("path, with_base_url", [("/v1", False), (f"/{IN_PATH}/v1", True)], ids=["nothing to hide", "given with --base-url"])
+def test_inspects_own_note_of_any_other_address_is_the_address(behind_a_key, proxy, tmp_path, path, with_base_url):
+    address = proxy.url.replace("/v1", path)
+    model = behind_a_key(*IN_A_VARIABLE[4], proxy.url)
+
+    log = logged(model, tmp_path, docker_model.answering_model(model, model, "KILO_API_KEY", address if with_base_url else None))
+
+    assert json.loads(log)["eval"]["model_base_url"] == address
 
 
 def test_a_key_in_the_address_of_a_provider_with_no_key_stops_the_run(kilo_config, monkeypatch):
