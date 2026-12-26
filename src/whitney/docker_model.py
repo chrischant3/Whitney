@@ -133,7 +133,8 @@ def answering_model(
             has a login in it, or an address from the environment or a header
             has one that can't be kept out of the log, or that no client can
             read; or that address could have a key in it and there's none for
-            the provider.
+            the provider; or Inspect would call the provider with a client
+            whose replies aren't cleaned.
     """
     from whitney.agent import (
         CUSTOM_HEADERS, ENV_REFERENCE, _secret_name, address_logins, docker_secrets, may_hold_key, may_hold_login, may_hold_secret,
@@ -165,6 +166,9 @@ def answering_model(
         if private and key is None and provider != "kilo":
             remedy = f"set {KEY_VARIABLES[provider]}" if provider in KEY_VARIABLES else f"give {provider}'s address and key in your global Kilo config"
             raise ValueError(f"{source} could have a key in its path or query, which can't be kept out of the log without a key for {provider}; {remedy}")
+        if own and provider not in KEY_VARIABLES:
+            set_there = f"{provider}'s baseURL in your global Kilo config, with its apiKey if it has one"
+            raise ValueError(f"Docker mode needs {set_there}, to keep the key out of the log")
         to_hide = private or os.environ.get(custom) or address_logins()  # the last can be the login of a proxy that calls go through
         if provider == "kilo" and key is None and to_hide:
             key, _ = _gateway(None, None)  # the user's Kilo login

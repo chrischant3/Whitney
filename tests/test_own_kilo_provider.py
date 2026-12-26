@@ -1124,6 +1124,17 @@ def test_a_login_in_an_address_that_inspect_would_call_by_itself_is_refused(kilo
     assert str(refused.value) == f"{variable} has a user or password in it, which can't be kept out of the log {says}"
 
 
+def test_a_provider_with_neither_an_address_nor_a_key_in_the_config_is_refused(kilo_config, monkeypatch):
+    """Inspect has a client of its own for it, which would log a key, or the login of the proxy it calls through, if a server repeats one."""
+    kilo_config(groq={"npm": "@ai-sdk/openai-compatible", "models": {"model-a": MODEL_A}})
+    monkeypatch.setenv("GROQ_API_KEY", KEY)
+
+    with pytest.raises(ValueError) as refused:
+        docker_model.answering_model("groq/model-a", "groq/model-a", None, None, docker_model.own_provider("groq/model-a"))
+
+    assert str(refused.value) == "Docker mode needs groq's baseURL in your global Kilo config, with its apiKey if it has one, to keep the key out of the log"
+
+
 def asked_once(model: str):
     """What answers `model`, without the client's own retries, which wait a few seconds after an answer it can't read."""
     answering = docker_model.answering_model(model, model, None, None)

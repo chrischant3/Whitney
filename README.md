@@ -386,6 +386,7 @@ If your machine reaches the network through a proxy with a login (`HTTPS_PROXY`,
 **A provider in your global Kilo config,** such as [a company proxy](#a-company-proxy-with-its-own-models), is used in Docker as it is locally: Inspect calls its `baseURL` with its `apiKey` and `headers`, a model's own `headers` among them, and Kilo gets its models, prices and other settings, less any that could hold a key, a header or an address. That includes settings for `anthropic` or `openai` themselves. `--api-key-env` and `--base-url` win over them. These stop the run with exit code 2:
 
 - an `npm` other than `@ai-sdk/openai-compatible`, `@ai-sdk/openai` or `@ai-sdk/anthropic`, or none for a provider that isn't `openai` or `anthropic`;
+- no `baseURL` for a provider that isn't `openai` or `anthropic`, since Inspect would then call it without Whitney;
 - an `authToken`, `queryParams`, `organization` or `project` option, or a model with a `provider` setting of its own;
 - an `{env:NAME}` whose variable isn't set, or a `{file:...}`;
 - a key, header or address with a line break in it;
