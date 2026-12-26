@@ -124,13 +124,14 @@ def answering_model(
             that the Kilo Gateway's key can't be sent to; or `own` has no
             address, or one with a user, password or key in it; or `base_url`
             has a login in it, or an address from the environment has one that
-            can't be kept out of the log.
+            can't be kept out of the log, or that no client can read.
     """
-    from whitney.agent import ENV_REFERENCE, _secret_name, docker_secrets, may_hold_key, may_hold_login
+    from whitney.agent import ENV_REFERENCE, _secret_name, address_secrets, docker_secrets, may_hold_key, may_hold_login
 
     provider = model.partition("/")[0]
     if provider != run_model.partition("/")[0]:
         return answering_model(model, model, None, None, own)
+    _refuse_a_proxy_that_no_client_can_read()
     key = f"{{env:{api_key_env}}}" if api_key_env else own and own.key
     address = base_url or (own and own.address)
     headers = own.headers if own else {}
@@ -146,8 +147,8 @@ def answering_model(
         if sends_a_login and key is None:  # Inspect would call it with a client of its own, whose replies aren't cleaned
             remedy = f"set {KEY_VARIABLES[provider]}, or take" if provider in KEY_VARIABLES else "take"
             raise ValueError(f"{redirect} has a user or password in it, which can't be kept out of the log without a key for {provider}; {remedy} them out of it")
-        if key == os.environ.get(access(model, None, None, own)["api_key_env"] or "") and not address_variable(provider):
-            return named  # a key that can be sent as it is, to the provider itself
+        if key == os.environ.get(access(model, None, None, own)["api_key_env"] or "") and not (address_variable(provider) or address_secrets()):
+            return named  # a key that can be sent as it is, to the provider itself, and not through a proxy with a login
         return _inspects(named, key, None, secrets)
     key, address = filled(key), filled(address)
     anthropic = (own.format if own else BUILT_IN.get(provider)) == ANTHROPIC
@@ -219,6 +220,15 @@ def _refuse_headers_no_request_can_carry(provider: str) -> None:
         raise ValueError(f"{name} has a character that a request can't carry")
 
 
+def _refuse_a_proxy_that_no_client_can_read() -> None:
+    """One whose password has an unencoded `/`, `?` or `#` in it: Inspect's client takes what's before that for a port, and quotes it."""
+    from whitney.agent import PROXY_VARIABLES, may_hold_login, url_credentials
+
+    for name in PROXY_VARIABLES:
+        if may_hold_login(proxy := os.environ.get(name, "")) and not url_credentials(proxy):
+            raise ValueError(f"{name} has a password in it with a `/`, `?` or `#` that isn't encoded; write it as %2F, %3F or %23")
+
+
 def _gateway(key: str | None, base_url: str | None) -> tuple[str, str]:
     """The Kilo Gateway's key and address, given either. The rules are those of its own variables: a Kilo login only goes to Kilo.
 
@@ -247,20 +257,22 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
     Inspect logs the reply and gives it to the container. Some proxies send
     their errors as a success, so every reply is read whole and cleaned, a
     streamed one too. A secret that a stream sends in two pieces isn't found,
-    nor one in a reply in UTF-16.
+    nor one in a reply in UTF-16. The client's error for a reply that isn't
+    HTTP quotes it, as does the one for a proxy that won't connect, so those
+    are cleaned too.
 
-    A login in the address that `api` calls is a secret of the same kind
-    (agent.sent_login). It is sent as before, but taken out of the address,
-    which Inspect writes in its own record of each request.
+    A login in the address that `api` calls, or in that of a proxy it calls
+    through, is a secret of the same kind (agent.address_secrets). It is sent
+    as before, but the first is taken out of the address, which Inspect
+    writes in its own record of each request.
 
     Args:
         key, headers: what its requests carry.
         secrets: the run's others, some of which only could be a key (docker_secrets).
     """
-    from whitney.agent import _secret_name, may_hold_key, plain_words, sent_login
+    from whitney.agent import _secret_name, address_secrets, may_hold_key, plain_words
 
     renew = api.initialize
-    login = sent_login(str(api.client.base_url))
     keys = _parts([key, *(value for name, value in headers.items() if _secret_name(name))])
     hidden = keys + _parts([*(value for name, value in headers.items() if may_hold_key({name: value})), *secrets])
     where = []
@@ -270,19 +282,30 @@ def _leave_keys_out(api: ModelAPI, key: str | None, headers: dict[str, str], sec
         hidden += [part for part in url.path.split("/") if not plain_words(part)]  # as a key can be
     in_an_error = _without([*hidden, *where])
     like_a_key = [secret for secret in hidden if not plain_words(secret) and (secret in keys or not ORDINARY.fullmatch(secret))]
-    in_an_answer = _without([*login, *like_a_key])
+    in_an_answer = _without([*address_secrets(), *like_a_key])
 
     async def clean(response) -> None:
         cleaned = in_an_error if response.is_error else in_an_answer
         response.headers = type(response.headers)([(name, cleaned(value)) for name, value in response.headers.raw])
+        response.extensions["reason_phrase"] = cleaned(response.reason_phrase.encode())  # what follows the status
         response._content = cleaned(await response.aread())
 
     def clean_first() -> None:
-        api.client._client.event_hooks["response"].insert(0, clean)  # before Inspect's own, which logs a header
-        address = api.client.base_url
+        client, address = api.client._client, api.client.base_url
+        client.event_hooks["response"].insert(0, clean)  # before Inspect's own, which logs a header and the reason
+        client.send = functools.partial(send, client.send)
         if address.userinfo:
-            api.client._client.auth = (address.username, address.password)
+            client.auth = (address.username, address.password)
             api.client.base_url = address.copy_with(userinfo=b"")
+
+    async def send(sends, request, **options):
+        try:
+            return await sends(request, **options)
+        except Exception as error:
+            said = in_an_error(str(error).encode()).decode()
+            if said != str(error):
+                error.args, error.__cause__ = (said,), None  # so that no traceback has the errors it comes from, which say the same
+            raise
 
     def initialize() -> None:
         renew()

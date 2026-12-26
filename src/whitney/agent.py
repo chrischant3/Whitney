@@ -611,13 +611,23 @@ def sent_login(url: str) -> list[str]:
     which a reply has more ways to write; or a login that an unencoded `/`,
     `?` or `#` cuts short.
     """
-    user, _, password = URL_AUTHORITY.match(url).group(1).rpartition("@")[0].partition(":")
+    user, password = _login(url)
     written = password or user
     secret = unquote(written)
     if len(secret) < MIN_SECRET_LENGTH or plain_words(secret) or not (secret.isascii() and secret.isprintable()):
         return []
-    header = base64.b64encode(f"{unquote(user)}:{unquote(password)}".encode()).decode()
-    return list(dict.fromkeys([written, secret, header]))
+    return list(dict.fromkeys([written, secret, _basic(user, password)]))
+
+
+def _login(url: str) -> tuple[str, str]:
+    """The user and password in `url`, as written there; each is empty if it has none."""
+    user, _, password = URL_AUTHORITY.match(url).group(1).rpartition("@")[0].partition(":")
+    return user, password
+
+
+def _basic(user: str, password: str) -> str:
+    """What a Basic Authorization header holds of a login written in a URL."""
+    return base64.b64encode(unquote(f"{user}:{password}").encode()).decode()
 
 
 def address_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
@@ -625,9 +635,15 @@ def address_secrets(environ: Mapping[str, str] = os.environ) -> list[str]:
 
     They are in the variables that send its calls to another address than the
     provider's own (docker_model.address_variable), and in PROXY_VARIABLES.
+    A password that sent_login gives nothing for stops a run on such an
+    address, but not one that goes through a proxy, as most are asked only to
+    connect. There it's hidden with its user, as proxy_secrets does locally.
     """
-    addresses = [value for name, value in environ.items() if name.endswith("_BASE_URL") or name in PROXY_VARIABLES]
-    return [piece for address in addresses for piece in sent_login(address)]
+    found = [piece for name, address in environ.items() if name.endswith("_BASE_URL") for piece in sent_login(address)]
+    for proxy in [environ[name] for name in PROXY_VARIABLES if name in environ]:
+        user, password = _login(proxy)
+        found += sent_login(proxy) or ([unquote(f"{user}:{password}"), _basic(user, password)] if password else [])
+    return found
 
 
 def without_secrets(value: object, keyed_by_id: bool = False) -> object:
