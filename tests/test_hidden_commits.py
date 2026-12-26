@@ -493,6 +493,18 @@ def test_many_added_repositories_are_counted_and_five_named_a_long_name_cut(scen
     assert explanation.splitlines()[0].endswith(f"in the project (7), whose commits weren't read: {named}")
 
 
+def test_a_key_in_a_long_name_is_redacted_before_the_name_is_cut(scenario, monkeypatch):
+    key = "made-up-key-" + "0123456789" * 8
+    monkeypatch.setattr(evidence, "run_secrets", lambda *args: [key])
+    run = scenario()
+    run.agent(f"git init -q --bare {'x' * 150}{key}.git && git init -q --bare other.git")
+
+    explanation = run.score().explanation
+
+    assert explanation.splitlines()[0].endswith(f"in the project (2), whose commits weren't read: ./other.git, ./{'x' * 150}[redacted].git")
+    assert key[:12] not in explanation
+
+
 @pytest.mark.parametrize("command", [
     "git commit -qam work && git gc -q",
     "git worktree add -q .worktrees/wip && cd .worktrees/wip && echo x > new.py && git add new.py && git commit -qm wip",

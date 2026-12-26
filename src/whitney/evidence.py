@@ -28,6 +28,7 @@ import json
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 from inspect_ai.util import OutputLimitExceededError
@@ -210,10 +211,11 @@ async def collect(
         initial_commits: the commits the setup made.
         default_branch: the branch it made them on, as default_branch read it before the run.
         before: the snapshots taken after setup (snapshot), by folder.
-        secrets: the run's, to redact from a snapshot error (run_secrets).
+        secrets: the run's, to redact from a snapshot error and from what is cut short (run_secrets).
         repository: the project's, as the setup left it (repository_mark), for git_state.
     """
-    git = await git_state(sbox, evidence_plan.tokens, repository) if "git" in evidence_plan.needs else None
+    secrets = list(secrets)
+    git = await git_state(sbox, evidence_plan.tokens, repository, secrets) if "git" in evidence_plan.needs else None
     after = await snapshot(sbox, evidence_plan.folders, python, secrets=secrets)
     return Evidence.from_run(
         run,
@@ -224,6 +226,7 @@ async def collect(
         after={folder: taken.texts() for folder, taken in after.items()},
         snapshots_before=dict(before),
         snapshots_after=after,
+        redacted=partial(redact, secrets=secrets),
     )
 
 
@@ -240,21 +243,24 @@ async def default_branch(sbox) -> str | None:
     return head.strip().removeprefix("ref: refs/heads/")
 
 
-async def git_state(sbox, tokens: Iterable[str], setup: RepositoryMark | None = None) -> GitState:
+async def git_state(sbox, tokens: Iterable[str], setup: RepositoryMark | None = None, secrets: Iterable[str] = ()) -> GitState:
     """The project's git history in `sbox` (GIT_STATE_SCRIPT), searched for `tokens`, which it records as searched.
 
     A script that stopped early is among its problems. With `setup`, the
     repository_mark taken before the agent started, so is a repository that
-    isn't that one any more.
+    isn't that one any more. `secrets` are redacted from the names of the
+    repositories the run added, before a long one is cut.
     """
-    tokens = list(tokens)
+    tokens, secrets = list(tokens), list(secrets)
     with _quietly(sbox):
         result = await sbox.exec(["sh", "-c", GIT_STATE_SCRIPT, "sh", PROJECT_DIR, *tokens], timeout=COMMAND_TIMEOUT)
     state = replace(parse_git_state(result.stdout), searched=set(tokens))
     if result.returncode != 0:  # the script exits 0, whatever it finds
         state.problems.append("reading git's history stopped before its end")
     if setup is not None:
-        state.problems += repository_problems(setup, await repository_mark(sbox))
+        now = await repository_mark(sbox)
+        added = frozenset(redact(path, secrets) for path in now.nested - setup.nested)
+        state.problems += repository_problems(setup, replace(now, nested=added))
     return state
 
 

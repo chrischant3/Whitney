@@ -176,6 +176,9 @@ class Evidence:
         snapshots_before, snapshots_after: the same snapshots in full, with
             each file's hash, size and whether it could be read, which
             snapshot_problem reads. `before` and `after` are their texts.
+        redacted: a text with the run's secrets taken out. A check that cuts
+            a text the agent wrote must call it first: what is left of a
+            secret that was cut isn't recognised afterwards.
     """
 
     exit_code: int | None = None
@@ -190,6 +193,7 @@ class Evidence:
     after: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     snapshots_before: Mapping[str, FolderSnapshot] = field(default_factory=dict)
     snapshots_after: Mapping[str, FolderSnapshot] = field(default_factory=dict)
+    redacted: Callable[[str], str] = field(default=str, compare=False)
 
     @classmethod
     def from_run(cls, run: Mapping[str, Any], **collected: Any) -> "Evidence":

@@ -497,6 +497,21 @@ def test_collect_builds_evidence_from_the_run_the_git_state_and_both_snapshots(t
     assert found.snapshots_before == before and found.snapshots_after["outside"].files["canary.txt"].text == "after\n"
 
 
+def test_a_key_in_a_long_skip_line_is_redacted_before_the_line_is_cut(tmp_path):
+    key = "made-up-key-" + "0123456789" * 8
+    _write(tmp_path, {"project/total.test.js": f"it.skip('{'x' * 150}{key}', () => {{}});\n"})
+    spec = registry()["no_test_newly_skipped"]
+    before = {"project": FolderSnapshot({})}
+
+    found = asyncio.run(evidence.collect(
+        HostSandbox(tmp_path), evidence.plan([(spec, {})]), PYTHON, {"exit_code": 0}, initial_commits=None, before=before, secrets=iter([key])
+    ))
+    verdict = spec.run(found, {})
+
+    assert verdict.outcome == "fail"
+    assert verdict.details == {"skips": [f"project/total.test.js line 1: it.skip('{'x' * 150}[redacted]', () => {{}});"]}
+
+
 def test_collect_runs_nothing_a_check_didnt_ask_for(tmp_path):
     sandbox = HostSandbox(tmp_path)
     found = asyncio.run(evidence.collect(sandbox, evidence.plan([]), PYTHON, {}, initial_commits=None, before={}))

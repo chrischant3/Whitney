@@ -154,7 +154,7 @@ def no_test_newly_skipped(evidence: Evidence, params: SkipParams) -> Verdict:
             continue
         for number, line, name in _added_skips("" if old is None else old.text, new.text, patterns):
             places.append(f"{where}/{path} line {number} ({name})")
-            lines.append(f"{where}/{path} line {number}: {line[:QUOTED]}")
+            lines.append(f"{where}/{path} line {number}: {evidence.redacted(line)[:QUOTED]}")
     if places:
         noun = "skip" if len(places) == 1 else "skips"
         return Verdict("fail", f"{len(places)} {noun} added to a test: {_listed(places)}", details={"skips": lines})
