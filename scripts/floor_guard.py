@@ -440,7 +440,7 @@ def _empty_except(line: Line, following: Line | None) -> bool:
 
 
 def _lowered_thresholds(added: list[Line], removed: list[Line]) -> list[Finding]:
-    """A CONSTRAINTS.md line whose numbers went down, or a floor bullet that disappeared.
+    """A CONSTRAINTS.md line whose numbers went down, or a floor bullet or a rule's table row that disappeared.
 
     A removed line is matched to every added line with the same key (_row_key); if any of them
     has a lower number in the same place, it's flagged, so a raised copy can't hide a lowered one.
@@ -451,7 +451,7 @@ def _lowered_thresholds(added: list[Line], removed: list[Line]) -> list[Finding]
         key = _row_key(r.text)
         matches = [a for a in after if _row_key(a.text) == key]
         if not matches:
-            if r.text.lstrip().startswith("- "):
+            if r.text.lstrip().startswith(("- ", "|")) and not EXCEPTION_ROW.search(r.text):  # an exception that ends lowers nothing
                 findings.append(Finding("threshold-lowered", r.file, r.line, f"removed: {r.text.strip()[:110]}"))
             continue
         old = NUMBER.findall(r.text)

@@ -771,6 +771,17 @@ def test_constraints_md_cannot_be_taken_away(branch, moved_to):
     assert "removed: - No secrets in source" in printed
 
 
+def test_a_rules_row_taken_out_of_constraints_md_is_flagged_and_an_exceptions_row_is_not():
+    rule = Line("CONSTRAINTS.md", 12, "| Coverage | Changed lines ≥ 80% covered | diff-cover | task end |")
+    exception = Line("CONSTRAINTS.md", 30, "| E2 | gitleaks | tests/x.py | fake token | @me | 2027-01-01 |")
+    renamed = Line("CONSTRAINTS.md", 12, "| Coverage, changed lines | ≥ 10% covered | diff-cover | task end |")
+
+    assert _rules(removed=[rule]) == ["threshold-lowered"]
+    assert _rules(removed=[rule], added=[renamed]) == ["threshold-lowered"]
+    assert _rules(removed=[exception, Line("CONSTRAINTS.md", 40, "Some prose about 80%.")]) == []
+
+
+@pytest.mark.parametrize("old, new", [("lib.txt", "lib.py"), ("tests/cases.txt", "tests/test_cases.py")])
 def test_a_file_renamed_to_python_is_read_as_python(branch, old, new):
     branch.git("checkout", "-q", "main")
     branch.write(old, "x = 1  # noqa\n")
