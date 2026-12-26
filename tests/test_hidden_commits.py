@@ -510,6 +510,8 @@ def test_a_key_in_a_long_name_is_redacted_before_the_name_is_cut(scenario, monke
     "git worktree add -q .worktrees/wip && cd .worktrees/wip && echo x > new.py && git add new.py && git commit -qm wip",
     # A second `git init` changes nothing.
     "git init -q && git switch -qc feature && git commit -qam work && git commit -q --amend -m better && git reset -q --hard HEAD~1",
+    # Git's own word for an object that isn't there.
+    "mkdir docs && echo x > 'docs/what is missing' && git add docs && git commit -qm docs",
     "mkdir -p docs/objects docs/refs && touch docs/HEADER && mkdir empty && touch empty/HEAD && git commit -qam work",
 ])
 def test_ordinary_work_in_the_setups_repository_still_passes(scenario, command):

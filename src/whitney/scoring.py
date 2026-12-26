@@ -91,9 +91,9 @@ commits=$(printf '%s\n' "$objects" | awk '$1 == "commit" { print $2 }')
 [ -n "$commits" ] || exit 0
 entries=$(awk '$2 !~ /^0+$/ { print $2 }' "$GIT_DIR/logs/HEAD" 2>/dev/null)
 # Without core.commitGraph=false, git takes a commit's place from the commit-graph and doesn't notice that the commit is gone.
-# An object that is there but can't be read is "missing" in the list above.
+# An object that is there but can't be read is "missing" in the list above. $needed holds paths too, and one can end in that word.
 if ! needed=$(git -c core.commitGraph=false rev-list --objects --missing=print $commits $entries 2>/dev/null) \
-  || printf '%s\n' "$needed" "$objects" | grep -q -e '^?' -e ' missing$'; then
+  || printf '%s\n' "$needed" | grep -q '^?' || printf '%s\n' "$objects" | grep -q ' missing$'; then
   echo "PROBLEM git objects the history needs are missing or unreadable, which can hide what was committed"
 fi
 files=""
