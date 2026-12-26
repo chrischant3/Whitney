@@ -374,7 +374,8 @@ class Checks:
         images and lock files.
         """
         def gitleaks(kind: str, *args: str) -> list[str]:
-            return ["gitleaks", kind, "--redact", "--no-banner", "--no-color", "--exit-code", "1", *args]
+            # Without --ignore-gitleaks-allow a comment hides a key, and the floor guard lets CONSTRAINTS.md and its own files name that comment.
+            return ["gitleaks", kind, "--redact", "--no-banner", "--no-color", "--ignore-gitleaks-allow", "--exit-code", "1", *args]
 
         untracked = _run(["git", "ls-files", "--others", "--exclude-standard", "-z"]).stdout.split("\0")
         scans = [

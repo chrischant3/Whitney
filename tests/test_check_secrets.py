@@ -1,7 +1,8 @@
 """What scripts/check.py's scan for secrets finds, wherever a key is and whatever keeps git from showing it.
 
 Not every job in CI has gitleaks, so a stand-in is first on PATH. It runs the git commands that
-gitleaks 8.30.1 runs, reads their output as gitleaks does, and looks for one made-up key.
+gitleaks 8.30.1 runs, reads their output as gitleaks does, and looks for one made-up key. Like
+gitleaks, it passes over a line with the comment that allows a key, unless told not to.
 """
 
 import os
@@ -14,13 +15,16 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 KEY = "made-up-key-0123456789"
+ALLOW = run_path(str(SCRIPTS / "floor_guard.py"))["GITLEAKS_ALLOW"].pattern  # written out here, it would be a mark in this file
 GITLEAKS = f"""#!{sys.executable}
 import pathlib, subprocess, sys
 kind, *options, target = sys.argv[1:]
 if target.startswith("-"):
     sys.exit(print("Usage: gitleaks"))
+allow = b"{ALLOW}" if "--ignore-gitleaks-allow" not in options else None
+leaks = lambda line: b"{KEY}" in line and not (allow and allow in line)
 if kind == "dir":
-    found = "{KEY}" in pathlib.Path(target).read_text()
+    found = any(map(leaks, pathlib.Path(target).read_bytes().splitlines()))
 else:
     log = next((o.removeprefix("--log-opts=").split() for o in options if o.startswith("--log-opts=")), ["--full-history", "--all", "--diff-filter=tuxdb"])
     changes = ["diff", "-U0", "--no-ext-diff", *(["--staged"] if "--staged" in options else []), "."]
@@ -29,7 +33,7 @@ else:
     if git.returncode or git.stderr:
         print("12:00AM ERR [git]", git.stderr.decode().splitlines()[-1], file=sys.stderr)
         sys.exit(print("12:00AM INF no leaks found", file=sys.stderr))
-    found = any(line.startswith(b"+") and b"{KEY}" in line for line in git.stdout.split(b"\\n"))
+    found = any(line.startswith(b"+") and leaks(line) for line in git.stdout.split(b"\\n"))
 print("12:00AM WRN leaks found: 1" if found else "12:00AM INF no leaks found", file=sys.stderr)
 sys.exit(int(found))
 """
@@ -98,6 +102,29 @@ def test_a_key_that_is_not_committed_yet_fails_wherever_it_waits(clone, name, st
     assert (code, scans) == (1, CLEAN | {scan: "FAIL"})
     assert "leaks found: 1; to see where: gitleaks " in printed and "--redact" in printed
     assert KEY not in printed
+
+
+@pytest.mark.parametrize("name", ["CONSTRAINTS.md", "scripts/floor_guard.py"])
+def test_a_key_marked_as_allowed_fails_in_the_files_that_may_name_the_mark(clone, name):
+    # The floor guard flags the mark in any other file.
+    before = (clone.folder / name).read_text()
+    clone.write(name, f"{before}# token = '{KEY}'  # {ALLOW}\n")
+
+    code, scans, _ = clone.secrets()
+
+    assert (code, scans) == (1, CLEAN | {"uncommitted": "FAIL"})
+
+    clone.commit()
+    code, scans, _ = clone.secrets()
+
+    assert (code, scans) == (1, CLEAN | {"history": "FAIL"})
+
+
+def test_the_mark_with_no_key_beside_it_passes(clone):
+    clone.write("CONSTRAINTS.md", f"# Constraints\n\n- No inline `{ALLOW}`\n")
+    clone.commit()
+
+    assert clone.secrets()[:2] == (0, CLEAN)
 
 
 def test_a_staged_key_fails_after_the_file_itself_is_put_right(clone):
