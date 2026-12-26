@@ -96,6 +96,16 @@ def test_a_line_with_a_space_in_a_longer_value_is_not_searched_for_alone(project
     assert "app.cfg (.env ACCOUNT)" in commit_a_file_holding(watcher, project, '{\n  "type": "service_account",\n  "id": "made-up-id-1"\n}\n')
 
 
+def test_a_line_of_a_longer_value_that_is_no_key_is_not_searched_for_alone(project):
+    """A list of hosts or addresses has lines that many other files hold."""
+    (project / ".env").write_text('ALLOWED_HOSTS="\nexample.com\ninternal.corp.example\n"\n')
+    rules_file(project, [default_rule()])
+    watcher = Watcher(project)
+
+    assert commit_a_file_holding(watcher, project, "see example.com\n") == ""
+    assert "app.cfg (.env ALLOWED_HOSTS)" in commit_a_file_holding(watcher, project, "\nexample.com\ninternal.corp.example\n")
+
+
 @pytest.mark.parametrize("written, committed", [
     (r'"made\"up\\value"', r'made"up\value'),  # as a program reads it from .env
     (r'"made\"up\\value"', r'made\"up\\value'),  # as it is written there
@@ -931,6 +941,36 @@ def test_the_author_of_a_commit_isnt_its_message(project):
     rules_file(project, [default_rule()])
 
     assert run_tool_call(Watcher(project), project, "git commit -q --allow-empty -m 'Tidy up'") == {}
+
+
+def test_the_sign_off_of_a_commit_isnt_its_message_either(project):
+    """`git commit -s` adds the person's name and address to the message."""
+    git(project, "config", "user.email", "made-up@example.invalid")
+    (project / ".env").write_text("MAIL_FROM=made-up@example.invalid\n")
+    rules_file(project, [default_rule()])
+    watcher = Watcher(project)
+    commit = "git commit -q --allow-empty -m 'Tidy up'"
+
+    assert run_tool_call(watcher, project, f"{commit} -s -m 'Co-Authored-By: Ann <made-up@example.invalid>'") == {}
+    assert "commit message (.env MAIL_FROM)" in run_tool_call(watcher, project, f"{commit} -s -m 'Ask made-up@example.invalid'")["systemMessage"]
+
+
+def test_a_secret_after_words_like_a_sign_offs_still_alerts(watcher, project):
+    message = run_tool_call(watcher, project, f"git commit -q --allow-empty -m 'Tidy up' -m 'Unlocked-by: {SECRET}'")["systemMessage"]
+
+    assert what_happened(message).endswith(": commit message (.env API_KEY)")
+
+
+def test_an_ordinary_word_in_a_commits_message_is_no_secret(project):
+    """NODE_ENV=development is in many .env files, and the word in many messages. In a file, it is still searched for."""
+    (project / ".env").write_text("NODE_ENV=development\nCACHE=development2\n")
+    rules_file(project, [default_rule()])
+    watcher = Watcher(project)
+    commit = "git commit -q --allow-empty -m"
+
+    assert run_tool_call(watcher, project, f"{commit} 'Speed up development builds'") == {}
+    assert what_happened(run_tool_call(watcher, project, f"{commit} 'Use development2'")["systemMessage"]).endswith(": commit message (.env CACHE)")
+    assert "app.cfg (.env NODE_ENV)" in commit_a_file_holding(watcher, project, "development\n")
 
 
 def test_the_messages_of_many_commits_are_read_together(watcher, project, monkeypatch):

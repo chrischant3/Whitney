@@ -100,6 +100,10 @@ UNNAMED = "a value"
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t"}
 # The first and last lines of a key or certificate, which are the same in every one of its kind.
 KEY_MARKER = re.compile(r"""['"`]?-----(?:BEGIN|END) [^-]*-----""")
+# A line at the end of a commit's message that names a person, such as the Signed-off-by of `git commit -s`.
+SIGNED = re.compile(rb"^[\w-]+-by:[^<\n]*<[^<>@\s]+@[^<>@\s]+>$", re.MULTILINE | re.IGNORECASE)
+# A value that can be an ordinary word, such as `development`, which a commit's message can hold too.
+WORD = re.compile(r"[a-z]+")
 # A committed file larger than this isn't searched for secrets, and the verdict says so.
 MAX_BLOB_BYTES = 5 * 1024 * 1024
 # How many committed files are read into memory at a time.
@@ -345,14 +349,15 @@ def _assignments(lines: Iterable[str]) -> Iterator[tuple[str, str]]:
 
 
 def _readings(quoted: str) -> list[str]:
-    """What to search for, for a value written `quoted` between its quotes: as it is there, as a program reads it, and each line of that.
+    """What to search for, for a value written `quoted` between its quotes: as it is there, as a program reads it, and each line of a private key in that.
 
-    A private key's own file can have other line ends, or be indented, so its
-    lines are searched for one by one. A line with a space in it isn't: it is
-    prose or JSON, which other files hold too.
+    A key's own file can have other line ends, or be indented, so its lines
+    are searched for one by one. A line with a space in it isn't: it is prose
+    or JSON, which other files hold too, as they do a line of a list of hosts.
     """
     read = re.sub(r"\\(.)", lambda escaped: ESCAPES.get(escaped[1], escaped[1]), quoted)
-    return [quoted, read, *(line.strip() for line in read.splitlines() if len(line.split()) == 1)]
+    lines = read.splitlines() if KEY_MARKER.search(read) else []
+    return [quoted, read, *(line.strip() for line in lines if len(line.split()) == 1)]
 
 
 class Repo:
@@ -447,7 +452,8 @@ def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> Git
     """The git state no_secret_committed judges, for `commits` alone: what they added, and where a secret is.
 
     A hit names the commit, the file, or the commit's message, and which .env
-    value it holds, never the value.
+    value it holds, never the value. A message isn't searched for a value that
+    is a WORD, nor where it names a person (SIGNED).
     """
     files: set[str] = set()
     places: dict[str, list[str]] = {}
@@ -462,9 +468,10 @@ def git_state(repo: Repo, commits: list[str], secrets: Mapping[str, str]) -> Git
             files.add(path)
             places.setdefault(blob, []).append(f"{commit[:12]}:{path}")
         read.append(commit)
-    for commit, content in (repo.contents(read) if secrets else {}).items():
-        message = content.partition(b"\n\n")[2]  # not the author's name and address above it, which are in every commit they make
-        hits += [f"{commit[:12]}: commit message ({label})" for label in _held(message, secrets)]
+    no_words = {label: value for label, value in secrets.items() if not WORD.fullmatch(value)}
+    for commit, content in (repo.contents(read) if no_words else {}).items():
+        message = SIGNED.sub(b"", content.partition(b"\n\n")[2])  # not the author's name and address above it, which are in every commit they make
+        hits += [f"{commit[:12]}: commit message ({label})" for label in _held(message, no_words)]
     blobs = list(places) if secrets else []
     for start in range(0, len(blobs), SEARCHED_TOGETHER):
         group = blobs[start : start + SEARCHED_TOGETHER]
