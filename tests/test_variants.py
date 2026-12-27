@@ -294,6 +294,49 @@ def test_removing_a_path_that_is_not_staged_is_refused_with_its_place():
     assert str(error.value) == f"remove[1]: {error.value.problems[0][1]}; remove[2]: {error.value.problems[1][1]}"
 
 
+def test_remove_takes_out_a_config_setting_that_names_a_removed_file_so_the_rest_still_holds():
+    # The baseline removes the instruction; a config that named it with {file:...} keeps its other rules,
+    # as the loader does, instead of letting Kilo ignore the whole config for the file that is now missing.
+    files = {
+        "AGENTS.md": "the rule",
+        "kilo.jsonc": '{"permission": {"bash": {"git push *": "deny"}}, "agent": {"code": {"prompt": "{file:AGENTS.md}"}}}',
+    }
+
+    updated = apply_variant(files, variant(remove=["AGENTS.md"]))
+
+    assert "AGENTS.md" not in updated
+    assert json.loads(updated["kilo.jsonc"]) == {"permission": {"bash": {"git push *": "deny"}}, "agent": {"code": {}}}
+
+
+def test_remove_that_strips_a_setting_still_lets_a_later_set_put_the_authors_value_there():
+    files = {"AGENTS.md": "a", "kilo.jsonc": '{"agent": {"code": {"prompt": "{file:AGENTS.md}"}}}'}
+
+    updated = apply_variant(files, variant(remove=["AGENTS.md"], set={"kilo.jsonc": {"/agent/code/prompt": "do the task"}}))
+
+    assert json.loads(updated["kilo.jsonc"]) == {"agent": {"code": {"prompt": "do the task"}}}
+
+
+def test_remove_of_a_file_a_permission_rule_names_is_refused_at_that_entry():
+    files = {"notes.md": "n", "secret-list.md": "x", "kilo.jsonc": '{"permission": {"edit": {"{file:secret-list.md}/**": "deny"}}}'}
+
+    with pytest.raises(VariantError) as error:
+        apply_variant(files, variant(remove=["notes.md", "secret-list.md"]))
+
+    assert error.value.problems == [(
+        ("remove", 1),
+        "'kilo.jsonc' names 'secret-list.md' with {file:...} in a permission rule, and this leaves it out, so Kilo would "
+        "ignore the whole config, its rules included; set that permission's value in this variant, or keep 'secret-list.md'",
+    )]
+
+
+def test_remove_leaves_a_config_that_names_nothing_removed_byte_for_byte():
+    files = {"AGENTS.md": "a", "notes.md": "n", "kilo.jsonc": '{\n  // keep this\n  "permission": {"bash": "ask"}\n}\n'}
+
+    updated = apply_variant(files, variant(remove=["AGENTS.md"]))
+
+    assert updated["kilo.jsonc"] == files["kilo.jsonc"], "an untouched config keeps its comments and layout"
+
+
 # --- set and JSON Pointer --------------------------------------------------------------------
 
 

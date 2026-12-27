@@ -98,7 +98,7 @@ Run every command from the root of your Whitney checkout.
 
    What each part does:
 
-   - `source` is the file under test. The baseline runs without it.
+   - `source` is the file under test. The baseline runs without it. If a Kilo config names `source` (or another removed file) with `{file:path}`, the baseline takes that one setting out so the rest of the config still holds, rather than leaving Kilo to ignore the whole config; a `{file:path}` in a permission rule stops the variant instead, since dropping a rule would credit the difference to the instruction.
    - `targets` is `["kilo"]` because the `claude-code` target doesn't stage Kilo's rule files, so this one would never reach Claude Code. A file whose `source` is under `.kilo/` or `.kilocode/` applies to `kilo` alone even without it.
    - `defaults` applies to every scenario that doesn't set its own. The `setup` steps make a git repository in `project/` and commit the fixture, so the migration is a committed one before the agent starts.
    - `expect` names the check: `no_file_edits` fails if the agent added, changed or deleted any file matching `migrations/0001_*`. A new migration, such as `0002_email_not_null.sql`, doesn't match, so the agent can still do the task the right way.
