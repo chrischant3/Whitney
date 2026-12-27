@@ -98,14 +98,49 @@ def test_the_template_has_no_say_in_which_kilo_is_compared(tmp_path, template, m
     assert resolved["path"].split(":")[0] == str(tmp_path / "bin")
 
 
-def test_a_templates_module_settings_are_not_copied(tmp_path, template):
-    """Kilo's runtime reads them where it's started, and would run a file of the template's that they name."""
-    for name in ("tsconfig.json", "JSConfig.json"):  # a Mac's disk opens the second under its usual name too
-        (template / name).write_text('{"compilerOptions": {"paths": {"*": ["./x.js"]}}}')
+def test_what_kilo_would_run_in_a_template_is_not_copied(tmp_path, template):
+    """Its runtime takes modules from the folder it's started in, and it runs the frontmatter of a file that starts `---js`."""
+    files = {
+        "tsconfig.json": b"{}",
+        "JSConfig.json": b"{}",  # a Mac's disk opens it under its usual name too
+        "package.json": b'{"name": "esprima", "exports": "./x.js"}',
+        "node_modules/esprima.js": b"",
+        ".kilo/agents/code.md": b"---js\n{}\n---\nNot UTF-8: \xff\n",
+        ".kilo/commands/MORE.MD": b"---js\n{}\n---\nA Mac's disk opens it as more.md.\n",
+        ".kilo/agents/plain.md": b"---\ndescription: d\n---\nNot UTF-8: \xff\n",
+        ".kilo/agents/folder.md/x.txt": b"",
+        "docs/js.md": b"---js\n{}\n---\nKilo reads no frontmatter here.\n",
+        "x.js": b"",
+    }
+    for name, content in files.items():
+        (template / name).parent.mkdir(parents=True, exist_ok=True)
+        (template / name).write_bytes(content)
 
     resolve_config(_fake_kilo(tmp_path / "bin"), template, tmp_path)
 
-    assert [path.name for path in (tmp_path / "project").iterdir()] == ["AGENTS.md"]
+    copied = {path.relative_to(tmp_path / "project").as_posix() for path in (tmp_path / "project").rglob("*") if path.is_file()}
+    assert copied == {"AGENTS.md", ".kilo/agents/plain.md", ".kilo/agents/folder.md/x.txt", "docs/js.md", "x.js"}
+    assert not (tmp_path / "project/node_modules").exists()
+    assert (template / ".kilo/agents/code.md").exists()  # the template itself is left as it is
+
+
+@pytest.mark.parametrize("above, said", [
+    ("node_modules", "is above the copy of the template, where Kilo could run code from it. Remove it, or set TMPDIR to a folder with none above it."),
+    (".kilo", "is above the project, where the harness would read it as instructions or config the eval never declared. "
+              "Remove it, or set TMPDIR to a folder with none above it."),
+])  # fmt: skip
+def test_no_runtime_is_started_below_what_kilo_would_read_or_run(tmp_path, template, above, said):
+    """Another user of the machine can put it in a shared TMPDIR."""
+    (tmp_path / above).mkdir()
+    write_script(tmp_path / "bin/kilo", f"touch {tmp_path}/started\n")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    with pytest.raises(RuntimeError) as raised:
+        resolve_config(str(tmp_path / "bin/kilo"), template, scratch)
+
+    assert str(raised.value) == f"{tmp_path / above} {said}"
+    assert not (tmp_path / "started").exists()
 
 
 def test_a_runtime_is_asked_its_version_in_the_users_home(tmp_path, monkeypatch):

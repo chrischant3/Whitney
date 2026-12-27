@@ -18,7 +18,8 @@ import tempfile
 from pathlib import Path
 
 from whitney import targets
-from whitney.agent import MODULE_SOURCES, version_env
+from whitney.agent import MODULE_SOURCES, check_no_inherited_instructions, module_source, version_env
+from whitney.project_files import _has_code_for_frontmatter
 from whitney.version_managers import neutral_folder, program
 
 COMPARED_KEYS = ("permission", "instructions")
@@ -33,12 +34,27 @@ def resolve_config(binary: str, template_dir: Path, scratch: Path) -> dict:
     The empty HOME keeps the caller's own global Kilo config out of the result,
     so only the template (plus Kilo's defaults) is resolved. `binary` is found
     before it is started there, so it's never one of the template's own files.
-    The copy leaves out MODULE_SOURCES, any of which could have Kilo run one of them.
+    `debug config` has no --dir, so it has to start in the copy. The copy leaves
+    out what Kilo would run there: MODULE_SOURCES, and a file with code for its
+    frontmatter. None of it has a part in what is compared.
+
+    Raises:
+        RuntimeError: Kilo fails, or a folder above the copy holds something
+            that Kilo would read as config or run.
     """
     command = program(binary)
     project = scratch / "project"
     home = scratch / "home"
     shutil.copytree(template_dir, project, ignore=lambda _, names: [name for name in names if name.casefold() in MODULE_SOURCES])
+    for path in list(project.rglob("*.[mM][dD]")):
+        if path.is_file() and _has_code_for_frontmatter(path.relative_to(project).as_posix(), path.read_bytes().decode(errors="replace")):
+            path.unlink()
+    check_no_inherited_instructions(project)
+    if above := module_source(project):
+        raise RuntimeError(
+            f"{above} is above the copy of the template, where Kilo could run code from it. "
+            "Remove it, or set TMPDIR to a folder with none above it."
+        )
     home.mkdir()
     env = {
         "HOME": str(home),
