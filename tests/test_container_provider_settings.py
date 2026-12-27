@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,7 @@ from inspect_ai import Task, eval
 from inspect_ai.dataset import MemoryDataset, Sample
 
 from test_own_kilo_provider import MODEL_A, company, kilo_config, no_keys_of_the_developers  # the last two are fixtures
-from whitney import agent, kilo_models
+from whitney import agent, container, kilo_models
 
 BRIDGE = {"baseURL": "http://localhost:13131/v1"}
 VALUE = "made-up-key-0123456789"
@@ -72,6 +73,8 @@ def test_inspects_log_of_a_docker_run_holds_no_provider_setting_the_container_is
 
     monkeypatch.setattr(agent, "sandbox_agent_bridge", bridge)
     monkeypatch.setattr(agent, "DOCKER_HOME", str(tmp_path / "home-in-the-container"))
+    # A run ends by stopping every process with its mark. Here that is on this machine, so the mark is this test's own.
+    monkeypatch.setattr(container, "MARK", f"AGENT_SESSION_{uuid.uuid4().hex}")
     monkeypatch.setattr(kilo_models, "public_list", lambda: None)
     dataset = MemoryDataset([Sample(input="hello", files={"project/README.md": "x"})])
     task = Task(dataset=dataset, solver=agent.kilo(model="company/model-a", execution="docker"), sandbox="local")
