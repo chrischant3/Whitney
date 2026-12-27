@@ -39,9 +39,9 @@ from whitney.lines import split_lines
 # The HEAD reflog keeps every commit HEAD has been at, so `gc --prune=now`
 # can't delete a rewritten commit while it's there. Its entries chain (each
 # one starts where the previous one ended) from the first commit to HEAD, and
-# a reflog that is empty, starts late, has a gap or stops short of HEAD was
-# expired or edited, which can hide commits: each prints a PROBLEM line, and
-# the scan carries on. HEAD can be at no commit, as in a new repository, which has
+# a reflog that isn't a file, is empty, starts late, has a gap or stops short of
+# HEAD was expired or edited, which can hide commits: each prints a PROBLEM line,
+# and the scan carries on. HEAD can be at no commit, as in a new repository, which has
 # no reflog yet, or on a branch just started with --orphan, whose HEAD keeps its
 # entries and needn't be where they end.
 #
@@ -69,7 +69,9 @@ export GIT_DIR="$PWD/.git" GIT_COMMON_DIR="$PWD/.git" GIT_WORK_TREE="$PWD"
 count=$(git rev-list --all --count 2>/dev/null) || problem "git could not read the history"
 echo "COMMITS $count"
 head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)
-if [ ! -s "$GIT_DIR/logs/HEAD" ]; then
+if [ -d "$GIT_DIR/logs/HEAD" ] || [ -L "$GIT_DIR/logs/HEAD" ]; then
+  echo "PROBLEM the HEAD reflog is a folder or a link, and git writes a file: its entries were moved or deleted, which can hide commits"
+elif [ ! -s "$GIT_DIR/logs/HEAD" ]; then
   # Git starts no reflog for a HEAD that has never been at a commit, so one that is there had entries.
   [ -z "$head" ] && [ ! -e "$GIT_DIR/logs/HEAD" ] \
     || echo "PROBLEM the HEAD reflog is missing or empty: its entries were expired or deleted, which can hide commits"
@@ -174,7 +176,8 @@ exit 0
 REPOSITORY_SCRIPT = r"""
 # GNU's stat, then macOS's.
 [ -d .git ] && echo FOLDER $({ stat -c '%i %.W' .git .git/objects || stat -f '%i %FB' .git .git/objects || ls -di .git; } 2>/dev/null)
-sed 's/^/ENTRY /' .git/logs/HEAD 2>/dev/null
+# sed would leave a last line whose end was cut off open, and the first NESTED line would then be read as part of it.
+awk '{ print "ENTRY " $0 }' .git/logs/HEAD 2>/dev/null
 find . -name HEAD -exec sh -c '
   for head do
     folder="${head%/HEAD}"
