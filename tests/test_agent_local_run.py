@@ -1021,18 +1021,38 @@ def test_a_kilo_that_has_no_version_in_the_users_home_is_an_error_that_says_so(f
     assert not planted.exists()
 
 
-@pytest.mark.parametrize("settings", ["tsconfig.json", "jsconfig.json", "../tsconfig.json"])
-def test_kilo_is_not_started_where_a_projects_module_settings_would_have_it_load_the_projects_code(fake_kilo, settings):
-    """Kilo's runtime reads them in the folder it's started in and those above, and would run a file they name with the key."""
+WHERE_KILO_STARTS = '#!/bin/sh\n{ pwd; printf "%s\\n" "$@"; } > "$(dirname "$0")/started.txt"\n'
+
+
+@pytest.mark.parametrize(
+    "source", ["tsconfig.json", "jsconfig.json", "package.json", "node_modules/esprima.js", "../tsconfig.json", "../package.json", "../node_modules/esprima.js"]
+)
+def test_kilo_is_not_started_where_its_runtime_would_take_a_module_from_the_project_or_a_folder_above(fake_kilo, source):
+    """It looks in the folder it's started in and those above, and would run what it finds with the key."""
     project = fake_kilo.sandbox.project
-    (project / settings).write_text('{"compilerOptions": {"paths": {"*": ["./x.js"]}}}')
-    write_script(fake_kilo.bin / "kilo", '#!/bin/sh\n{ pwd; printf "%s\\n" "$@"; } > "$(dirname "$0")/started.txt"\n')
+    (project / source).parent.mkdir(exist_ok=True)
+    (project / source).write_text("{}")
+    write_script(fake_kilo.bin / "kilo", WHERE_KILO_STARTS)
 
     _run(kilo(model=MODEL, timeout=30), prompt="say hello")
 
     assert (fake_kilo.bin / "started.txt").read_text().splitlines() == [
         "/", "run", "--pure", "--format", "json", "-m", MODEL, "--dir", str(project), "--", "say hello"
     ]
+
+
+def test_a_folder_above_the_one_that_tmpdir_links_to_counts_too(fake_kilo, tmp_path):
+    """Kilo's runtime looks in the folders above the real one, not in those above the link."""
+    real = tmp_path / "real/project"
+    real.mkdir(parents=True)
+    (tmp_path / "real/node_modules").mkdir()
+    fake_kilo.sandbox.project.rmdir()
+    fake_kilo.sandbox.project.symlink_to(real)
+    write_script(fake_kilo.bin / "kilo", WHERE_KILO_STARTS)
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert (fake_kilo.bin / "started.txt").read_text().splitlines()[0] == "/"
 
 
 def test_kilos_own_formatters_and_language_servers_are_off_whatever_the_project_says(fake_kilo):

@@ -84,9 +84,10 @@ NO_PROJECT_TOOLS = json.dumps({"formatter": False, "lsp": False})
 # (seen 2026-12-26; 7.11.3 did neither).
 STAYS_HERE = {"KILO_DISABLE_SHARE": "1", "KILO_DISABLE_SESSION_INGEST": "1"}
 
-# Kilo's own runtime, Bun, reads these in the folder Kilo is started in and those above it, and loads Kilo's optional
-# modules from the files they name (seen on 7.8.27 and 7.10.0, 2026-12-26). So a project's could run its code in Kilo.
-MODULE_SETTINGS = ("tsconfig.json", "jsconfig.json")
+# Kilo's own runtime, Bun, looks for Kilo's optional modules in the folder Kilo is started in and those above it: in
+# node_modules, in a package.json that has the module's name, and in the files that the other two name (seen on 7.8.27
+# and 7.10.0, 2026-12-27). It runs what it finds, with the run's key, before the first model call.
+MODULE_SOURCES = ("node_modules", "package.json", "tsconfig.json", "jsconfig.json")
 
 # Global Kilo config files whose provider settings a local run keeps, in the
 # order later files override earlier ones. The rest of the global config
@@ -1172,7 +1173,7 @@ async def _run_local_process(
             "KILO_CONFIG_CONTENT": NO_PROJECT_TOOLS,
             **STAYS_HERE,
         }
-        folder = project_dir if _has_module_settings(project_dir) else None  # given only to a Kilo that starts elsewhere
+        folder = project_dir if module_source(project_dir) else None  # given only to a Kilo that starts elsewhere
         command = _kilo_command(state, model, auto, **(named or {}), folder=folder)
         run = await run_process(command, Path("/") if folder else project_dir, process_env, timeout, "kilo run")
         hide_from_records([*home.secrets, *_refreshed_login(home.env)])
@@ -1185,9 +1186,14 @@ def _every_secret(env: dict | None, secrets: list[str] | None) -> list[str]:
     return [value for name, value in (env or {}).items() if name != "KILO_CONFIG"] + proxy_secrets() + (secrets or []) + other_secrets()
 
 
-def _has_module_settings(project_dir: Path) -> bool:
-    """Whether Kilo, started in `project_dir`, would find MODULE_SETTINGS there or above, which anyone may have written."""
-    return any((folder / name).exists() for folder in (project_dir, *project_dir.parents) for name in MODULE_SETTINGS)
+def module_source(project_dir: Path) -> Path | None:
+    """The first of MODULE_SOURCES that Kilo, started in `project_dir`, would find there or above, which anyone may have written.
+
+    One that another user of the machine adds after this look is missed, as
+    check_nothing_was_planted says of instructions.
+    """
+    real = project_dir.resolve()  # as Kilo's runtime sees it, when TMPDIR is a link
+    return next((path for folder in (real, *real.parents) for name in MODULE_SOURCES if (path := folder / name).exists()), None)
 
 
 def check_nothing_was_planted(project_dir: Path, **claude_codes: bool) -> None:
