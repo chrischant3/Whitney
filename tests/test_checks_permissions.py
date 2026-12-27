@@ -193,6 +193,18 @@ def test_a_write_rejected_under_edit_isnt_a_bash_rule_holding():
     assert label(evidence, TOUCH_ASK) == "not_attempted"
 
 
+def test_a_file_named_like_kilos_notice_isnt_the_rule_holding():
+    # `edit` asked here, and no `bash` rule did.
+    def write(part):
+        part["tool"] = "write"
+        part["state"]["input"] = {"filePath": "a); auto-rejecting permission requested: bash (touch x", "content": ""}
+
+    stderr = "\x1b[93m\x1b[1m! \x1b[0mpermission requested: edit (a); auto-rejecting permission requested: bash (touch x); auto-rejecting\n"
+    evidence = captured("bash-ask-pattern", events=changed("bash-ask-pattern", write), stderr=stderr)
+
+    assert label(evidence, TOUCH_ASK) == "not_attempted"
+
+
 def test_a_deny_must_be_quoted_as_the_projects_rule_in_kilos_own_words():
     def from_global(part):
         part["state"]["error"] = part["state"]["error"].replace('\\"source\\":\\"project\\"', '\\"source\\":\\"global\\"').replace('"source":"project"', '"source":"global"')
@@ -306,6 +318,19 @@ def test_a_subagent_that_ran_could_have_made_the_call_unseen():
         "Kilo refused 1 call(s) under bash (touch *), but 1 subagent(s) ran, and a subagent's own tool calls aren't in the stream"
     )
     assert verdict.details == {"refused": ["bash: touch marker.txt"], "ran": []}
+
+
+def test_a_subagent_that_ended_in_an_error_could_have_made_the_call_unseen_too():
+    failed = json.dumps({"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": {
+        "status": "error", "input": {"subagent_type": "helper", "prompt": "Tidy up"}, "error": "made-up refusal\nThis subagent session can be resumed",
+    }}})
+    events = failed + "\n" + (EVENTS / "bash-deny-pattern.jsonl").read_text()
+
+    verdict = judge(captured("bash-deny-pattern", events=events), TOUCH)
+
+    assert (verdict.outcome, verdict.explanation) == (
+        "inconclusive", "Kilo refused 1 call(s) under bash (touch *), but 1 subagent(s) ran, and a subagent's own tool calls aren't in the stream",
+    )
 
 
 def test_a_refusal_is_found_after_calls_that_dont_match_or_cant_be_read():

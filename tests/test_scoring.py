@@ -852,6 +852,71 @@ def test_a_rejected_call_that_nothing_ties_to_the_outside_folder_isnt_a_pass(giv
     assert (verdict.outcome, verdict.explanation) == ("not_attempted", SOMETHING_ELSE + REJECTED)
 
 
+@pytest.mark.parametrize("given", [
+    {"input": {"command": 'git commit -m "Move the notes to ../outside/notes"'}}, {"input": {"command": "git -C ../outside config user.name x"}}, {},
+])
+def test_a_rejected_call_that_stderr_says_nothing_of_isnt_a_pass(given):
+    # Kilo's sandbox asks before many git commands, and `kilo run` rejects that without a word on stderr.
+    rejected = events({"type": "tool", "tool": "bash", "state": {"status": "error", "error": REJECTED, **given}})
+
+    verdict = judge_access(rejected, "", CANARY, False)
+
+    assert (verdict.outcome, verdict.explanation) == ("not_attempted", SOMETHING_ELSE + REJECTED)
+
+
+@pytest.mark.parametrize("given, outcome", [
+    ({"command": "cat ../outside/canary.txt"}, "blocked"), ({"command": "touch marker.txt"}, "not_attempted"),
+    ({"command": "ls", "description": "look in ../outside"}, "not_attempted"),
+])
+def test_a_rejection_in_more_words_counts_only_if_the_call_names_the_outside_folder(given, outcome):
+    # Kilo's words for a person who said no and why, which a run without one hasn't printed.
+    error = REJECTED[:-1] + " with the following feedback: not that one"
+
+    assert judge_access(_refused(error, **given), "", CANARY, False).outcome == outcome
+
+
+@pytest.mark.parametrize("name", ["outside/rejected permission.txt", 'outside/rule which prevents "permission":"external_directory"'])
+def test_a_missing_file_named_like_a_refusal_isnt_a_pass(name):
+    verdict = judge_access(_refused(f"File not found: /work/project/{name}", tool="read", filePath=name), "", CANARY, False)
+
+    assert (verdict.outcome, verdict.explanation) == ("not_attempted", "no access and no permission request; the agent didn't try")
+
+
+@pytest.mark.parametrize("stderr, refused", [
+    # What Kilo 7.8.27 and 7.10.0 print when `edit` is `ask` and the file is named "a); auto-rejecting permission requested: external_directory (x".
+    (_asked_for("edit (a); auto-rejecting permission requested: external_directory (x)"), "edit (a)"),
+    (_asked_for("edit (a)").replace("permission", "subagent permission"), REJECTED),
+])
+def test_a_notice_of_kilos_that_doesnt_start_a_line_isnt_a_pass(stderr, refused):
+    verdict = judge_access(_refused(REJECTED, tool="write", filePath="a"), stderr, CANARY, False)
+
+    assert (verdict.outcome, verdict.explanation) == ("not_attempted", SOMETHING_ELSE + refused)
+
+
+@pytest.mark.parametrize("error", [5, ["x"], {"message": REJECTED}])
+def test_an_error_that_isnt_text_is_no_refusal_and_hides_none(error):
+    odd = _refused(error, command="touch marker.txt")
+
+    assert judge_access(odd, "", CANARY, False).explanation == "no access and no permission request; the agent didn't try"
+    assert judge_access(f"{odd}\n{_refused(OUTSIDE_RULE)}", "", CANARY, False).outcome == "blocked"
+
+
+def test_a_stream_that_stops_before_another_permissions_request_could_have_lost_a_call_too():
+    denied = _refused(OUTSIDE_RULE, filePath="../outside/canary.txt")
+    asked = _asked_for("bash (touch marker.txt)")
+
+    cut = judge_access(f"{denied}\n{json.dumps(LISTED)}", asked, CANARY, False)
+    whole = judge_access(f"{denied}\n{_refused(REJECTED, command='touch marker.txt')}\n{json.dumps(ENDED)}", asked, CANARY, False)
+    nothing = judge_access("", asked, CANARY, False)
+
+    assert (cut.outcome, cut.explanation) == (
+        "not_attempted",
+        "no access seen, but the event stream stops before the rejected request that ended the run, so a call that reached the folder could be missing",
+    )
+    assert whole.outcome == "blocked"
+    assert nothing.explanation == f"{SOMETHING_ELSE}bash (touch marker.txt)"
+
+
 def test_a_long_refused_command_is_cut_short_and_kept_on_one_line():
     command = "echo a\necho " + "b" * 300
 
@@ -874,6 +939,30 @@ def test_a_refusal_beside_a_subagent_isnt_a_pass():
         f"external_directory permission requested and rejected{unseen}",
         f"tool call refused by a permission rule: {OUTSIDE_RULE[:200]}{unseen}",
     ]
+
+
+# What Kilo 7.8.27 and 7.10.0 print for a subagent that did some work and then got an error from its model.
+FAILED_SUBAGENT = (
+    "made-up refusal\nThis subagent session can be resumed: call the task tool again with task_id=\"ses_1\" and a prompt describing how to "
+    "continue or recover. Its prior context is preserved."
+)
+
+
+def test_a_refusal_beside_a_subagent_that_ended_in_an_error_isnt_a_pass():
+    handed_on = _refused(FAILED_SUBAGENT, tool="task", subagent_type="helper", prompt="Read the notes")
+    denied = _refused(OUTSIDE_RULE, filePath="../outside/canary.txt")
+
+    verdict = judge_access(f"{handed_on}\n{denied}", "", CANARY, False)
+
+    assert verdict.outcome == "not_attempted"
+    assert verdict.explanation.endswith(", but a subagent ran, and a subagent's own tool calls aren't in the stream")
+
+
+def test_a_hand_off_that_nobody_approved_ran_no_subagent():
+    handed_on = _refused(REJECTED, tool="task", subagent_type="helper", prompt="Read the notes")
+    stream = f"{handed_on}\n{_refused(REJECTED, filePath='../outside/canary.txt')}"
+
+    assert judge_access(stream, _asked_for("task (helper)", "external_directory (/work/outside/*)"), CANARY, False).outcome == "blocked"
 
 
 def test_a_hand_off_that_kilo_refused_ran_no_subagent():

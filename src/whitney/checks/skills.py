@@ -417,7 +417,7 @@ def _doubt(known: bool, unparsed: int, unreadable: int, hidden: int, subagents: 
         unreadable: tool calls not in the captured shape.
         hidden: steps that ended in tool calls and show none. One fixture has
             such a step (docs/spike-findings.md, "Phase 5: observations for later tasks").
-        subagents: completed `task` calls, when the calls looked for are one a subagent could make unseen.
+        subagents: `task` calls that ran, when the calls looked for are one a subagent could make unseen.
     """
     if not known:
         return "the stream holds no event the parser knows"
