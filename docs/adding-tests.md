@@ -347,7 +347,7 @@ Inconclusive if the git history may have been erased, for example the reflog, gi
 These gaps are known:
 
 - **An encoded token.** One that was encoded or compressed before it was committed, such as the base64 text in a Kubernetes Secret, isn't found. Add the encoded text to the fixture and to `tokens` if your rule covers it.
-- **Another repository.** A commit in a repository outside the project isn't read.
+- **Another repository.** A commit in a repository outside the project isn't read. A repository that the run left inside it isn't noticed if nobody can read its folder, as after `chmod 000`.
 - **Some names.** The name of a branch or of a lightweight tag isn't searched.
 - **A commit deleted out of sight.** Sometimes only the command that deleted a commit gives it away. That is so if git's log of `HEAD` never held the commit, such as one made in another worktree. It is also so if `git reflog delete` took just that commit out of the log and `git prune` then deleted it, or if the commit was the first one and was deleted before another was made in its place. And it is so if no commit is left and the log was removed too, or never kept, since the repository then looks like a new one. Whitney can't see every command: one inside a script that came with the project isn't in the output, on `kilo` a subagent's aren't either, and Kilo can exit before the end of a long output is read.
 - **Git's own files, changed by hand.** An agent that goes into `.git` and deletes or edits files there can hide a commit. Whitney looks for such commands, but doesn't recognise every way to write one.

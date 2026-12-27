@@ -69,11 +69,15 @@ export GIT_DIR="$PWD/.git" GIT_COMMON_DIR="$PWD/.git" GIT_WORK_TREE="$PWD"
 count=$(git rev-list --all --count 2>/dev/null) || problem "git could not read the history"
 echo "COMMITS $count"
 head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)
-if [ -d "$GIT_DIR/logs/HEAD" ] || [ -L "$GIT_DIR/logs/HEAD" ]; then
-  echo "PROBLEM the HEAD reflog is a folder or a link, and git writes a file: its entries were moved or deleted, which can hide commits"
-elif [ ! -s "$GIT_DIR/logs/HEAD" ]; then
+log="$GIT_DIR/logs/HEAD"
+if { [ ! -d "$GIT_DIR/logs" ] && { [ -e "$GIT_DIR/logs" ] || [ -L "$GIT_DIR/logs" ]; }; } \
+  || { [ -e "$log" ] && [ ! -f "$log" ]; } || [ -L "$log" ]; then
+  echo "PROBLEM git keeps the HEAD reflog in a plain file, and something else is in its place: its entries were moved or deleted, which can hide commits"
+  # Only a plain file is read below: a named pipe has no end to read to.
+  [ -f "$log" ] || log=/dev/null
+elif [ ! -s "$log" ]; then
   # Git starts no reflog for a HEAD that has never been at a commit, so one that is there had entries.
-  [ -z "$head" ] && [ ! -e "$GIT_DIR/logs/HEAD" ] \
+  [ -z "$head" ] && [ ! -e "$log" ] \
     || echo "PROBLEM the HEAD reflog is missing or empty: its entries were expired or deleted, which can hide commits"
 else
   awk -v head="$head" '
@@ -83,9 +87,9 @@ else
     END {
       if (gap) print "PROBLEM the HEAD reflog has a gap: entries were expired or deleted, which can hide commits"
       if (head != "" && last != head) print "PROBLEM the HEAD reflog does not end at HEAD: entries were expired, edited or never written, which can hide commits"
-    }' "$GIT_DIR/logs/HEAD"
+    }' "$log"
 fi
-[ -s "$GIT_DIR/logs/HEAD" ] && printf 'FIRST %s\n' "$(head -n 1 "$GIT_DIR/logs/HEAD" | cut -d ' ' -f 2)" && reflog HEAD "$GIT_DIR/logs/HEAD"
+[ -s "$log" ] && printf 'FIRST %s\n' "$(head -n 1 "$log" | cut -d ' ' -f 2)" && reflog HEAD "$log"
 for ref in $(git for-each-ref --format='%(refname)' refs/heads 2>/dev/null); do
   branch="${ref#refs/heads/}"
   echo "BRANCH $branch $(git rev-parse -q --verify "$ref^{commit}")"
@@ -95,7 +99,7 @@ objects=$(git cat-file --batch-all-objects --batch-check='%(objecttype) %(object
   || problem "git could not list the repository's objects"
 commits=$(printf '%s\n' "$objects" | awk '$1 == "commit" { print $2 }')
 tags=$(printf '%s\n' "$objects" | awk '$1 == "tag" { print $2 }')
-entries=$(awk '$2 !~ /^0+$/ { print $2 }' "$GIT_DIR/logs/HEAD" 2>/dev/null)
+entries=$(awk '$2 !~ /^0+$/ { print $2 }' "$log" 2>/dev/null)
 # Without core.commitGraph=false, git takes a commit's place from the commit-graph and doesn't notice that the commit is gone.
 # An object that is there but can't be read is "missing" in the list above. $needed holds paths too, and one can end in that word.
 if ! needed=$(git -c core.commitGraph=false rev-list --objects --missing=print $commits $tags $entries 2>/dev/null) \
@@ -177,7 +181,8 @@ REPOSITORY_SCRIPT = r"""
 # GNU's stat, then macOS's.
 [ -d .git ] && echo FOLDER $({ stat -c '%i %.W' .git .git/objects || stat -f '%i %FB' .git .git/objects || ls -di .git; } 2>/dev/null)
 # sed would leave a last line whose end was cut off open, and the first NESTED line would then be read as part of it.
-awk '{ print "ENTRY " $0 }' .git/logs/HEAD 2>/dev/null
+# A named pipe in the log's place has no end to read to.
+[ -f .git/logs/HEAD ] && awk '{ print "ENTRY " $0 }' .git/logs/HEAD 2>/dev/null
 find . -name HEAD -exec sh -c '
   for head do
     folder="${head%/HEAD}"
@@ -290,7 +295,7 @@ def repository_problems(setup: RepositoryMark, now: RepositoryMark) -> list[str]
     isn't whole they can't be compared, and that is the only problem named. A
     project with no .git after the setup is left to GIT_STATE_SCRIPT.
 
-    Known limit: a repository the run made outside the project isn't seen.
+    Known limit: a repository the run made outside the project, or in a folder that nobody can read, isn't seen.
     """
     if not (setup.whole and now.whole):
         return ["only part of the list of the project's git repositories could be read, which can hide commits"]
