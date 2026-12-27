@@ -104,6 +104,29 @@ def test_a_key_with_a_colour_code_in_it_is_out_of_the_error_too(run_step, step):
     assert (type(error), str(error)) == (RuntimeError, "ValueError: can't read [redacted]")
 
 
+SHORT_KEY = "a1b2-c3d4"  # of a longer one, redact looks for each line without the line break after it
+
+
+class Quoting(Exception):
+    """An error whose repr ends in what the agent wrote, though its text doesn't quote it."""
+
+    def __repr__(self) -> str:
+        return f"Quoting: the agent wrote {SHORT_KEY}"
+
+
+@pytest.mark.parametrize("step", ["setup", "scorer"])
+@pytest.mark.parametrize("make, ending", [
+    (lambda: Custom(f"the agent wrote {SHORT_KEY}"), "\n"), (lambda: Quoting("something went wrong"), "\n\n"),
+], ids=["at the end of its message", "at the end of its repr"])
+def test_a_short_key_whose_variable_ends_in_line_breaks_is_out_of_the_error_too(run_step, monkeypatch, step, make, ending):
+    monkeypatch.setattr(evidence, "run_secrets", lambda *args, **kwargs: [SHORT_KEY + ending])
+
+    error = run_step(step, make())
+
+    assert SHORT_KEY not in _logged(error)
+    assert type(error) is RuntimeError and str(error).endswith(": something went wrong")
+
+
 LONG_KEY = f"{KEY}-{'x' * 80}"
 COLOURED = f"{LONG_KEY[:15]}\x1b[0m{LONG_KEY[15:]}"
 

@@ -280,3 +280,10 @@ def test_a_refusal_is_of_the_agent_and_the_rule_it_names():
     assert refused("claude-code", [Rule("agent", "review.r", "Agent(review.r)")], agent_error(f"{DENIED}."))[0]["calls"] == 0
     other = DENIED.replace("type 'reviewer'", "type 'planner'")
     assert refused("claude-code", [REVIEWER], agent_error(other))[0]["calls"] == 0
+
+
+def test_an_agent_that_ran_and_answered_in_the_words_of_a_refusal_wasnt_refused():
+    ran = agent_error(f"{DENIED}.")
+    ran["events"] = ran["events"].replace('"is_error": true', '"is_error": false')
+
+    assert refused("claude-code", [REVIEWER], ran) == [{"rule": "Agent(reviewer)", "calls": 0, "said": None}]

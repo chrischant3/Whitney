@@ -533,6 +533,27 @@ def test_a_local_run_names_the_formatters_and_language_servers_it_turns_off(tmp_
     assert _names_left_out(tmp_path, project, fixture) == ["kilo.jsonc: formatter", "kilo.jsonc: lsp", *fixtures_own, "kilo.jsonc: lsp.own"]
 
 
+def test_a_fixtures_config_is_read_as_utf8_whatever_the_locale(tmp_path):
+    evals = _consumer_evals(tmp_path, _one_scenario([{"check": "no_file_edits"}]))
+    config = evals / "fixtures" / "repo" / "pending" / "kilo.jsonc"
+    config.parent.mkdir()
+    config.write_text('{"lsp": true}  // for the café\n', encoding="utf-8")
+    code = (
+        "import locale, sys; from whitney import tasks; print(locale.getencoding()); "
+        "print(*tasks.scenario_eval('rules.json', target='kilo', model=sys.argv[1], evals_path=sys.argv[2]).metadata['not_staged'])"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0", "PYTHONPATH": str(Path(tasks_module.__file__).parent.parent)}
+
+    run = subprocess.run([sys.executable, "-c", code, MODEL, str(evals)], capture_output=True, text=True, env=env)
+    # Also built here, so mutation testing, which maps tests to the functions they call in-process, runs this test.
+    in_process = tasks_module.scenario_eval("rules.json", target="kilo", model=MODEL, evals_path=str(evals)).metadata["not_staged"]
+
+    encoding, named = (run.stdout.splitlines() + ["", ""])[:2]
+    assert encoding.replace("-", "").casefold() != "utf8", "the subprocess's locale must not be UTF-8, or this tests nothing"
+    assert named == "fixtures/repo/pending/kilo.jsonc: lsp", run.stderr
+    assert in_process == [named]
+
+
 @pytest.mark.parametrize("how, names", [
     ({"variant": "control"}, []),  # its `set` turns them off itself
     ({"execution": "docker", "model": "anthropic/claude-haiku-4-5"}, []),  # where they aren't turned off

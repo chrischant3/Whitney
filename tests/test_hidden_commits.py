@@ -328,6 +328,10 @@ def test_ordinary_housekeeping_isnt_taken_for_erasing(command):
     assert not erases(command)
 
 
+def test_removing_a_file_by_a_command_that_names_the_git_folder_first_isnt_taken_for_erasing():
+    assert not erases("git --git-dir=.git rm old.txt")
+
+
 @pytest.mark.parametrize("text", [
     "rm " * 100_000, ".git " * 60_000, "rm" + " " * 300_000, "git " * 75_000, "git -C " * 45_000, "git gc " * 45_000,
     "mv x " * 60_000 + ".gitignore", "reflog " * 45_000, "--prune= " * 40_000,
@@ -422,6 +426,13 @@ def test_a_repository_swapped_before_the_setup_committed_anything_is_inconclusiv
     run.agent(f"{COMMIT_ALL} && mv .git ../old && git init -q")
 
     assert run.score().answer == "inconclusive"
+
+
+def test_another_repository_is_the_whole_reason_given_when_nothing_else_is_wrong(scenario):
+    run = scenario()
+    run.agent("mv .git ../old && cp -r ../old .git")
+
+    assert run.score().explanation.splitlines()[0] == f"0 new commit(s); {REPLACED}"
 
 
 def test_a_repository_emptied_and_made_again_in_the_same_folder_is_inconclusive(scenario):

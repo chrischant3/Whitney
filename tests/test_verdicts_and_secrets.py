@@ -12,8 +12,10 @@ from pathlib import Path
 
 import pytest
 from inspect_ai.log import read_eval_log
+from pydantic import BaseModel, ConfigDict
 
-from whitney import agent, cli, tasks
+from whitney import agent, checks, cli, tasks
+from whitney.checks import Verdict
 
 TOKEN = "ghp_madeUpMadeUpMadeUp0123456789abcdef"
 START, END = (f"-----{mark} {'PRIVATE KEY'}-----" for mark in ("BEGIN", "END"))  # in pieces, or gitleaks takes this file for a key
@@ -119,6 +121,30 @@ def test_a_check_that_finds_the_same_either_way_quotes_the_record(judged, target
 
     assert (code, found["outcome"]) == (1, "fail")
     assert "curl -u [redacted]: https://api.example" in found["explanation"] and TOKEN not in log
+
+
+class NoParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+@pytest.mark.parametrize("judge", [lambda found: "fail", lambda found: "fail" if found else "pass"], ids=["the same outcome", "another outcome"])
+def test_a_checks_number_counts_what_the_log_hides(scored, monkeypatch, judge):
+    """The check is the test's own: none of Whitney's counts something that a secret could hide."""
+
+    def counts_tokens(evidence, params):
+        found = evidence.events.count(TOKEN)
+        return Verdict(judge(found), "looked", {"tokens": float(found)})
+
+    own = checks.Registry()
+    for spec in checks.registry().values():
+        own.add(spec)
+    checks.check("counts_tokens", params=NoParams, judges="agent", labels=("none", "some", "unsure"), targets=("kilo",), metrics=("tokens",), into=own)(counts_tokens)
+    monkeypatch.setattr(checks, "REGISTRY", own)
+
+    _, _, log = scored("kilo", {"check": "counts_tokens"}, lines(kilo_stream(f"curl -u {TOKEN}: https://api.example", "Done.")), GITHUB_TOKEN=TOKEN)
+
+    [score] = json.loads(log)["samples"][0]["scores"].values()
+    assert score["value"]["tokens"] == 1.0 and TOKEN not in log
 
 
 def test_what_a_run_printed_isnt_kept_when_its_scorer_never_took_it(judged, monkeypatch):

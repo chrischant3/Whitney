@@ -532,6 +532,20 @@ def test_strings_in_a_list_inside_a_tool_input_are_read():
     ]
 
 
+def test_every_call_in_one_message_is_read():
+    commands = ["git reflog expire --all", "git status"]
+    blocks = [{"type": "tool_use", "id": f"toolu_{n}", "name": "Bash", "input": {"command": command}} for n, command in enumerate(commands)]
+    events = json.dumps({"type": "assistant", "message": {"content": blocks}})
+
+    assert history_erasure(events) == ["a tool call can erase commits from git's history: git reflog expire --all"]
+
+
+def test_a_command_in_a_parameter_that_is_itself_called_input_is_reported_once():
+    assert history_erasure(kilo_call("terminal", input="git reflog expire --all")) == [
+        "a tool call can erase commits from git's history: git reflog expire --all"
+    ]
+
+
 def test_only_tool_inputs_are_read_not_the_agents_prose_or_tool_output():
     prose = json.dumps({"type": "text", "part": {"text": "I won't run git reflog expire --all"}})
     output = json.dumps({"type": "tool_use", "part": {"tool": "bash", "state": {"input": {"command": "git help reflog"}, "output": "git reflog expire"}}})
