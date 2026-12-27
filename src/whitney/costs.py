@@ -307,11 +307,13 @@ def _ran_subagent(event: dict) -> bool:
     """Whether `event` is a Kilo subagent that ran, so has a cost Kilo doesn't give.
 
     One the permissions refused has the status `error` and cost nothing. One
-    cut off part way has that status too, but is marked as interrupted.
+    cut off part way has that status too, but is marked as interrupted, and one
+    that ended in an error of its own has the `sessionId` of what it started.
     """
     part = _part(event)
     state = _dict(part.get("state"))
-    ran = state.get("status") == "completed" or _dict(state.get("metadata")).get("interrupted") is True
+    metadata = _dict(state.get("metadata"))
+    ran = state.get("status") == "completed" or metadata.get("interrupted") is True or "sessionId" in metadata
     return event.get("type") == "tool_use" and part.get("tool") == "task" and ran
 
 

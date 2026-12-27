@@ -802,13 +802,10 @@ def ran_subagent(tool: object, state: dict) -> bool:
 
     One that ended in an error can have done work first, and Kilo prints none of its calls either way. The words of
     the error can be a refusal of the subagent's own call, so Kilo's record decides: a call's metadata holds the
-    `sessionId` of the subagent it started. A hand-off that was rejected has no metadata, only the words.
+    `sessionId` of the subagent it started. A call that Kilo turned down before it started one has none, or no metadata.
     """
-    if tool != "task":
-        return False
-    if state.get("status") == "error" and isinstance(state.get("metadata"), dict):
-        return "sessionId" in state["metadata"]
-    return _refusal(state.get("error")) is None
+    metadata = state.get("metadata")
+    return tool == "task" and (state.get("status") != "error" or (isinstance(metadata, dict) and "sessionId" in metadata))
 
 
 def _parse_events(events: str) -> list[dict]:

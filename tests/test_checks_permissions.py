@@ -323,6 +323,7 @@ def test_a_subagent_that_ran_could_have_made_the_call_unseen():
 def test_a_subagent_that_ended_in_an_error_could_have_made_the_call_unseen_too():
     failed = json.dumps({"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": {
         "status": "error", "input": {"subagent_type": "helper", "prompt": "Tidy up"}, "error": "made-up refusal\nThis subagent session can be resumed",
+        "metadata": {"sessionId": "ses_1"},
     }}})
     events = failed + "\n" + (EVENTS / "bash-deny-pattern.jsonl").read_text()
 

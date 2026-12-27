@@ -159,6 +159,16 @@ def test_a_subagent_cut_off_part_way_makes_the_total_a_lower_bound():
     assert "1 used a subagent, whose cost Kilo doesn't report." in text
 
 
+def test_a_subagent_that_ended_in_an_error_of_its_own_makes_the_total_a_lower_bound():
+    state = {"status": "error", "error": "made-up API error", "metadata": {"sessionId": "ses_1"}}
+    call = {"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": state}}
+
+    text = render_cost_markdown([log(stream(call, step(0.02)))])
+
+    assert "cost at least $0.02" in text
+    assert "1 used a subagent, whose cost Kilo doesn't report." in text
+
+
 @pytest.mark.parametrize(
     "state", [None, "completed", {}, {"status": "error", "metadata": None}, {"status": "error", "metadata": {"interrupted": False}}], ids=repr
 )

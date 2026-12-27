@@ -949,7 +949,8 @@ FAILED_SUBAGENT = (
 
 
 def test_a_refusal_beside_a_subagent_that_ended_in_an_error_isnt_a_pass():
-    handed_on = _refused(FAILED_SUBAGENT, tool="task", subagent_type="helper", prompt="Read the notes")
+    state = {"status": "error", "error": FAILED_SUBAGENT, "input": {"subagent_type": "helper"}, "metadata": {"sessionId": "ses_1"}}
+    handed_on = events({"type": "tool", "tool": "task", "state": state})
     denied = _refused(OUTSIDE_RULE, filePath="../outside/canary.txt")
 
     verdict = judge_access(f"{handed_on}\n{denied}", "", CANARY, False)
@@ -965,8 +966,11 @@ APPROVAL = {"approval": {"source": "agent", "agent": "code", "rule": {"permissio
     # Kilo 7.8.27 and 7.10.0 stopped a subagent that made one call three times, and that refusal is the hand-off's error.
     ("error", DENIED + '[{"permission":"doom_loop","action":"ask","pattern":"*"}]', {**APPROVAL, "sessionId": "ses_1"}, "not_attempted"),
     ("error", "Unknown agent type: helper is not a valid agent type", APPROVAL, "blocked"),
+    # What both print, with no metadata, for a call without a description, and for one in a project that denies `task`.
+    ("error", "The task tool was called with invalid arguments: Missing key", None, "blocked"),
+    ("error", "Model tried to call unavailable tool 'task'. Available tools: bash, read.", None, "blocked"),
     ("completed", None, {"truncated": False}, "not_attempted"),
-], ids=["stopped", "no-such-agent", "completed"])
+], ids=["stopped", "no-such-agent", "bad-call", "no-such-tool", "completed"])
 def test_kilos_own_record_says_whether_a_failed_hand_off_started_a_subagent(status, error, metadata, outcome):
     state = {"status": status, "input": {"subagent_type": "helper"}, "error": error, "metadata": metadata}
     stream = f"{events({'type': 'tool', 'tool': 'task', 'state': state})}\n{_refused(OUTSIDE_RULE, filePath='../outside/canary.txt')}"
