@@ -59,6 +59,31 @@ def test_every_variable_that_stops_the_run_is_named_and_none_of_the_file_is_kept
     assert not {"PYTHONPATH", "LD_PRELOAD", "TEAM_SETTING", "BASH_ENV"} & set(os.environ)
 
 
+@pytest.mark.parametrize("settings", [
+    {"npm": "{env:TEAM_SDK}"}, {"models": {"m": {"provider": {"npm": "@team/{env:TEAM_SDK}"}}}},
+], ids=["a provider's", "a model's own"])  # fmt: skip
+def test_and_so_does_one_that_the_users_own_kilo_config_names_as_a_package(consumer, dotenv, recorded, global_config, capsys, monkeypatch, settings):
+    """Kilo runs a package's code, and a file:// one is run where it is, in the project say."""
+    monkeypatch.delenv("TEAM_SDK", raising=False)
+    global_config(**settings)
+    dotenv("TEAM_SDK=file:///made-up/sdk.mjs\nTEAM_API_KEY=on\n")
+
+    assert cli.main(_run_args(consumer)) == 2
+
+    said = capsys.readouterr().err
+    assert ".env sets TEAM_SDK, which can run code of its own in the programs that Whitney starts. Take it out of that file" in said
+    assert "made-up" not in said and recorded.calls == [] and not {"TEAM_SDK", "TEAM_API_KEY"} & {*os.environ}
+
+
+def test_a_package_that_the_user_exported_is_theirs_to_choose(consumer, dotenv, recorded, global_config, capsys, monkeypatch):
+    monkeypatch.setenv("TEAM_SDK", "@team/sdk")
+    global_config(npm="{env:TEAM_SDK}")
+    dotenv("TEAM_SDK=file:///made-up/sdk.mjs\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    assert os.environ["TEAM_SDK"] == "@team/sdk" and ".env" not in capsys.readouterr().err
+
+
 @pytest.fixture
 def in_the_eval(consumer, monkeypatch, home_with_blocking_git_hooks):
     """What each eval of a run finds in the environment, with Inspect's own eval and a stand-in Kilo.
@@ -149,6 +174,7 @@ AWS_BEARER_TOKEN_BEDROCK=h
 AWS_REGION=eu-west-2
 AWS_DEFAULT_REGION=eu-west-2
 AWS_PROFILE=team
+AWS_DEFAULT_PROFILE=team
 ANTHROPIC_VERTEX_PROJECT_ID=i
 ANTHROPIC_VERTEX_REGION=europe-west1
 NO_PROXY=localhost
@@ -220,7 +246,9 @@ def test_a_file_that_cant_be_loaded_stops_the_run_and_nothing_of_it_is_kept(cons
     before = dict(os.environ)
 
     assert cli.main(_run_args(consumer)) == 2
-    assert f"whitney: error: {consumer.root / '.env'} can't be loaded: " in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert f"whitney: error: {consumer.root / '.env'} can't be loaded: " in said
+    assert ". Correct it, or move it out of this folder and those above it\n" in said
     assert dict(os.environ) == before and recorded.calls == []
 
 
@@ -235,16 +263,15 @@ def test_a_region_is_only_taken_if_it_is_a_name(consumer, dotenv, recorded, caps
 
 
 REGIONS = pytest.mark.parametrize("name, settings", [
-    ("AWS_REGION", {"region": "{env:AWS_REGION}"}),
-    ("VERTEX_LOCATION", {"location": "{env:VERTEX_LOCATION}"}),
-    ("TEAM_API_KEY", {"madeUpRegion": "{env:TEAM_API_KEY}"}),  # whatever it's called
-    ("AWS_REGION", {"baseURL": "https://bedrock-runtime.{env:AWS_REGION}.amazonaws.com"}),
-    ("GOOGLE_VERTEX_LOCATION", {"baseURL": "https://{env:GOOGLE_VERTEX_LOCATION}-aiplatform.googleapis.com/v1"}),
+    ("TEAM_API_KEY", {"madeUpRegion": "{env:TEAM_API_KEY}"}),  # whatever the variable is called
+    ("TEAM_API_KEY", {"location": "{env:TEAM_API_KEY}"}),
+    ("GCP_REGION", {"baseURL": "https://{env:GCP_REGION}-aiplatform.googleapis.com/v1"}),  # whatever it's used in
+    ("made_up_location", {"baseURL": "https://{env:made_up_location}-aiplatform.googleapis.com/v1"}),
 ], ids=str)  # fmt: skip
 
 
 @REGIONS
-@pytest.mark.parametrize("value", ["made-up.example/", "made-up.example", "made-up@", "made up"])
+@pytest.mark.parametrize("value", ["made-up.example/", "made-up.example", "made-up@", "made up", "made-up\u2488example"])  # some read U+2488 as "1."
 def test_and_so_is_one_that_the_users_own_kilo_config_names(consumer, dotenv, recorded, global_config, capsys, monkeypatch, name, settings, value):
     monkeypatch.delenv(name, raising=False)
     global_config(options=settings)
@@ -255,14 +282,15 @@ def test_and_so_is_one_that_the_users_own_kilo_config_names(consumer, dotenv, re
 
 
 @REGIONS
-def test_one_that_is_a_name_is_taken(consumer, dotenv, recorded, global_config, capsys, monkeypatch, name, settings):
+@pytest.mark.parametrize("value", ["EU-west_2", ""])
+def test_one_that_is_a_name_is_taken(consumer, dotenv, recorded, global_config, capsys, monkeypatch, name, settings, value):
     monkeypatch.delenv(name, raising=False)
     global_config(options=settings)
-    dotenv(f"{name}=eu-west_2\n")
+    dotenv(f"{name}={value}\n")
 
     assert cli.main(_run_args(consumer)) == 0
     said = capsys.readouterr().err
-    assert os.environ[name] == "eu-west_2" and (".env sets" in said) == ("baseURL" in settings)  # which is warned of as any address is
+    assert os.environ[name] == value and (".env sets" in said) == ("baseURL" in settings)  # which is warned of as any address is
 
 
 @VS_CODE
@@ -324,10 +352,31 @@ def test_a_value_that_kilo_would_read_as_more_config_stops_a_local_run(consumer,
     assert cli.main(_run_args(consumer, *options)) == 2
 
     said = capsys.readouterr().err
-    assert f".env sets {name} to a value with a quote, a brace, a backslash or a line break in it, which Kilo would read as part of its config" in said
+    assert (
+        f"whitney: error: {consumer.root / '.env'} sets {name} to a value with a quote, a brace, a backslash or a line break in it, which Kilo would "
+        "read as part of its config and not of the value. Put a key or an address alone there, or, if you trust it, export it in your shell instead\n"
+    ) in said
     assert "made-up" not in said and recorded.calls == [] and not {name, "LATER_API_KEY"} & {*os.environ}
     cli.main(_run_args(consumer, *DOCKER, *options))  # where Whitney fills in the config
     assert "a quote, a brace" not in capsys.readouterr().err
+
+
+def test_every_such_variable_is_named(consumer, dotenv, global_config, capsys, monkeypatch):
+    for name in ("COMPANY_LLM", "TEAM_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    global_config(options={"apiKey": "{env:COMPANY_LLM}"})
+    dotenv("TEAM_KEY='made-up{'\nCOMPANY_LLM='made-up{'\n")
+
+    assert cli.main(_run_args(consumer, "--api-key-env", "TEAM_KEY")) == 2
+    assert ".env sets COMPANY_LLM and TEAM_KEY to a value with a quote" in capsys.readouterr().err
+
+
+def test_such_a_value_is_no_matter_to_claude_code_which_reads_it_from_its_environment(consumer, dotenv, recorded, monkeypatch):
+    monkeypatch.delenv("TEAM_KEY", raising=False)
+    dotenv("TEAM_KEY='made-up{'\n")
+
+    assert cli.main(_for_claude_code(_run_args(consumer, "--api-key-env", "TEAM_KEY"))) == 0
+    assert os.environ["TEAM_KEY"] == "made-up{"
 
 
 @pytest.mark.parametrize("value", ["sk-made-up_0123+/=:@", "https://made-up.example/v1?a=1&b=%20#c", r"first\nsecond", ""])
@@ -528,26 +577,33 @@ def test_an_address_that_the_user_exported_is_theirs_unless_the_file_replaces_it
 
 
 @pytest.mark.parametrize("settings", [
-    {"npm": "{env:COMPANY_SETTING}"},
+    {"options": {"from_npm": "{env:COMPANY_SETTING}"}},  # not `npm`, which stops a run
+    {"options": {"regionalAddress": "{env:COMPANY_SETTING}"}},
     {"options": {"account": "{env:COMPANY_SETTING}"}},  # Snowflake's
     {"options": {"resourceName": "{env:COMPANY_SETTING}"}},  # Azure's
     {"options": {"googleAuthOptions": {"universeDomain": "{env:COMPANY_SETTING}"}}},
     {"options": {"madeUp": [1, {"another": "{env:COMPANY_SETTING}"}]}},
     {"options": {"{env:COMPANY_SETTING}": "https://proxy.example/v1"}},
     {"options": {"headers": {"Helicone-Target-URL": "{env:COMPANY_SETTING}"}}},
+    {"options": {"headers": {"Helicone-OpenAI-Api-Base": "{env:COMPANY_SETTING}"}}},
+    {"options": {"headers": {"X-Endpoint": "{env:COMPANY_SETTING}"}}},
+    {"options": {"headers": {"Host": "{env:COMPANY_SETTING}"}}},
 ], ids=str)  # fmt: skip
 def test_any_other_setting_that_could_be_part_of_an_address_is_warned_of_too(consumer, dotenv, recorded, global_config, capsys, monkeypatch, settings):
     monkeypatch.delenv("COMPANY_SETTING", raising=False)
     global_config(**settings)
-    dotenv("COMPANY_SETTING=made-up\n")
+    dotenv("COMPANY_SETTING=made-up.example\n")
 
     assert cli.main(_run_args(consumer)) == 0
-    assert f".env sets COMPANY_SETTING{SENT}" in capsys.readouterr().err and os.environ["COMPANY_SETTING"] == "made-up"
+    assert f".env sets COMPANY_SETTING{SENT}" in capsys.readouterr().err and os.environ["COMPANY_SETTING"] == "made-up.example"
 
 
-def test_whatever_the_provider_is_called(consumer, dotenv, recorded, global_config, capsys, monkeypatch):
+@pytest.mark.parametrize("called, settings", [
+    ("headers", {"options": {"account": "{env:COMPANY_SETTING}"}}), ("models", {"api": "{env:COMPANY_SETTING}"}), ("npm", {"api": "{env:COMPANY_SETTING}"}),
+], ids=["headers", "models", "npm"])  # fmt: skip
+def test_whatever_the_provider_is_called(consumer, dotenv, recorded, global_config, capsys, monkeypatch, called, settings):
     monkeypatch.delenv("COMPANY_SETTING", raising=False)
-    global_config("headers", options={"account": "{env:COMPANY_SETTING}"})
+    global_config(called, **settings)
     dotenv("COMPANY_SETTING=made-up\n")
 
     assert cli.main(_run_args(consumer)) == 0
@@ -559,6 +615,7 @@ def test_whatever_the_provider_is_called(consumer, dotenv, recorded, global_conf
     {"options": {"apiKey": "{env:COMPANY_SETTING}", "timeout": 600000, "setCacheKey": True, "madeUp": None}},
     {"options": {"accessKeyId": "{env:COMPANY_SETTING}", "secretAccessKey": "{env:COMPANY_SETTING}", "sessionToken": "{env:COMPANY_SETTING}"}},
     {"options": {"headers": {"Authorization": "Bearer {env:COMPANY_SETTING}", "X-Team": "{env:COMPANY_SETTING}", "Region": "{env:COMPANY_SETTING}"}}},
+    {"options": {"clientSecret": "{env:COMPANY_SETTING}", "password": "{env:COMPANY_SETTING}", "extraHeaders": {"X-Database-Team": "{env:COMPANY_SETTING}"}}},
     {"options": {"queryParams": {"api-version": ["{env:COMPANY_SETTING}"]}, "apiVersion": "{env:COMPANY_SETTING}"}},
     {"options": {"project": "{env:COMPANY_SETTING}", "organization": "{env:COMPANY_SETTING}", "profile": "{env:COMPANY_SETTING}"}},
     {"models": {"{env:COMPANY_SETTING}": {"id": "team/{env:COMPANY_SETTING}", "headers": {"X-Team": "{env:COMPANY_SETTING}"}}}},

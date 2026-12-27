@@ -153,18 +153,19 @@ MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL|AZURE_OPENAI_ENDPOINT")
 # address and `account` in Snowflake's, and a provider's own package can do so with any. A header may name a server for a proxy to call.
 SENT = r".+ (\w*headers|queryParams) "
 NO_ADDRESS = re.compile(
-    rf"(?i){SENT}(?!.*(url|endpoint|host)$).*|.+ (models|variants) \S*"
+    rf"(?i){SENT}(?!.*(url|endpoint|host|base)$).*|.+ models \S*"
     r"|.* (\w*(key|token|secret|password|region|location)|accessKeyId|profile|id|name|project|organization|apiVersion)"
 )
-# A region goes into an address, so it can only be a name (A_NAME): what a setting for one names, and the variables that Kilo and Inspect read one from.
-A_REGION = re.compile(rf"(?i)(?!{SENT}).* \w*(region|location)=.*|.*=((AWS_(DEFAULT_)?|ANTHROPIC_VERTEX_)REGION|(GOOGLE_)?(CLOUD|VERTEX)_LOCATION)")
+# A region goes into an address, so it can only be a name (A_NAME). A variable holds one if this matches its own name, wherever it's used, or the
+# place of a setting that names it.
+A_REGION = re.compile(rf"(?i)(?!{SENT}).*(region|location)")
 A_NAME = re.compile(r"[A-Za-z0-9_-]*")
 # All that a run takes from it, besides --api-key-env's variable and those that --base-url and the user's global Kilo config name: keys, logins
 # and addresses of providers, and what the services they are called through need.
 FROM_A_DOTENV = re.compile(
     r"(\w+_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|(ANTHROPIC|OPENAI)_CUSTOM_HEADERS|(\w+_)?OPENAI_API_VERSION|ANTHROPIC_VERTEX_PROJECT_ID"
-    r"|AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|BEARER_TOKEN_BEDROCK|(DEFAULT_)?PROFILE)"
-    rf"|(?i:no_proxy)|{MOVES_A_KEY.pattern}|{MOVES_INSPECTS_KEY.pattern})=.*|(AWS_(DEFAULT_)?|ANTHROPIC_VERTEX_)REGION=[\w-]*", re.DOTALL
+    r"|ANTHROPIC_VERTEX_REGION|AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|BEARER_TOKEN_BEDROCK|(DEFAULT_)?(PROFILE|REGION))"
+    rf"|(?i:no_proxy)|{MOVES_A_KEY.pattern}|{MOVES_INSPECTS_KEY.pattern})=.*", re.DOTALL
 )  # fmt: skip
 # Of those, the ones whose value isn't sent to anyone, so it may name a folder of the user's, such as ${HOME}.
 NEVER_SENT = re.compile(r"SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|AWS_(DEFAULT_)?PROFILE|(?i:no_proxy)")
@@ -908,12 +909,13 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
     project's. A region is only taken if it is a name (A_REGION). A
     variable the user exported is theirs, whatever the file says, and the
     file can't copy its value into one that is sent to a server. One that
-    loads code into the programs Whitney starts (LOADS_CODE) stops the run,
+    loads code into the programs Whitney starts (LOADS_CODE), or that the
+    user's global Kilo config names as a provider's package, stops the run,
     except PROJECTS_OWN, which are left out as any other. `inspect eval` and
     scripts/run_evals.py load the file themselves, and check nothing.
 
     Raises:
-        CannotRun: it sets a variable of LOADS_CODE that isn't one of
+        CannotRun: it sets a variable that loads code and isn't one of
             PROJECTS_OWN, or one that a local run's Kilo config names to
             what isn't a value alone (NO_CONFIG_TEXT), or it or the user's
             global Kilo config can't be read. os.environ is then as it was.
@@ -930,10 +932,11 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
         os.environ.update(before)
         raise CannotRun(f"{file} can't be loaded: {e}. Correct it, or move it out of this folder and those above it") from e
     added = {name: value for name, value in sorted(os.environ.items()) if before.get(name) != value}
-    loads_code = [name for name, value in added.items() if LOADS_CODE.fullmatch(f"{name}={value}")]
+    packages = {name for place, name in named if place.endswith(" npm")}  # a provider's or a model's own, whose code Kilo runs
+    loads_code = [name for name, value in added.items() if name in packages or LOADS_CODE.fullmatch(f"{name}={value}")]
     stops = [name for name in loads_code if name not in PROJECTS_OWN]
     needed = {args.api_key_env, *(name for _, name in named)} - {*loads_code}
-    regions = {name for place, name in named if A_REGION.fullmatch(f"{place}={name}")}
+    regions = {name for name in added if A_REGION.fullmatch(name)} | {name for place, name in named if A_REGION.fullmatch(place)}
     left_out = [
         name
         for name, value in added.items()
@@ -942,9 +945,14 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
     ]
     copies = [name for name, value in added.items() if name not in left_out and value != by_itself.get(name) and not NEVER_SENT.fullmatch(name)]
     left_out += copies
-    config_text = [name for name, value in added.items() if name in needed and name not in copies and not NO_CONFIG_TEXT.fullmatch(value)]
-    if args.target != "kilo" or args.execution != "local":  # in Docker mode Whitney fills the config in, not Kilo
-        config_text = []
+    config_text = [
+        name
+        for name, value in added.items()
+        if (args.target, args.execution) == ("kilo", "local")  # in Docker mode Whitney fills the config in, not Kilo
+        and name in needed
+        and name not in copies
+        and not NO_CONFIG_TEXT.fullmatch(value)
+    ]
     for name in added if stops or config_text else left_out:
         del os.environ[name]
         if name in before:  # the user's own value, which the file replaced
