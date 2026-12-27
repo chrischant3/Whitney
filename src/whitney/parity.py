@@ -19,10 +19,18 @@ from pathlib import Path
 
 from whitney import targets
 from whitney.agent import MODULE_SOURCES, check_no_inherited_instructions, module_source, version_env
-from whitney.project_files import _has_code_for_frontmatter
+from whitney.project_files import CONFIG_PATHS, _has_code_for_frontmatter
+from whitney.static_checks import parse_jsonc
 from whitney.version_managers import neutral_folder, program
 
 COMPARED_KEYS = ("permission", "instructions")
+# Stands in for each side's own project path in the compared values, so two sides that name a file by
+# its absolute path (as Kilo lists its rules files) compare equal when they truly resolve the same file.
+PROJECT_PLACEHOLDER = "<project>"
+# check_no_inherited_instructions is shared with the eval runs, where its wording is right; parity has
+# no eval and resolves a copy of the template, so main rewrites the phrase for what it is doing here.
+INHERITED_ABOVE_PROJECT = "is above the project, where the harness would read it as instructions or config the eval never declared"
+INHERITED_ABOVE_COPY = "is above the copy of the template, where the harness would read it as instructions or config this parity check never declared"
 # Seconds before a runtime that hangs is stopped, so the check fails instead of waiting forever.
 DEBUG_CONFIG_TIMEOUT = 120
 VERSION_TIMEOUT = 60
@@ -36,11 +44,16 @@ def resolve_config(binary: str, template_dir: Path, scratch: Path) -> dict:
     before it is started there, so it's never one of the template's own files.
     `debug config` has no --dir, so it has to start in the copy. The copy leaves
     out what Kilo would run there: MODULE_SOURCES, and a file with code for its
-    frontmatter. None of it has a part in what is compared.
+    frontmatter. If the template's Kilo config names one of them, Kilo drops the
+    whole config, so this stops rather than report parity on two empty configs.
+    Each side's own project path is replaced in the compared values by
+    PROJECT_PLACEHOLDER, so two sides that name a file by its absolute path
+    (as Kilo lists its rules files) compare equal when they truly match.
 
     Raises:
-        RuntimeError: Kilo fails, or a folder above the copy holds something
-            that Kilo would read as config or run.
+        RuntimeError: Kilo fails; a folder above the copy holds something that
+            Kilo would read as config or run; or Kilo resolved no permission and
+            no instructions though the template's Kilo config set one of them.
     """
     command = program(binary)
     project = scratch / "project"
@@ -69,7 +82,33 @@ def resolve_config(binary: str, template_dir: Path, scratch: Path) -> dict:
     )
     if result.returncode != 0:
         raise RuntimeError(f"{binary} debug config failed: {result.stderr.strip()[-500:]}")
-    return json.loads(result.stdout[result.stdout.index("{") :])
+    resolved = json.loads(result.stdout[result.stdout.index("{") :])
+    for key in COMPARED_KEYS:
+        if resolved.get(key) is not None:
+            blob = json.dumps(resolved[key])
+            for path in {str(project), str(project.resolve())}:
+                blob = blob.replace(path, PROJECT_PLACEHOLDER)
+            resolved[key] = json.loads(blob)
+    if (declared := _config_setting_rules(template_dir)) and not any(resolved.get(key) for key in COMPARED_KEYS):
+        raise RuntimeError(
+            f"{binary} resolved no permission and no instructions, though {declared} sets one of them. "
+            "Kilo dropped the whole config, most likely over a file it names that the copy leaves out. "
+            "Parity would compare nothing."
+        )
+    return resolved
+
+
+def _config_setting_rules(template_dir: Path) -> Path | None:
+    """The template's Kilo config file if it sets `permission` or `instructions`, else None.
+
+    Only the first config in CONFIG_PATHS order is read, as Kilo loads only that one.
+    """
+    for name in CONFIG_PATHS:
+        path = template_dir / name
+        if path.is_file():
+            config = parse_jsonc(path.read_text(encoding="utf-8")) or {}
+            return path if config.get("permission") or config.get("instructions") else None
+    return None
 
 
 def runtime_version(binary: str) -> str:
@@ -101,9 +140,13 @@ def main(argv: list[str] | None = None) -> int:
     if versions["CLI"] != versions["other"]:
         problems.append(f"runtime versions differ: {versions}")
 
-    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
-        cli_cfg = resolve_config(args.cli, Path(args.template), Path(a))
-        other_cfg = resolve_config(args.other, Path(args.template), Path(b))
+    try:
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            cli_cfg = resolve_config(args.cli, Path(args.template), Path(a))
+            other_cfg = resolve_config(args.other, Path(args.template), Path(b))
+    except RuntimeError as error:
+        print(str(error).replace(INHERITED_ABOVE_PROJECT, INHERITED_ABOVE_COPY), file=sys.stderr)
+        return 1
     problems += compare_resolved(cli_cfg, other_cfg)
 
     for problem in problems:
