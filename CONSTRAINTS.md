@@ -108,7 +108,8 @@ Task 9 adds more codec-name cases (`agent.login_secrets`, `evidence._safe`
 twice and `evidence._text`); `$0` written as `XXshXX` or `SH` in
 `evidence.git_state`, the name `sh -c` gives the script, which
 `GIT_STATE_SCRIPT` never reads, so it can reach only sh's own messages on
-stderr, which nothing parses; the `", "` in `tasks._scenario_task`'s "it
+stderr, which nothing parses (gone since 2026-12-27: `evidence._read_git` gives
+a value of its own there, and checks that it is printed); the `", "` in `tasks._scenario_task`'s "it
 applies to" message, which joins a single name whenever that message is
 reached, since a target missing from a file's `targets` leaves room for only
 the other of the two; and `simplefilter("ignore")` without `FutureWarning`

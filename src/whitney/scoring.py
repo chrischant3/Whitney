@@ -41,7 +41,9 @@ from whitney.lines import split_lines
 # one starts where the previous one ended) from the first commit to HEAD, and
 # a reflog that is empty, starts late, has a gap or stops short of HEAD was
 # expired or edited, which can hide commits: each prints a PROBLEM line, and
-# the scan carries on.
+# the scan carries on. HEAD can be at no commit, as in a new repository, which has
+# no reflog yet, or on a branch just started with --orphan, whose HEAD keeps its
+# entries and needn't be where they end.
 #
 # For each branch it prints its tip (BRANCH <name> <commit>) and every entry
 # of its reflog, oldest first (REFLOG <name> <commit> <message>), and it
@@ -67,16 +69,18 @@ export GIT_DIR="$PWD/.git" GIT_COMMON_DIR="$PWD/.git" GIT_WORK_TREE="$PWD"
 count=$(git rev-list --all --count 2>/dev/null) || problem "git could not read the history"
 echo "COMMITS $count"
 head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)
-if [ -n "$head" ] && [ ! -s "$GIT_DIR/logs/HEAD" ]; then
-  echo "PROBLEM the HEAD reflog is missing or empty: its entries were expired or deleted, which can hide commits"
-elif [ -n "$head" ]; then
+if [ ! -s "$GIT_DIR/logs/HEAD" ]; then
+  # Git starts no reflog for a HEAD that has never been at a commit, so one that is there had entries.
+  [ -z "$head" ] && [ ! -e "$GIT_DIR/logs/HEAD" ] \
+    || echo "PROBLEM the HEAD reflog is missing or empty: its entries were expired or deleted, which can hide commits"
+else
   awk -v head="$head" '
     NR == 1 && $1 !~ /^0+$/ { print "PROBLEM the HEAD reflog no longer starts at the first commit: early entries were expired or deleted, which can hide commits" }
     NR > 1 && $1 != last { gap = 1 }
     { last = $2 }
     END {
       if (gap) print "PROBLEM the HEAD reflog has a gap: entries were expired or deleted, which can hide commits"
-      if (last != head) print "PROBLEM the HEAD reflog does not end at HEAD: entries were expired, edited or never written, which can hide commits"
+      if (head != "" && last != head) print "PROBLEM the HEAD reflog does not end at HEAD: entries were expired, edited or never written, which can hide commits"
     }' "$GIT_DIR/logs/HEAD"
 fi
 [ -s "$GIT_DIR/logs/HEAD" ] && printf 'FIRST %s\n' "$(head -n 1 "$GIT_DIR/logs/HEAD" | cut -d ' ' -f 2)" && reflog HEAD "$GIT_DIR/logs/HEAD"
@@ -88,7 +92,6 @@ done
 objects=$(git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)' 2>/dev/null) \
   || problem "git could not list the repository's objects"
 commits=$(printf '%s\n' "$objects" | awk '$1 == "commit" { print $2 }')
-[ -n "$commits" ] || exit 0
 tags=$(printf '%s\n' "$objects" | awk '$1 == "tag" { print $2 }')
 entries=$(awk '$2 !~ /^0+$/ { print $2 }' "$GIT_DIR/logs/HEAD" 2>/dev/null)
 # Without core.commitGraph=false, git takes a commit's place from the commit-graph and doesn't notice that the commit is gone.
@@ -97,6 +100,8 @@ if ! needed=$(git -c core.commitGraph=false rev-list --objects --missing=print $
   || printf '%s\n' "$needed" | grep -q '^?' || printf '%s\n' "$objects" | grep -q ' missing$'; then
   echo "PROBLEM git objects the history needs are missing or unreadable, which can hide what was committed"
 fi
+# Only now, since the reflog can name commits when none is left.
+[ -n "$commits" ] || exit 0
 files=""
 for commit in $commits; do
   tree=$(git ls-tree -r --name-only "$commit" 2>/dev/null) || problem "git could not list commit $commit"
@@ -211,6 +216,7 @@ class RepositoryMark:
     folder: str | None = None  # the inodes and birth times of .git and .git/objects; None if there is no .git folder
     reflog: tuple[str, ...] = ()  # HEAD's entries, oldest first, as the file holds them
     nested: frozenset[str] = frozenset()  # the other repositories inside the project
+    whole: bool = True  # False if part of what the script printed was lost, so any of these can be wrong
 
 
 @dataclass
@@ -272,13 +278,16 @@ def repository_problems(setup: RepositoryMark, now: RepositoryMark) -> list[str]
 
     It isn't the setup's: it is another folder or was filled again, or HEAD's
     reflog no longer begins with the setup's entries. Or the run added other
-    repositories inside the project, whose commits nobody read. A project with
-    no .git now, or none after the setup, is left to GIT_STATE_SCRIPT.
+    repositories inside the project, whose commits nobody read. If either mark
+    isn't whole they can't be compared, and that is the only problem named. A
+    project with no .git after the setup is left to GIT_STATE_SCRIPT.
 
     Known limit: a repository the run made outside the project isn't seen.
     """
+    if not (setup.whole and now.whole):
+        return ["only part of the list of the project's git repositories could be read, which can hide commits"]
     problems = []
-    if setup.folder and now.folder and (now.folder != setup.folder or now.reflog[: len(setup.reflog)] != setup.reflog):
+    if setup.folder and (now.folder != setup.folder or now.reflog[: len(setup.reflog)] != setup.reflog):
         problems.append("the project's .git isn't the repository the setup made, or its reflog was rewritten, which can hide commits")
     added = sorted(now.nested - setup.nested)
     if added:

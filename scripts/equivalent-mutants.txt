@@ -6,7 +6,7 @@
 # hash still matches, and warns about entries that no longer match. The weekly full run still runs them.
 # Rewrite after a full run, once each survivor is explained in CONSTRAINTS.md:
 #     python scripts/check.py equivalent-mutants > scripts/equivalent-mutants.txt
-# 15 were taken out on 2026-12-25, when the functions they are in changed, so they matched no longer.
+# 15 were taken out on 2026-12-25 and 2 on 2026-12-27, when the functions they are in changed, so they matched no longer.
 # The next full run numbers them again.
 whitney.agent.x__json_escaped__mutmut_2 701e9b69b951
 whitney.agent.x__run_with_overlay__mutmut_37 54058c43a23d
@@ -58,8 +58,6 @@ whitney.evalfile.x_fixture_files__mutmut_20 bfe9b303c470
 whitney.evidence.x__safe__mutmut_11 c53715680ed6
 whitney.evidence.x__safe__mutmut_7 c53715680ed6
 whitney.evidence.x__text__mutmut_4 d1723893876f
-whitney.evidence.x_git_state__mutmut_13 0af0ee501c41
-whitney.evidence.x_git_state__mutmut_14 0af0ee501c41
 whitney.harbor_cache.x_check_cache__mutmut_14 a3c1d00e1372
 whitney.harbor_tasks.x__host_variables__mutmut_19 952f66d600b0
 whitney.improve.x__plain__mutmut_11 806f66c01bbc

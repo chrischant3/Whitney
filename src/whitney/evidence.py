@@ -30,6 +30,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
+from uuid import uuid4
 
 from inspect_ai.util import OutputLimitExceededError
 from inspect_ai.util._sandbox.events import SandboxEnvironmentProxy
@@ -246,17 +247,16 @@ async def default_branch(sbox) -> str | None:
 async def git_state(sbox, tokens: Iterable[str], setup: RepositoryMark | None = None, secrets: Iterable[str] = ()) -> GitState:
     """The project's git history in `sbox` (GIT_STATE_SCRIPT), searched for `tokens`, which it records as searched.
 
-    A script that stopped early is among its problems. With `setup`, the
+    An answer that isn't whole is among its problems. With `setup`, the
     repository_mark taken before the agent started, so is a repository that
     isn't that one any more. `secrets` are redacted from the names of the
     repositories the run added, before a long one is cut.
     """
     tokens, secrets = list(tokens), list(secrets)
-    with _quietly(sbox):
-        result = await sbox.exec(["sh", "-c", GIT_STATE_SCRIPT, "sh", PROJECT_DIR, *tokens], timeout=COMMAND_TIMEOUT)
-    state = replace(parse_git_state(result.stdout), searched=set(tokens))
-    if result.returncode != 0:  # the script exits 0, whatever it finds
-        state.problems.append("reading git's history stopped before its end")
+    printed, whole = await _read_git(sbox, GIT_STATE_SCRIPT, PROJECT_DIR, *tokens)
+    state = replace(parse_git_state(printed), searched=set(tokens))
+    if not whole:
+        state.problems.append("only part of git's history could be read: it is too long, or the reading was stopped")
     if setup is not None:
         now = await repository_mark(sbox)
         added = frozenset(redact(path, secrets) for path in now.nested - setup.nested)
@@ -266,9 +266,24 @@ async def git_state(sbox, tokens: Iterable[str], setup: RepositoryMark | None = 
 
 async def repository_mark(sbox) -> RepositoryMark:
     """The project's repository in `sbox` as it stands now (REPOSITORY_SCRIPT), to compare with after the run."""
+    printed, whole = await _read_git(sbox, f"cd {PROJECT_DIR}\n{REPOSITORY_SCRIPT}")
+    return replace(parse_repository_mark(printed), whole=whole)
+
+
+async def _read_git(sbox, script: str, *args: str) -> tuple[str, bool]:
+    """What `script`, one of scoring's two, prints in `sbox`, and whether that is all of it.
+
+    It is if the script ran to its end, where it exits 0 whatever it found,
+    and its start is there. Inspect keeps only the end of a long output and
+    says nothing, so a line that comes first shows it. The line is new each
+    time: an agent chooses names and messages that the script prints, and
+    could have a line it knew stand just where the part that is kept begins.
+    """
+    start = uuid4().hex
     with _quietly(sbox):
-        result = await sbox.exec(["sh", "-c", f"cd {PROJECT_DIR}\n{REPOSITORY_SCRIPT}"], timeout=COMMAND_TIMEOUT)
-    return parse_repository_mark(result.stdout)
+        result = await sbox.exec(["sh", "-c", f'echo "$0"\n{script}', start, *args], timeout=COMMAND_TIMEOUT)
+    first, _, printed = result.stdout.partition("\n")
+    return printed, result.returncode == 0 and first == start
 
 
 async def snapshot(
