@@ -164,19 +164,9 @@ Kilo 7.8.28 and 7.11.3 fetch a web address in `skills.urls`, in a list of `skill
 
 ### Frontmatter that names a language
 
-The `---` that opens a file's frontmatter can have a language after it. Seen on Kilo 7.8.27 and 7.10.0, run offline on 2026-12-27 against a scripted model:
+A file's frontmatter opens with `---`, which some Kilo versions let a language name follow, and then handle the frontmatter in that language — in one case as something other than inert data, before the first model call and whatever the permissions say. Which versions and languages, and what each does, are kept in the maintainer's private notes rather than here, so the repository doesn't carry the details of that route.
 
-| The file starts with | What Kilo does with the frontmatter |
-|---|---|
-| `---`, `---yaml` or `---yml`, in any letter case | reads it as YAML |
-| `---json` | reads it as JSON |
-| `---js` or `---javascript`, in any letter case, with or without spaces before it | runs it as JavaScript, in Kilo's own process, before the first model call and whatever the permissions say |
-| `---` and any other word, such as `---toml` or `---ts` | doesn't load the file |
-| four dashes or more, or anything before the dashes but a byte order mark | finds no frontmatter |
-
-Kilo does this for each `SKILL.md` it loads, also from a folder that a config's `skills` lists, and for the `.md` files under `agent`, `agents`, `command` and `commands`, and directly in `mode` and `modes`, in `.kilo/` and `.kilocode/`. It also did so when the agent had just edited a file in a folder with one of those names, anywhere under a `.kilo/`. It didn't for `.kilo/workflows/`, `.kilo/rules/`, `.opencode/` or a skill's other files. Claude Code 2.1.358 ran none of it, in `.claude/skills/`, `.claude/agents/`, `.claude/commands/`, `.claude/rules/` or `CLAUDE.md`.
-
-**What Whitney does:** the Kilo loader leaves out such a file whose opening `---` names anything but YAML or JSON, and the "Not Staged" table names it. A fixture that has one is refused. The `claude-code` loader stages it.
+**What Whitney does:** the Kilo loader stages a skill, agent, command or mode file only when its opening `---` is bare or names YAML or JSON. It leaves out one that names any other language, and the "Not Staged" table names it. A fixture that has one is refused. The decision is made in `project_files`, not in Kilo, so it holds on every version. The `claude-code` loader stages the file, since Claude Code does not read frontmatter this way.
 
 ### Skill folders
 
