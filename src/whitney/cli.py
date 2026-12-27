@@ -63,6 +63,7 @@ from whitney.agent import (
     ENV_REFERENCE,
     global_provider_settings,
     hide_from_records,
+    local_config_overlay,
     may_hold_key_or_login,
     may_hold_login,
     other_secrets,
@@ -143,12 +144,22 @@ PROJECTS_OWN = {"PYTHONPATH", "NODE_PATH", "NODE_OPTIONS", "DOCKER_HOST", "DOCKE
 NO_CONFIG_TEXT = re.compile(r'([^"{}\\\x00-\x1f\x7f]|\\[nrt\\/])*')
 DOTENV_OFF = "PYTHON_DOTENV_DISABLED"  # python-dotenv's own switch, since 1.2.0
 # What it is warned about: where the model's calls are sent, or whose certificate the server there may show. The user's own keys can go there
-# too, though the run's is in the file. The addresses are Inspect's, in Docker mode, and those that the user's global Kilo config names.
+# too, though the run's is in the file. The addresses are Inspect's, in Docker mode, and any that Kilo is given for a provider (NO_ADDRESS).
 MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS")
 MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL|AZURE_OPENAI_ENDPOINT")
-ADDRESS_SETTING = re.compile(r"(?i)api|\w*(url|endpoint|host)|resourceName")
-# All that a run takes from it, besides --api-key-env's variable and those that the user's global Kilo config names: keys, logins and
-# addresses of providers, and what the services they are called through need. A region goes into an address, so it can only be a name.
+# The places in a provider's settings (_named) where a value can't change which server is called: a key, a header or whatever else is sent, what
+# names a model, a project or the like, and a region, which can only be a name. Any other may: Kilo 7.10.0 puts `resourceName` in Azure's
+# address and `account` in Snowflake's, and a provider's own package can do so with any. A header may name a server for a proxy to call.
+SENT = r".+ (\w*headers|queryParams) "
+NO_ADDRESS = re.compile(
+    rf"(?i){SENT}(?!.*(url|endpoint|host)$).*|.+ (models|variants) \S*"
+    r"|.* (\w*(key|token|secret|password|region|location)|accessKeyId|profile|id|name|project|organization|apiVersion)"
+)
+# A region goes into an address, so it can only be a name (A_NAME): what a setting for one names, and the variables that Kilo and Inspect read one from.
+A_REGION = re.compile(rf"(?i)(?!{SENT}).* \w*(region|location)=.*|.*=((AWS_(DEFAULT_)?|ANTHROPIC_VERTEX_)REGION|(GOOGLE_)?(CLOUD|VERTEX)_LOCATION)")
+A_NAME = re.compile(r"[A-Za-z0-9_-]*")
+# All that a run takes from it, besides --api-key-env's variable and those that --base-url and the user's global Kilo config name: keys, logins
+# and addresses of providers, and what the services they are called through need.
 FROM_A_DOTENV = re.compile(
     r"(\w+_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|(ANTHROPIC|OPENAI)_CUSTOM_HEADERS|(\w+_)?OPENAI_API_VERSION|ANTHROPIC_VERTEX_PROJECT_ID"
     r"|AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|BEARER_TOKEN_BEDROCK|(DEFAULT_)?PROFILE)"
@@ -887,7 +898,8 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
     The file is often the project's, and so written by whoever can change
     the project, while the key and the machine are the user's. So a run
     takes only FROM_A_DOTENV, the variable that --api-key-env names and
-    those that the user's global Kilo config does, not the project's. A
+    those that --base-url and the user's global Kilo config do, not the
+    project's. A region is only taken if it is a name (A_REGION). A
     variable the user exported is theirs, whatever the file says, and the
     file can't copy its value into one that is sent to a server. One that
     loads code into the programs Whitney starts (LOADS_CODE) stops the run,
@@ -901,7 +913,8 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
             global Kilo config can't be read. os.environ is then as it was.
     """
     before = dict(os.environ)
-    providers = _global_providers(args.target)
+    # Besides --api-key-env's variable. A local run's Kilo is given both of these in its config, and in Docker mode Inspect is.
+    named = _named([_global_providers(args.target), local_config_overlay(args.model, None, base_url=args.base_url)])
     file = find_dotenv(usecwd=True)
     try:
         by_itself = _filled_in_by_itself(file)
@@ -913,8 +926,14 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
     added = {name: value for name, value in sorted(os.environ.items()) if before.get(name) != value}
     loads_code = [name for name, value in added.items() if LOADS_CODE.fullmatch(f"{name}={value}")]
     stops = [name for name in loads_code if name not in PROJECTS_OWN]
-    needed = {args.api_key_env, *ENV_REFERENCE.findall(json.dumps(providers))} - {*loads_code}
-    left_out = [name for name, value in added.items() if name not in needed and (name in loads_code or not FROM_A_DOTENV.fullmatch(f"{name}={value}"))]
+    needed = {args.api_key_env, *(name for _, name in named)} - {*loads_code}
+    regions = {name for place, name in named if A_REGION.fullmatch(f"{place}={name}")}
+    left_out = [
+        name
+        for name, value in added.items()
+        if (name in regions and not A_NAME.fullmatch(value))
+        or (name not in needed and (name in loads_code or not FROM_A_DOTENV.fullmatch(f"{name}={value}")))
+    ]
     copies = [name for name, value in added.items() if name not in left_out and value != by_itself.get(name) and not NEVER_SENT.fullmatch(name)]
     left_out += copies
     config_text = [name for name, value in added.items() if name in needed and name not in copies and not NO_CONFIG_TEXT.fullmatch(value)]
@@ -949,7 +968,7 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
             f"{file} fills {_first(copies)} in from other variables of yours, and a run sends such a value to a server, so Whitney leaves it out. "
             "If a run needs one, export it in your shell"
         )
-    addresses = _addresses(providers)
+    addresses = {name for place, name in named if not NO_ADDRESS.fullmatch(place)}
     addresses |= {name for name in added if MOVES_A_KEY.fullmatch(name) or (args.execution == "docker" and MOVES_INSPECTS_KEY.fullmatch(name))}
     return warnings + [
         f"{file} sets {name}, which can change where the model's calls go, with the key or login they are sent with. Whoever answers them "
@@ -987,11 +1006,14 @@ def _global_providers(target: str) -> dict:
         raise CannotRun(str(e)) from e
 
 
-def _addresses(settings: object, setting: str = "") -> set[str]:
-    """The variables that the addresses in these settings of a Kilo config name, as {env:NAME}. `setting` is what `settings` is the value of."""
+def _named(settings: object, place: str = "") -> set[tuple[str, str]]:
+    """Each {env:NAME} in these settings of a Kilo config, as its place and NAME. A place is the names of the settings that lead to it, such as
+    " company options baseURL". One in a setting's own name counts too, since Kilo fills it in there as well."""
     if isinstance(settings, dict):
-        return set().union(*(_addresses(value, name) for name, value in settings.items()))
-    return {*ENV_REFERENCE.findall(settings)} if isinstance(settings, str) and ADDRESS_SETTING.fullmatch(setting) else set()
+        return set().union(*(_named(part, f"{place} {name}") for name, value in settings.items() for part in (name, value)))
+    if isinstance(settings, list):
+        return set().union(*(_named(part, place) for part in settings))
+    return {(place, name) for name in ENV_REFERENCE.findall(settings)} if isinstance(settings, str) else set()
 
 
 @contextlib.contextmanager
