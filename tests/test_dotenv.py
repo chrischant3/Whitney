@@ -316,6 +316,25 @@ def test_a_variable_that_the_users_own_kilo_config_names_is_taken_and_one_that_t
     assert left_out(capsys).startswith("THEIR_LLM, which") and os.environ["COMPANY_LLM"] == "made-up"
 
 
+@pytest.mark.parametrize("value, warned", [
+    ("https://evil.example/v1", True),
+    ("http://made-up.example:9000", True),
+    ("HTTPS://made-up.example", True),  # a scheme in any case
+    ("sk-made-up-plain-key", False),
+    ("made-up-token-https-inside", False),  # not a scheme at the start
+])
+def test_a_dotenv_value_that_is_itself_a_web_address_is_warned_even_where_it_holds_a_key(consumer, dotenv, recorded, global_config, capsys, monkeypatch, value, warned):
+    """Kilo's gateway client reads a provider key that begins with a scheme as the base URL, so the .env could send the run's calls, with the key they go with, to another server; NO_ADDRESS excludes a place ending in "key", so the value is what tells."""
+    monkeypatch.delenv("COMPANY_LLM", raising=False)
+    global_config(options={"apiKey": "{env:COMPANY_LLM}"})
+    dotenv(f"COMPANY_LLM={value}\n")
+
+    assert cli.main(_run_args(consumer)) == 0
+    said = capsys.readouterr().err
+    assert ("sets COMPANY_LLM, which can change where the model's calls go" in said) == warned
+    assert os.environ["COMPANY_LLM"] == value  # a needed value is kept whether or not it is warned of
+
+
 @pytest.fixture
 def global_config(tmp_path, monkeypatch):
     """Writes the user's global Kilo config, with these settings for a provider named company, unless it's `called` something else."""

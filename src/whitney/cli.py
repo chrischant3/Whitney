@@ -148,6 +148,9 @@ DOTENV_OFF = "PYTHON_DOTENV_DISABLED"  # python-dotenv's own switch, since 1.2.0
 # too, though the run's is in the file. The addresses are Inspect's, in Docker mode, and any that Kilo is given for a provider (NO_ADDRESS).
 MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS")
 MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL|AZURE_OPENAI_ENDPOINT")
+# A value that a gateway client reads as the address to send to, even in a place (such as a provider's apiKey or token) that NO_ADDRESS would
+# otherwise treat as unable to change which server is called: Kilo's own client takes a token that starts with a scheme as the base URL.
+A_WEB_VALUE = re.compile(r"(?i)\s*https?:")
 # The places in a provider's settings (_named) where a value can't change which server is called: a key, a header or whatever else is sent, what
 # names a model, a project or the like, and a region, which can only be a name. Any other may: Kilo 7.10.0 puts `resourceName` in Azure's
 # address and `account` in Snowflake's, and a provider's own package can do so with any. A header may name a server for a proxy to call.
@@ -984,6 +987,7 @@ def _load_dotenv(args: argparse.Namespace) -> list[str]:
         )
     addresses = {name for place, name in named if not NO_ADDRESS.fullmatch(place)}
     addresses |= {name for name in added if MOVES_A_KEY.fullmatch(name) or (args.execution == "docker" and MOVES_INSPECTS_KEY.fullmatch(name))}
+    addresses |= {name for name in needed & added.keys() if A_WEB_VALUE.match(added[name])}  # a value the run sends that is itself a web address
     return warnings + [
         f"{file} sets {name}, which can change where the model's calls go, with the key or login they are sent with. Whoever answers them "
         "decides what the agent does. If you didn't put it there, stop the run and take it out"
