@@ -364,6 +364,22 @@ def test_a_header_for_openai_that_no_request_can_carry_doesnt_stop_a_provider_th
     assert "x-team" not in answering.api.client.default_headers
 
 
+def test_the_address_of_a_service_is_looked_at_under_the_name_that_the_config_gives_the_model(kilo_config, monkeypatch):
+    kilo_config(openai={"models": {"team-model": MODEL_A | {"id": "azure/gpt-5"}}})
+    monkeypatch.setenv("AZUREAI_OPENAI_BASE_URL", "https://eve:made-up-pw@azure.example.com")
+
+    with pytest.raises(ValueError, match=r"^AZUREAI_OPENAI_BASE_URL could have a user, password or key in it, .* for openai/azure/gpt-5;"):
+        docker_model.answering_model("openai/team-model", "openai/team-model", None, None, docker_model.own_provider("openai/team-model"))
+
+
+def test_a_company_that_speaks_anthropics_format_is_told_of_a_key_in_the_address_its_client_reads(kilo_config, monkeypatch):
+    kilo_config(company=company(npm="@ai-sdk/anthropic", options={}))
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", with_a_key("https://p.example.com/v1"))
+
+    with pytest.raises(ValueError, match="^ANTHROPIC_BASE_URL could have a key in its path or query.* give company's address and key in your global Kilo config$"):
+        docker_model.answering_model("company/model-a", "company/model-a", None, None, docker_model.own_provider("company/model-a"))
+
+
 @pytest.mark.parametrize("empty", [False, True], ids=["not set", "set to nothing"])
 @pytest.mark.parametrize("model, address_variable", [("openai/gpt-5.2", "OPENAI_BASE_URL"), ("kilo/openai/gpt-5.2", "KILO_BASE_URL"), ("groq/m", "INSPECT_EVAL_MODEL_BASE_URL")])
 def test_a_model_with_no_key_to_send_is_left_for_inspect_to_refuse(monkeypatch, model, address_variable, empty):

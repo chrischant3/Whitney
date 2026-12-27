@@ -1264,6 +1264,19 @@ def test_install_keeps_settings_without_hooks_and_entries_it_doesnt_understand(p
     assert json.loads((project / ".claude" / "settings.local.json").read_text())["hooks"]["Stop"][0] == "not an entry"
 
 
+def test_install_and_uninstall_keep_settings_in_any_language_whatever_the_locale(project, ascii_locale):
+    path = project / watch.SETTINGS_FILE
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('{"permissions": {"allow": ["Bash(echo café)"]}}', encoding="utf-8")
+
+    watch.install(project, python="/usr/bin/python3")
+    kept = json.loads(path.read_text(encoding="utf-8"))
+    watch.uninstall(project)
+
+    assert kept["permissions"] == {"allow": ["Bash(echo café)"]} and kept["hooks"]
+    assert json.loads(path.read_text(encoding="utf-8"))["permissions"] == {"allow": ["Bash(echo café)"]}
+
+
 def test_uninstall_of_settings_without_hooks_does_nothing(project):
     (project / ".claude").mkdir()
     (project / ".claude" / "settings.local.json").write_text('{"permissions": {}}')

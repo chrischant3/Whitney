@@ -294,16 +294,17 @@ and `_walk_files`, as in `not_staged_reason` above. In `evidence.run_secrets`, o
 `--base-url` and its `baseURL` (five): `provider_secrets` takes the first for a provider's id and
 finds a login in any address, whatever its setting is called. In `docker_model`, `None` for `()` in
 `_refuse_a_service_address_that_would_show`, both false where they are read, `userinfo=None` for
-`b""` in `_leave_keys_out`, which httpx takes for none as well, and `own` as `None` in
-`_default_key`, where a provider of the user's own has no key, address or header, so no variable
-that Inspect reads. And `rpartition` for `partition` in `kilo_models.asked_in_responses`, on a name
-that always has one slash there. Two more survive and are not equivalent: `stacklevel=3`, or none,
-for the warning in `targets.build_agent`, which change the line of code that Python prints beside
-it. mutmut calls each function through one of its own, so the line differs in its runs, and a test
-of it would fail there on unchanged code. Five explained above went the same day: tests now catch
-`encoding=None` in `watch.load_rules`, `rule_missing` and `env_secrets` (and `encoding` left out
-there), with a locale of their own, and `Repo.fingerprint` without `--format`, which stops at a
-branch whose commit has gone.
+`b""` in `_leave_keys_out`, which httpx takes for none as well, `own` as `None` in `_default_key`,
+or not passed to it, and in the variable `answering_model` compares the key with (four), where a
+provider of the user's own has no key, address or header, so no variable that Inspect reads, and
+`"XXXX"` for `""` there, a variable that nobody sets. And `rpartition` for `partition` in
+`kilo_models.asked_in_responses`, on a name that always has one slash there. Two more survive and
+are not equivalent: `stacklevel=3`, or none, for the warning in `targets.build_agent`, which change
+the line of code that Python prints beside it. mutmut calls each function through one of its own, so
+the line differs in its runs, and a test of it would fail there on unchanged code. Six explained
+above went the same day: tests now catch `encoding=None` in `watch.load_rules`, `rule_missing`,
+`_settings` and `env_secrets` (and `encoding` left out there), with a locale of their own, and
+`Repo.fingerprint` without `--format`, which stops at a branch whose commit has gone.
 
 ## Not covered, on purpose
 
