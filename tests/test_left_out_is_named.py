@@ -248,7 +248,7 @@ def test_a_config_keeps_its_rules_when_a_file_it_names_is_left_out(project):
     (project / "SKILL.md").write_text("---js\n")  # copied at first, then left out for its frontmatter
     login, style, folder = "{file:./credentials.json}", "{file:./style.md}", ".kilo/kilo.json"
     config = {
-        "username": login, "permission": {"bash": "deny", "edit": {f"{login}/**": "ask", "*": "deny"}},
+        "username": login, "permission": {"bash": "deny", "edit": {"*": "deny"}},  # a permission rule naming the file is its own test, below (stops the run)
         "command": {"tidy": {"template": f"Tidy {login}", "description": "Tidies"}}, "watcher": {"ignore": ["docs/**", login]},
         "agent": {"a": {"prompt": f"{style} {login}", "description": style, "options": {"stop": [["{file:x.md}"]]}}, "b": {"prompt": "{file:gone.md}", "description": "{file:SKILL.md}"}},
     }  # fmt: skip
@@ -264,7 +264,7 @@ def test_a_config_keeps_its_rules_when_a_file_it_names_is_left_out(project):
     assert staged.keys() == {"CLAUDE.md", "kilo.jsonc", folder, "style.md"}
     left_out = [
         ".kilo/kilo.json: agent.c.prompt", "kilo.jsonc: agent.a.options.stop", "kilo.jsonc: agent.a.prompt", "kilo.jsonc: agent.b.description",
-        "kilo.jsonc: command.tidy.template", "kilo.jsonc: permission.edit.{file:./credentials.json}/**", "kilo.jsonc: username", "kilo.jsonc: watcher.ignore",
+        "kilo.jsonc: command.tidy.template", "kilo.jsonc: username", "kilo.jsonc: watcher.ignore",
     ]  # fmt: skip
     reasons = files_not_staged_reasons("kilo", project)
     assert "isn't YAML or JSON" in reasons.pop("SKILL.md")
@@ -385,6 +385,7 @@ def test_the_warning_names_the_file_and_the_setting_and_says_what_to_change(proj
     ({"mcp": {"a": {"type": "local", "command": ["x"], "environment": {"KEY": "{env:A}"}}}}, ['{env:A} in "mcp"']),
     ({"mcp": {"a": {**REMOTE, "oauth": {"clientSecret": "{env:A}"}}}}, ['{env:A} in "mcp"']), ({"mcp": {"headers": {"url": "{env:A}"}}}, ['{env:A} in "mcp"']),
     ({"mcp": {"a": "{env:A}", "b": REMOTE}}, ['{env:A} in "mcp"']), ({"mcp": "{env:A}"}, ['"mcp" (not an object)', '{env:A} in "mcp"']),
+    ({"mcp": {"servers": {"headers": {"x": "{env:A}"}}}}, ['{env:A} in "mcp"']),  # a server named "headers" under the group, not a header on the group
     ({"provider": {"a": {"options": {"headers": {"X": "{env:A}"}}}}}, ['{env:A} in "provider"']),
     ({"provider": {"a": "{env:B}", "b": "{env:A}", "c": "{env:A}"}, "model": "{env:C}"}, ['{env:A} in "provider"', '{env:B} in "provider"', '{env:C} in "model"']),
     ({"provider": {"a": "{env:A\nB\ud800}"}}, ['{env:A B?} in "provider"']),  # half a character, which a log can't hold
@@ -474,3 +475,182 @@ def test_each_config_a_run_stages_has_a_warning_of_its_own(project):
     named = [said.split("'s ")[1].split(",")[0] for said in ignored_by_kilo("kilo", project)]
     assert named == ["kilo.jsonc", ".kilo/kilo.json", ".kilocode/kilo.json"]
     assert len(ignored_by_kilo("kilo", project, evals_path=project / ".kilo")) == 2
+
+
+# --- B2: Kilo drops only the one MCP server whose header holds a reference, and keeps the rest ---
+
+@pytest.mark.parametrize("config", [
+    {"mcp": {"a": {**REMOTE, "url": "https://{env:X}.example", "headers": {"A": "Bearer {env:X}"}}}},
+    {"mcp": {"a": {"type": "local", "command": ["/x"], "environment": {"K": "{env:X}"}, "headers": {"A": "{env:X}"}}}},
+    {"mcp": {"servers": {"m": {**REMOTE, "url": "https://{env:X}.example", "headers": {"A": "{env:X}"}}}}},
+    {"mcp": {"a": {**REMOTE, "headers": {"A": "{file:/etc/key}"}}, "b": REMOTE}},
+])  # fmt: skip
+def test_a_reference_in_a_header_drops_only_that_server_so_the_config_is_kept(project, config):
+    assert because_of(project, config) == []
+
+
+@pytest.mark.parametrize("headers, found", [
+    ("Bearer {env:X}", ['{env:X} in "mcp"']), (["Bearer {env:X}"], ['{env:X} in "mcp"']),
+    ({"A": {"b": "{env:X}"}}, ['{env:X} in "mcp"']), ({"A": "{env:Y"}, ['{env:Y} in "mcp"']),
+])  # fmt: skip
+def test_a_header_kilo_cant_read_leaves_the_reference_so_the_config_is_flagged(project, headers, found):
+    # Kilo ignores the whole config for these header shapes; the reference is not swallowed, so Whitney still warns.
+    assert because_of(project, {"mcp": {"a": {**REMOTE, "headers": headers}}}) == found
+
+
+def test_a_bare_tilde_or_tilde_name_is_a_literal_path_only_tilde_slash_is_home(project, monkeypatch):
+    from whitney.project_files import _where_kilo_looks
+
+    home = os.path.expanduser("~")
+    assert _where_kilo_looks("kilo.jsonc", "~/x") == f"{home}/x"
+    assert _where_kilo_looks("kilo.jsonc", "~") == "~"
+    assert _where_kilo_looks("kilo.jsonc", "~name/x") == "~name/x"
+
+
+def test_kilo_reads_a_bare_tilde_file_in_the_project_so_the_config_is_kept(project, monkeypatch):
+    monkeypatch.setenv("HOME", str(project.parent))
+    (project / "~").write_text("rules")
+    assert because_of(project, {"provider": {"a": "{file:~}"}}) == []
+
+
+# --- A1: a setting shaped another tool's way has Kilo ignore the whole config, so Whitney warns ---
+
+@pytest.mark.parametrize("config, found", [
+    ({"mcp": {"github": {"command": "npx", "args": ["-y", "@x/server"]}}}, ['"mcp" (a server "github" Kilo can\'t read)']),
+    ({"mcp": {"github": {"type": "stdio", "command": ["npx"]}}}, ['"mcp" (a server "github" Kilo can\'t read)']),
+    ({"mcp": {"github": {"type": "local", "command": "npx -y x"}}}, ['"mcp" (a server "github" Kilo can\'t read)']),
+    ({"mcp": {"docs": {"type": "http", "url": "https://x.example/mcp"}}}, ['"mcp" (a server "docs" Kilo can\'t read)']),
+    ({"mcp": {"docs": {"type": "sse", "url": "https://x.example/mcp"}}}, ['"mcp" (a server "docs" Kilo can\'t read)']),
+    ({"mcp": {"docs": {"url": "https://x.example/mcp"}}}, ['"mcp" (a server "docs" Kilo can\'t read)']),
+    ({"plugin": "@x/plugin"}, ['"plugin" (not a list of strings)']),
+    ({"plugin": [1]}, ['"plugin" (not a list of strings)']),
+    ({"disabled_providers": "openai"}, ['"disabled_providers" (not an array)']),
+    ({"enabled_providers": "openai"}, ['"enabled_providers" (not an array)']),
+    ({"formatter": {"p": {"command": "prettier --write $FILE", "extensions": [".ts"]}}}, ['"formatter" (a command Kilo can\'t read)']),
+    ({"lsp": {"p": {"command": "pyright", "extensions": [".py"]}}}, ['"lsp" (a command Kilo can\'t read)']),
+    ({"provider": {"openai": {"models": ["gpt-5"]}}}, ['"provider" (the "openai" models are not an object)']),
+    ({"mcp": {"servers": {"s1": {"type": "weird"}}}}, ['"mcp" (a server "s1" Kilo can\'t read)']),  # a server under the nested `servers` group
+    ({"mcp": {"s1": {"enabled": True, "junk": 1}}}, ['"mcp" (a server "s1" Kilo can\'t read)']),  # `enabled` is a bool but there are other keys
+])  # fmt: skip
+def test_a_setting_of_another_tools_shape_has_kilo_ignore_the_config(project, config, found):
+    assert because_of(project, config) == found
+
+
+@pytest.mark.parametrize("config", [
+    {"mcp": {"a": {"enabled": False}}}, {"mcp": {"a": REMOTE}}, {"mcp": {"a": {"type": "local", "command": ["npx", "-y", "x"]}}},
+    {"plugin": ["@x/plugin"]}, {"disabled_providers": ["openai"]}, {"enabled_providers": []},
+    {"formatter": {"p": {"command": ["prettier"], "extensions": [".ts"]}}}, {"provider": {"openai": {"models": {"gpt-5": {}}}}},
+    {"formatter": {"p": {"extensions": [".ts"]}}}, {"provider": {"openai": {}}},
+])  # fmt: skip
+def test_a_setting_of_a_shape_kilo_reads_stops_nothing(project, config):
+    assert because_of(project, config) == []
+
+
+@pytest.mark.parametrize("config, found", [
+    ({"mcp": {"a": {"url": "{env:X}"}}}, ['{env:X} in "mcp"']),  # a server with no type is a shape Kilo can't read
+    ({"plugin": "{env:X}"}, ['{env:X} in "plugin"']),  # a string, not a list of strings
+    ({"provider": {"openai": {"models": "{env:X}"}}}, ['{env:X} in "provider"']),  # the models are not an object
+])  # fmt: skip
+def test_a_shape_warning_is_not_added_when_the_same_setting_already_has_a_reason(project, config, found):
+    # The setting is a shape Kilo can't read, but the reference is the one reason reported; the shape isn't piled on.
+    assert because_of(project, config) == found
+
+
+def test_a_shape_warning_still_lands_when_another_setting_holds_the_reference(project):
+    # The reference is in "foo"; "plugin" has a shape problem of its own, so both reasons are reported.
+    assert because_of(project, {"foo": "{env:A}", "plugin": 5}) == ['"plugin" (not a list of strings)', '{env:A} in "foo"']
+
+
+# --- A2: opencode configs and .kilocodeignore are named as Not Staged, since a run doesn't take their rules ---
+
+OPENCODE = "Kilo also takes permission rules from it, which a run doesn't have"
+
+
+@pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc", ".kilo/opencode.json", ".kilocode/opencode.jsonc", ".kilocodeignore"])
+def test_a_config_kilo_reads_but_a_run_doesnt_stage_is_named(project, name):
+    (project / name).parent.mkdir(exist_ok=True)
+    (project / name).write_text("secrets/\n")
+
+    assert name in files_not_staged("kilo", project)
+    assert files_not_staged_reasons("kilo", project)[name] == OPENCODE
+
+
+def test_an_opencode_config_the_main_config_also_names_keeps_its_own_reason(project):
+    (project / "opencode.json").write_text("{}")
+    with_prompt(project, "./opencode.json")
+
+    assert files_not_staged_reasons("kilo", project)["opencode.json"] == SETTINGS
+    assert files_not_staged("kilo", project).count("opencode.json") == 1
+
+
+def test_an_opencode_config_inside_the_evals_folder_is_not_named(project):
+    (project / "opencode.json").write_text("{}")  # at the project root: named
+    (project / ".kilo").mkdir()
+    (project / ".kilo" / "opencode.json").write_text("{}")  # a run's own config inside the evals folder, not the project's
+
+    named = files_not_staged("kilo", project, evals_path=project / ".kilo")
+    assert "opencode.json" in named and ".kilo/opencode.json" not in named
+
+
+# --- A3: a {file:path} in the text of an agent/command/mode/skill file is named when the run leaves it empty ---
+
+MD_REFERENCE = "an agent, command, mode or skill file names it with {file:...}, so Kilo would read its text but a run leaves it empty"
+
+
+def test_a_file_an_agent_file_names_in_its_text_is_named_as_not_staged(project):
+    put(project, ".kilo/rules.md", ".kilo/skip.md", ".kilo/agents/helper.md", ".kilo/agents/sub.md")
+    (project / ".kilo/agents/helper.md").write_text("Follow {file:../rules.md} and {file:sub.md}. Keep ${file:../skip.md} literal.")
+
+    staged = load_project_files_for("kilo", project)
+    assert ".kilo/agents/helper.md" in staged and ".kilo/rules.md" not in staged
+
+    reasons = files_not_staged_reasons("kilo", project)
+    assert reasons.get(".kilo/rules.md") == MD_REFERENCE  # named: not staged, text missing from the run
+    assert ".kilo/skip.md" not in reasons  # the $ before it is Kilo's escape, so it isn't named
+    assert ".kilo/agents/sub.md" not in reasons  # a reference to a staged file is fine
+
+
+def test_a_file_named_in_a_file_that_is_not_an_agent_file_is_not_scanned(project):
+    put(project, ".kilo/rules/one.md", ".kilo/secret.md")
+    (project / ".kilo/rules/one.md").write_text("See {file:../secret.md}")  # a rules file, not an agent/command/mode/skill
+
+    staged = load_project_files_for("kilo", project)
+    assert ".kilo/rules/one.md" in staged  # it is staged, but Kilo doesn't fill in {file:...} in it, so a run doesn't either
+    assert ".kilo/secret.md" not in files_not_staged_reasons("kilo", project)
+
+
+# --- B1: a permission rule naming an unstaged file stops the run rather than silently dropping the rule ---
+
+def test_a_permission_rule_naming_an_unstaged_file_stops_the_run(project):
+    put(project, "credentials.json")  # a secret: Kilo reads it in the real project, a run can't stage it
+    (project / "kilo.jsonc").write_text(json.dumps({"permission": {"edit": {"{file:./credentials.json}/**": "ask", "*": "deny"}}}))
+
+    with pytest.raises(ValueError) as raised:
+        load_project_files_for("kilo", project)
+    message = str(raised.value)
+    assert "a `permission` rule" in message and "a run would drop that rule" in message
+    assert message.endswith("Write the value out, or stage the file")
+
+
+def test_an_agents_permission_rule_naming_an_unstaged_file_stops_the_run(project):
+    put(project, "credentials.json")
+    (project / "kilo.jsonc").write_text(json.dumps({"agent": {"a": {"permission": {"read": {"{file:./credentials.json}": "deny"}}}}}))
+
+    with pytest.raises(ValueError, match="permission"):
+        load_project_files_for("kilo", project)
+
+
+def test_a_permission_rule_naming_a_file_kilo_cant_read_either_stays_and_warns(project):
+    # The file isn't there, so Kilo ignores the config in the real project too; the run shows what the team has. No stop; the warning covers it.
+    config = {"permission": {"edit": {"{file:./gone.json}/**": "deny"}}}
+
+    assert staged_config(project, config) == config
+    assert because_of(project, config) == ['{file:./gone.json} in "permission"']
+
+
+def test_a_permission_rule_naming_a_staged_file_does_not_stop_the_run(project):
+    put(project, "root.txt")  # a plain file, staged, so the rule holds in the run unchanged
+    config = {"permission": {"external_directory": {"{file:./root.txt}/**": "deny"}}}
+
+    assert staged_config(project, config) == config
+    assert files_not_staged("kilo", project) == []

@@ -94,6 +94,9 @@ UNKNOWN_SETTING_REASON = "left out of the staged config: it isn't a setting that
 TURNED_OFF_REASON = "off in a local run: it has Kilo start programs from the project's folders without asking"
 # Kilo 7.10.0 also takes the settings in these (`kilo debug config`). Whitney stages neither from a project, so only a fixture can bring one.
 OPENCODE_CONFIG_PATHS = tuple(f"{folder}opencode.{ending}" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)) for ending in ("jsonc", "json"))
+# Kilo reads these too and takes permission rules from them, which a run doesn't stage, so each present one is named as left out.
+KILOCODEIGNORE = ".kilocodeignore"
+OPENCODE_REASON = "Kilo also takes permission rules from it, which a run doesn't have"
 # Kilo 7.8.28 and 7.11.3 also read a config.json in these folders, but use only these settings of it (seen 2026-12-26). It is an ordinary name
 # for a file of the project's own, so one without them is a file like any other.
 PLAIN_CONFIG_PATHS = tuple(f"{folder}config.json" for folder in ("", *(f"{name}/" for name in KILO_CONFIG_DIRS)))
@@ -115,6 +118,9 @@ FRONTMATTER_REASON = (
     "the language after its opening `---` isn't YAML or JSON, so Kilo could run its frontmatter as code on the machine running the eval"
 )
 NAMES_AN_UNSTAGED_FILE_REASON = "left out of the staged config: it names a file that isn't staged, for which Kilo would ignore the whole config"
+# An agent, command, mode or skill file (FRONTMATTER_FILE) can hold {file:path} in its text, which Kilo fills in with the file's text
+# before the model sees it; a run scans only JSON configs today, so the referenced file is named as left out rather than staged.
+UNSTAGED_MD_REFERENCE_REASON = "an agent, command, mode or skill file names it with {file:...}, so Kilo would read its text but a run leaves it empty"
 OTHER_SETTING_REASON = (
     "the Kilo config names it in a setting other than a prompt, template or description, so it can hold a key or a login, "
     "and a staged file is copied into the run's log"
@@ -132,6 +138,8 @@ REFERENCE_START = re.compile(r"\{(?:env|file):")
 VARIABLE = re.compile(r"\{env:([^}]*)\}")
 VARIABLE_START = re.compile(r"\{env:(\w*)")
 FILE_PATH = re.compile(r"\{file:([^}]*)")
+# A {file:path} in the text of an agent/command/mode/skill file. A $ before it is Kilo's escape, so it isn't filled in (7.10.0).
+MD_FILE_REFERENCE = re.compile(r"(?<!\$)\{file:([^}]*)\}")
 ESCAPED_IN_JSON = re.compile(r'["\\\x00-\x1f\ud800-\udfff]')  # what Kilo writes with an escape as it turns a config back into JSON, before it fills it in
 FILLED_IN = re.compile(r"\{(env|file):([^}]+)")  # what Kilo fills in, or refuses, in a project's config; {env:} is only text to it
 TEXT_SETTINGS = ("prompt", "system", "template", "description")  # of an agent, a mode or a command: words for the model, so not a key
@@ -417,8 +425,22 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
     # A setting that names one Kilo can't read in the project itself stays: Kilo ignores the config there, and so it does in the run.
     unstaged = {name for name in named_files.keys() - files.keys() if _kilo_reads(root, name)}
     for relative, config in configs.items():
+        _refuse_a_permission_that_names_an_unstaged_file(relative, config, unstaged)
         left_out += [(f"{relative}: {name}", NAMES_AN_UNSTAGED_FILE_REASON) for name in _strip_files_named(relative, config, unstaged)]
         files[relative] = json.dumps(config, indent=2)
+
+    # Kilo also takes rules from opencode configs and .kilocodeignore, which a run doesn't stage, so name each present one not named already.
+    named = {name for name, _ in left_out}
+    for relative in (*OPENCODE_CONFIG_PATHS, KILOCODEIGNORE):
+        if relative not in named and _is_present(root / relative) and not _under(root / relative, evals):
+            left_out.append((relative, OPENCODE_REASON))
+            named.add(relative)
+    # A {file:path} in the text of an agent/command/mode/skill file is filled in by Kilo but empty in a run, so name each unstaged one.
+    for relative, text in sorted(files.items()):
+        for referenced in _md_file_references(relative, text) if FRONTMATTER_FILE.fullmatch(relative) else ():
+            if referenced not in named and referenced not in files and _kilo_reads(root, referenced):
+                left_out.append((referenced, UNSTAGED_MD_REFERENCE_REASON))
+                named.add(referenced)
     return files, sorted(set(left_out))
 
 
@@ -435,7 +457,47 @@ def _where_kilo_looks(config: str, path: str) -> str:
     7.8.27 and 7.10.0, 2026-12-27).
     """
     path = ESCAPED_IN_JSON.sub(lambda found: json.dumps(found[0])[1:-1], path)
-    return posixpath.join(posixpath.dirname(config), os.path.expanduser(path))
+    return posixpath.join(posixpath.dirname(config), _expand_user(path))
+
+
+def _expand_user(path: str) -> str:
+    """`path` with a leading `~/` made the home folder, as Kilo does it. A bare `~`, or a `~name`, is a literal path to Kilo (7.8.27 and 7.10.0, 2026-12-27)."""
+    return os.path.expanduser(path) if path.startswith("~/") else path
+
+
+def _md_file_references(relative: str, text: str) -> list[str]:
+    """Each project-relative path a {file:path} in the text of the file `relative` names, resolved from its own folder (MD_FILE_REFERENCE)."""
+    folder = posixpath.dirname(relative)
+    return [posixpath.normpath(posixpath.join(folder, _expand_user(path))) for path in MD_FILE_REFERENCE.findall(text)]
+
+
+def _refuse_a_permission_that_names_an_unstaged_file(relative: str, config: dict, unstaged: set[str]) -> None:
+    """Stop the run if a `permission` rule of the Kilo config `relative` names an `unstaged` file with {file:path}.
+
+    Stripping it would drop a deny or ask rule that Kilo keeps in the real project, since Kilo reads the file there, so the run would
+    let the agent do more than the project allows. A {file:path} Kilo can't read in the project either isn't in `unstaged`, so the
+    rule stays and the "Kilo ignores the config" warning covers it, as before. This mirrors the stop for a {file:...} in `skills`.
+
+    Raises:
+        ValueError: a permission rule, the config's own or an agent's (_permission_blocks), names a file in `unstaged`.
+    """
+    for block in _permission_blocks(config):
+        if not unstaged.isdisjoint(name for name, _ in _files_named(relative, block)):
+            raise ValueError(
+                f"{relative} names a file that isn't staged with {{file:...}} in a `permission` rule, which Kilo reads in the real "
+                "project; a run would drop that rule and let the agent do more than the project allows. Write the value out, or stage the file"
+            )
+
+
+def _permission_blocks(config: dict) -> list[dict]:
+    """The permission blocks of a Kilo config: its own, and each agent's, mode's or command's own (AGENT_SECTIONS)."""
+    blocks = [config[KILO_PERMISSION]] if isinstance(config.get(KILO_PERMISSION), dict) else []
+    for section in AGENT_SECTIONS:
+        entries = config.get(section)
+        for entry in entries.values() if isinstance(entries, dict) else ():
+            if isinstance(entry, dict) and isinstance(entry.get(KILO_PERMISSION), dict):
+                blocks.append(entry[KILO_PERMISSION])
+    return blocks
 
 
 def _strip_files_named(relative: str, settings: dict, files: set[str], within: str = "") -> list[str]:
@@ -1448,9 +1510,10 @@ def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
 def ignored_by_kilo(target: str, project_dir: Path, *, evals_path: Path | None = None) -> list[str]:
     """What to say of each Kilo config of a project that its loader stages and Kilo itself ignores as a whole, its permission rules included.
 
-    Kilo does so for an {env:NAME}, or a {file:path} it can't use, anywhere but in a comment or an MCP server's `headers`, and for a
-    setting of the wrong type, of which only LEFT_OUT_OBJECTS are looked at (docs/load-order.md). The staged copy has some of those
-    settings left out, so the config's rules can hold in a run only.
+    Kilo does so for an {env:NAME}, or a {file:path} it can't use, anywhere but in a comment or an MCP server's `headers` (a header
+    holding one drops only that one server, not the config); for a setting of the wrong type, of which only LEFT_OUT_OBJECTS are
+    looked at; and for a setting shaped another tool's way, which _shapes_kilo_cannot_read names (docs/load-order.md). The staged copy
+    has some of those settings left out, so the config's rules can hold in a run only.
     Give it a project the loader takes: one it refuses can raise anything here.
     """
     root, said = _project_root(project_dir), []
@@ -1458,15 +1521,13 @@ def ignored_by_kilo(target: str, project_dir: Path, *, evals_path: Path | None =
         if not _is_kilo_file(root, name, _evals_folder(evals_path)):
             continue
         config = parse_jsonc(_read_text(root / name))
-        servers = config.get("mcp")
-        for server in servers.values() if isinstance(servers, dict) else ():
-            if isinstance(server, dict):
-                server.pop("headers", None)
+        _drop_servers_with_a_reference_in_a_header(config.get("mcp"))
         found = {
             f'{{{kind}:{value}}} in "{key}"' for key, setting in config.items() for texts in keys_and_strings(setting) for text in texts
             for kind, value in FILLED_IN.findall(text) if kind == "env" or not _kilo_reads(root, _where_kilo_looks(name, value))
         }  # fmt: skip
         found |= {f'"{key}" (not an object)' for key in LEFT_OUT_OBJECTS if not isinstance(config.get(key, {}), dict)}
+        found |= {message for key, message in _shapes_kilo_cannot_read(config) if not _already_named_as_ignored(found, key)}
         if found:
             said.append(one_line(
                 f"Kilo ignores the whole of this project's {name}, its permission rules included, because of {', '.join(sorted(found))} "
@@ -1474,6 +1535,84 @@ def ignored_by_kilo(target: str, project_dir: Path, *, evals_path: Path | None =
                 "Correct that setting, or move it to your global Kilo config if it needs the {env:...} or {file:...}"
             ))
     return said
+
+
+def _drop_servers_with_a_reference_in_a_header(mcp: object) -> None:
+    """Remove each MCP server whose `headers` holds a closed {env:...} or {file:...}: Kilo drops only that one server and keeps the rest of the config.
+
+    Servers live both directly under `mcp` and under a nested `mcp.servers`; `servers` there is the group, not a server.
+    """
+    if not isinstance(mcp, dict):
+        return
+    nested = mcp.get("servers")
+    groups = [(mcp, [name for name in list(mcp) if name != "servers"])]
+    if isinstance(nested, dict):
+        groups.append((nested, list(nested)))
+    for group, names in groups:
+        for name in names:
+            if isinstance(group[name], dict) and _header_holds_a_reference(group[name].get("headers")):
+                del group[name]
+
+
+def _header_holds_a_reference(headers: object) -> bool:
+    """True if an MCP server's `headers` has a name or a string value with a closed {env:...} or {file:...} (REFERENCE)."""
+    return isinstance(headers, dict) and any(
+        isinstance(text, str) and REFERENCE.search(text) for name, value in headers.items() for text in (name, value)
+    )
+
+
+def _already_named_as_ignored(found: set[str], key: str) -> bool:
+    """True if `found` already gives a reason Kilo ignores the config for the setting `key`, so its shape isn't piled on as well."""
+    return any(f'in "{key}"' in item or item == f'"{key}" (not an object)' for item in found)
+
+
+def _shapes_kilo_cannot_read(config: dict) -> set[tuple[str, str]]:
+    """Each (setting, reason) for a setting shaped the way another tool writes it, which has Kilo ignore the whole config (docs/load-order.md).
+
+    An `mcp` server must be a local one with a `command` list, a remote one with a string `url`, or just an `{enabled: ...}` flag.
+    `plugin` must be a list of strings; `enabled_providers` and `disabled_providers` must be arrays; a `formatter` or `lsp` entry's
+    `command` must be an array; and a provider's `models` must be an object.
+    """
+    found = set()
+    mcp = config.get("mcp")
+    if isinstance(mcp, dict):
+        for name, server in _mcp_servers(mcp):
+            if isinstance(server, dict) and not _mcp_server_ok(server):
+                found.add(("mcp", f'"mcp" (a server "{name}" Kilo can\'t read)'))
+    plugin = config.get("plugin")
+    if plugin is not None and not (isinstance(plugin, list) and all(isinstance(part, str) for part in plugin)):
+        found.add(("plugin", '"plugin" (not a list of strings)'))
+    for key in ("enabled_providers", "disabled_providers"):
+        if key in config and not isinstance(config[key], list):
+            found.add((key, f'"{key}" (not an array)'))
+    providers = config.get("provider")
+    for provider_name, entry in providers.items() if isinstance(providers, dict) else ():
+        if isinstance(entry, dict) and "models" in entry and not isinstance(entry["models"], dict):
+            found.add(("provider", f'"provider" (the "{provider_name}" models are not an object)'))
+    for key in COMMAND_CONFIG_KEYS:
+        section = config.get(key)
+        for entry in section.values() if isinstance(section, dict) else ():
+            if isinstance(entry, dict) and "command" in entry and not isinstance(entry["command"], list):
+                found.add((key, f'"{key}" (a command Kilo can\'t read)'))
+    return found
+
+
+def _mcp_servers(mcp: dict) -> list[tuple[str, object]]:
+    """Each (name, server) Kilo reads from an `mcp` setting: the entries of `mcp` itself, bar a nested `servers` group, and that group's own."""
+    servers = [(name, server) for name, server in mcp.items() if name != "servers"]
+    nested = mcp.get("servers")
+    return servers + list(nested.items()) if isinstance(nested, dict) else servers
+
+
+def _mcp_server_ok(server: dict) -> bool:
+    """True if `server` is a shape Kilo reads: a local server with a `command` list of strings, a remote one with a string `url`, or just an `{enabled: bool}`."""
+    if set(server) == {"enabled"} and isinstance(server.get("enabled"), bool):
+        return True
+    kind = server.get("type")
+    if kind == "local":
+        command = server.get("command")
+        return isinstance(command, list) and all(isinstance(part, str) for part in command)
+    return isinstance(server.get("url"), str) if kind == "remote" else False
 
 
 def _kilo_reads(root: Path, path: str) -> bool:

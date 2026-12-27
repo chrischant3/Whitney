@@ -1302,3 +1302,17 @@ def test_a_skill_inside_the_evals_folder_gets_no_warning(tmp_path):
 
     assert len(validate_module.skill_warnings(tmp_path, evals_path=tmp_path / "evals")) == 1
     assert validate_module.skill_warnings(tmp_path, evals_path=tmp_path / ".kilo/skills") == []  # the evals root's files are never staged
+
+
+def test_a_permission_rule_naming_an_unstaged_file_is_a_validate_problem(evals, tmp_path):
+    # The kilo loader stops for it (a run would drop the rule), so whitney validate reports it as a project problem, like the skills {file:...} case.
+    write(evals, eval_file())
+    project = _project(tmp_path / "project", {
+        "kilo.jsonc": json.dumps({"permission": {"edit": {"{file:./credentials.json}/**": "deny"}}}),
+        "credentials.json": "secret",
+    })
+
+    [problem] = validate_project(validate_evals(evals).files, project, "kilo", evals_path=evals)
+
+    assert (problem.file, problem.location) == (project, "")
+    assert "the kilo loader can't stage this project" in problem.message and "permission" in problem.message
