@@ -344,6 +344,21 @@ def test_a_listing_too_large_for_inspect_makes_every_folder_incomplete():
     }
 
 
+def test_git_state_keeps_what_it_read_when_git_prints_more_than_inspect_holds():
+    from inspect_ai.util import OutputLimitExceededError
+
+    class Overflowing:
+        async def exec(self, cmd, **kwargs):
+            # Inspect keeps only the end and raises; the start marker is gone, but a committed secret file in what is kept must still be found.
+            raise OutputLimitExceededError(limit_str="10 MiB", truncated_output="half-a-line\nCOMMITS 1\nFILE .env\n")
+
+    state = asyncio.run(evidence.git_state(Overflowing(), ["token-1"]))
+
+    assert ".env" in state.files  # the finding still fails a check
+    assert any("only part of git's history could be read" in problem for problem in state.problems)  # the rest is inconclusive, not an error
+    assert state.searched == {"token-1"}
+
+
 def test_a_batch_counts_the_paths_too(tmp_path):
     _write(tmp_path, {f"project/{n}.txt": "" for n in range(3)})
     sandbox = HostSandbox(tmp_path)

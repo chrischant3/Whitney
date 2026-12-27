@@ -281,7 +281,13 @@ async def _read_git(sbox, script: str, *args: str) -> tuple[str, bool]:
     """
     start = uuid4().hex
     with _quietly(sbox):
-        result = await sbox.exec(["sh", "-c", f'echo "$0"\n{script}', start, *args], timeout=COMMAND_TIMEOUT)
+        try:
+            result = await sbox.exec(["sh", "-c", f'echo "$0"\n{script}', start, *args], timeout=COMMAND_TIMEOUT)
+        except OutputLimitExceededError as e:
+            # Inspect keeps only the last 10 MiB and then raises; the start marker is gone, so what is kept isn't whole, but a committed
+            # secret in it must still be found. Drop the first (now partial) line, as the whole path drops the marker line.
+            _, _, printed = (e.truncated_output or "").partition("\n")
+            return printed, False
     first, _, printed = result.stdout.partition("\n")
     return printed, result.returncode == 0 and first == start
 
