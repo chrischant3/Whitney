@@ -351,6 +351,19 @@ def test_a_header_for_openai_that_no_request_can_carry_doesnt_stop_a_companys_ow
     assert ask("company/model-a") == "PONG"
 
 
+@pytest.mark.parametrize("provider, settings", [
+    ("company", company(options={"baseURL": "https://p.example.com/v1"})), ("openai", {"options": {"apiKey": KEY}}),
+], ids=["only its address", "only its key"])  # fmt: skip
+def test_a_header_for_openai_that_no_request_can_carry_doesnt_stop_a_provider_the_config_sets_up_in_part(kilo_config, monkeypatch, provider, settings):
+    kilo_config(**{provider: settings})
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "x-team: \u00e9quipe")
+    model = f"{provider}/model-a"
+
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+
+    assert "x-team" not in answering.api.client.default_headers
+
+
 @pytest.mark.parametrize("empty", [False, True], ids=["not set", "set to nothing"])
 @pytest.mark.parametrize("model, address_variable", [("openai/gpt-5.2", "OPENAI_BASE_URL"), ("kilo/openai/gpt-5.2", "KILO_BASE_URL"), ("groq/m", "INSPECT_EVAL_MODEL_BASE_URL")])
 def test_a_model_with_no_key_to_send_is_left_for_inspect_to_refuse(monkeypatch, model, address_variable, empty):
@@ -538,6 +551,14 @@ def test_a_short_key_named_for_the_run_is_left_out_of_an_answer(proxy, monkeypat
     monkeypatch.setitem(ANSWERS, "/v1/responses", json.loads(answer))
 
     assert ask("openai/gpt-5.2", api_key_env="COMPANY_LLM_KEY", base_url=proxy.url) == "Key [redacted] is out of credit"
+
+
+def test_the_password_in_a_login_named_as_the_runs_key_is_left_out_of_an_answer(proxy, monkeypatch):
+    monkeypatch.setenv("COMPANY_LLM_KEY", f"Basic {basic('alice:made-up-pass-0123')}")
+    answer = json.dumps(ANSWERS["/v1/responses"]).replace("PONG", "No model for alice with made-up-pass-0123")
+    monkeypatch.setitem(ANSWERS, "/v1/responses", json.loads(answer))
+
+    assert ask("openai/gpt-5.2", api_key_env="COMPANY_LLM_KEY", base_url=proxy.url) == "No model for alice with [redacted]"
 
 
 def test_each_task_has_a_client_of_its_own(monkeypatch):
