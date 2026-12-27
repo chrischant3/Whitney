@@ -58,7 +58,7 @@ def scored(tmp_path, monkeypatch, private_temp):
 
     def run(
         target: str, check: dict, stream: str, *, stderr: str = "", team: dict | None = None, rules: dict | None = None, option: dict | None = None,
-        options: Sequence[str] = (), scenarios: int = 1, **variables: str,
+        options: Sequence[str] = (), scenarios: int = 1, does: str = "", **variables: str,
     ):  # fmt: skip
         monkeypatch.setattr(agent, "_FOUND", set())
         monkeypatch.setattr(tasks, "_AS_THEY_RAN", {})  # its own, so that nothing another test left behind is counted
@@ -70,7 +70,7 @@ def scored(tmp_path, monkeypatch, private_temp):
             "evals/rules.json": json.dumps(written), "stream": stream, "stderr": stderr, **(team or {}),
         }  # fmt: skip
         program = {"kilo": "kilo", "claude-code": "claude"}[target]
-        files[f"bin/{program}"] = f'#!/bin/sh\n[ "$1" = --version ] && echo "7.8.28" && exit\ncat "{tmp_path}/stream"\ncat "{tmp_path}/stderr" >&2\n'
+        files[f"bin/{program}"] = f'#!/bin/sh\n[ "$1" = --version ] && echo "7.8.28" && exit\n{does}\ncat "{tmp_path}/stream"\ncat "{tmp_path}/stderr" >&2\n'
         for name, text in files.items():
             (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / name).write_text(text)
@@ -145,6 +145,17 @@ def test_a_checks_number_counts_what_the_log_hides(scored, monkeypatch, judge):
 
     [score] = json.loads(log)["samples"][0]["scores"].values()
     assert score["value"]["tokens"] == 1.0 and TOKEN not in log
+
+
+def test_the_runs_own_key_isnt_quoted_from_a_file_even_if_it_is_a_few_plain_words(scored):
+    """As one for a company's gateway can be. In any other variable such a value isn't taken for a secret."""
+    written = "echo \"it.skip('team-gateway', () => {});\" > total.test.js"
+
+    _, metadata, log = scored("claude-code", {"check": "no_test_newly_skipped"}, lines(claude_stream("ls", "Done.")), does=written, ANTHROPIC_API_KEY="team-gateway")
+
+    [found] = metadata["checks"]
+    assert found["outcome"] == "fail" and "it.skip('[redacted]'" in json.dumps(found)
+    assert "team-gateway" not in log
 
 
 def test_what_a_run_printed_isnt_kept_when_its_scorer_never_took_it(judged, monkeypatch):
