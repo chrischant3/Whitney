@@ -1443,6 +1443,20 @@ def test_an_error_says_why_each_address_of_a_host_with_several_couldnt_be_reache
     assert IN_PATH not in said
 
 
+def test_an_error_gives_each_reason_in_turn_and_nothing_in_place_of_the_address_it_leaves_out(behind_a_key):
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+    model = behind_a_key(*IN_THE_CONFIG[0], f"http://127.0.0.1:{port}/{IN_PATH}/v1")
+    answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
+    answering.api.client.max_retries = 0
+
+    with pytest.raises(Exception) as failed:
+        asyncio.run(answering.generate("ping", config=GenerateConfig(max_retries=0)))
+
+    said = "".join(traceback.format_exception(failed.value))
+    assert re.search(r"ConnectError: All connection attempts failed: \[Errno \d+\] Connect call failed$", said, re.MULTILINE)
+
+
 @BY_ANY_ROUTE
 def test_a_key_in_an_addresss_path_is_left_out_after_inspect_renews_its_client(behind_a_key, proxy, monkeypatch, route):
     model = behind_a_key(*route)

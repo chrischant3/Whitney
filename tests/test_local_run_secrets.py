@@ -7,6 +7,7 @@ could, and the tests read what the run stored for the eval log.
 import asyncio
 import base64
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -114,7 +115,7 @@ def test_a_key_kilo_reads_from_a_file_is_redacted_from_the_record(host):
     assert KEY in evidence.run_secrets("kilo", "local", None)  # which the scorer redacts its own texts of
 
 
-@pytest.mark.parametrize("named", ["{home}/keys/company", "~/keys/company", "../../keys/company", "{{env:KEYS}}/company"])
+@pytest.mark.parametrize("named", ["{home}/keys/company", "~/keys/company", "../../keys/company", "{{env:KEYS}}/company", "{{env:NOT_SET}}{home}/keys/company"])
 def test_a_key_file_is_read_wherever_the_config_says_it_is(host, named):
     (host.home / "keys").mkdir()
     (host.home / "keys" / "company").write_text(KEY)
@@ -128,6 +129,15 @@ def test_a_key_file_is_read_from_the_folder_of_the_config_that_names_it(tmp_path
     (tmp_path / "kilo" / "key").write_text(KEY)
 
     assert KEY in provider_secrets({"provider": {"p": {"options": {"apiKey": "{file:key}"}}}}, {"XDG_CONFIG_HOME": str(tmp_path), "HOME": "/nowhere"})
+
+
+@pytest.mark.parametrize("named", ["~/key", "key"])
+def test_a_key_file_is_read_from_the_home_folder_that_kilo_is_given(tmp_path, named):
+    (tmp_path / ".config" / "kilo").mkdir(parents=True)
+    for folder in (tmp_path, tmp_path / ".config" / "kilo"):
+        (folder / "key").write_text(KEY)
+
+    assert KEY in provider_secrets({"provider": {"p": {"options": {"apiKey": f"{{file:{named}}}"}}}}, {"HOME": str(tmp_path)})
 
 
 def test_a_key_file_inside_a_longer_setting_hides_the_file_and_the_whole(tmp_path):
@@ -169,6 +179,34 @@ def test_a_key_file_in_a_folder_the_user_cant_open_adds_nothing(tmp_path, monkey
 
     monkeypatch.setattr(Path, "is_file", is_file)
     assert provider_secrets({"provider": {"p": {"options": {"custom": "{file:/locked/key}"}}}}, {"HOME": str(tmp_path)}) == []
+
+
+@pytest.mark.parametrize("cant_be_opened", [False, True], ids=["not there", "in a folder the user can't open"])
+def test_a_setting_that_names_two_files_is_hidden_with_the_one_that_can_be_read(tmp_path, monkeypatch, cant_be_opened):
+    is_file = Path.is_file
+
+    def refused(path):  # as Python 3.11 and 3.12 do, even for root
+        if path.name == "missing":
+            raise PermissionError(13, "Permission denied", str(path))
+        return is_file(path)
+
+    if cant_be_opened:
+        monkeypatch.setattr(Path, "is_file", refused)
+    (tmp_path / "end").write_text("0123")
+    setting = f"made-up-{{file:{tmp_path}/missing}}{{file:{tmp_path}/end}}"
+
+    secrets = provider_secrets({"provider": {"p": {"options": {"custom": setting}}}}, {"HOME": str(tmp_path)})
+
+    assert redact("sent made-up-0123", secrets) == "sent [redacted]"
+
+
+def test_the_record_still_says_which_config_file_the_agent_read(host):
+    host.providers(company={"options": {"apiKey": KEY, "baseURL": "https://llm.example/v1"}})
+    host.harness('echo "read $KILO_CONFIG"')
+
+    record = json.loads(host.run(kilo("company/model-a")))
+
+    assert re.fullmatch(r"read /\S*/kilo-eval-config-\w+/kilo\.json\n", record["events"])
 
 
 # The user's own variables, which the agent's shell can read from Whitney's process
@@ -216,6 +254,7 @@ def test_the_scorers_text_hides_a_secret_the_run_wasnt_given(host, tmp_path):
     ("HTTPS_PROXY", "eve:made-up-0123@proxy.example:8080", True),  # as curl and git take it, with no scheme
     ("WEBHOOK_SECRET", "https://hooks.example/made-up-0123", True),
     ("SORT_KEY", "created_at", False),  # a few plain words
+    ("SORT_KEY", "last_updated_by", False),  # and as long as those can be
     ("DESKTOP_SESSION", "ubuntu-wayland", False),
     ("SHORT_TOKEN", "abc1234", False),
     ("SSH_KEY", "/dev/null", False),  # a path, which a check may need to see
@@ -350,6 +389,11 @@ def test_only_a_projects_settings_are_read_for_secrets():
     rule = json.dumps({"permissions": {"deny": ["Bash(PGPASSWORD=made-up-0123 psql *)"]}, "token": "made-up-0123"})
     assert project_secrets({".claude/settings.json": rule, "AGENTS.md": "---\ntoken: made-up-0123\n", "docs/a.json": '{"token": "made-up-0123"}'}, {}) == []
     assert project_secrets({".kilo/kilo.json": '{"token": "made-up-0123"}', "a.md": "---\n---\ntoken: made-up-4567\n"}, {}) == ["made-up-0123"]
+
+
+@pytest.mark.parametrize("files", [{"kilo.jsonc": '{"token": "team-{env:END}"}'}, {".kilo/agents/a.md": "---\ntoken: team-{env:END}\n---\nText"}], ids=["config", "agent"])
+def test_a_secret_in_a_projects_settings_is_hidden_as_kilo_fills_it_in(files):
+    assert redact("sent team-0123", project_secrets(files, {"END": "0123"})) == "sent [redacted]"
 
 
 @pytest.mark.parametrize("line, secret", [

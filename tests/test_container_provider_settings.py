@@ -19,6 +19,7 @@ LOGINS = [
     "tokenValue", "tokensByTeam", "auth_header", "authorizationValue", "bearerValue", "credentialFile", "cred", "creds", "jwt", "pat",
     "passwordHint", "passphraseText", "passcode", "passwd", "dbpasswd", "pwd", "userPwd", "pass", "smtpPass", "smtppass",
     "cert", "certificate", "signature", "dsn", "connectionString", "connection_string", "sessionId", "cookieJar", "login", "licence", "license",
+    "clientKeyText",
 ]  # fmt: skip
 
 

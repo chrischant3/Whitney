@@ -59,13 +59,17 @@ def test_text_that_only_looks_encoded_is_kept():
     assert redact(printed, [KEY]) == printed
 
 
-@pytest.mark.parametrize("header", ["ApiKey made-up-key-0123456789", "Splunk  made-up-key-0123456789"])
+@pytest.mark.parametrize("header", ["ApiKey made-up-key-0123456789", "Splunk  made-up-key-0123456789", "Bearer made-up-key-0123456789"])
 def test_a_key_is_redacted_without_any_scheme_before_it(header):
     assert redact("401 for key made-up-key-0123456789", [header]) == "401 for key [redacted]"
 
 
 def test_words_after_the_first_in_a_header_that_is_no_key_are_kept():
     assert redact("in eu west 2026, by Data Platform", ["Region eu west 2026", "Team Data Platform"]) == "in eu west 2026, by Data Platform"
+
+
+def test_a_few_plain_words_after_a_scheme_are_kept_on_their_own():
+    assert redact("Data Platform sent Token Data Platform", ["Token Data Platform"]) == "Data Platform sent [redacted]"
 
 
 # The login of a proxy, or of any other URL
