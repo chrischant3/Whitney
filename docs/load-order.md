@@ -128,7 +128,17 @@ With `"skills": {"paths": ["./my-skills", "<a folder outside the project>"]}` in
 
 ### A config that Kilo ignores
 
-Kilo 7.8.28 and 7.11.3 don't take environment variables in a project's config. One with an `{env:NAME}` outside `mcp`, whether the variable is set or not, or with a `{file:path}` that leads outside the project, is ignored as a whole, `permission` rules included, and `kilo run` prints nothing about it. Run offline on 2026-12-26 against a scripted model: a project with `"bash": "deny"` and `"apiKey": "{env:TEAM_KEY}"` under `provider` let the agent run a command. Without the `apiKey` it had no shell. The provider case was run on both versions, the others on 7.8.28 only; 7.10.0 wasn't tried. **What Whitney does:** the loader strips `provider`, and an `allow` rule with a variable, so Kilo reads the staged copy and its rules hold there. The report doesn't say that the project's own file is ignored.
+Kilo 7.8.28, 7.10.0 and 7.11.3 ignore some project configs as a whole, `permission` rules included, and `kilo run` prints nothing about it. Only that file is ignored: a second config and an agent's `.md` file stay in force. It's the same for `kilo.jsonc` and `kilo.json`, at the root and in `.kilo/`.
+
+| In the file | What Kilo does with the file |
+|---|---|
+| `{env:NAME}` anywhere but a remote MCP server's `headers`, whether the variable is set or not. In `mcp` too: a local server's `command` and `environment`, a remote server's `url` | ignores it |
+| `{file:path}` that leads outside the project, or to a file in it that doesn't exist | ignores it |
+| broken JSON, a permission value it doesn't know (`"edit": "never"`), or a value of the wrong type (`"agent": "x"`) | ignores it |
+| `{env:NAME}` or an outside `{file:path}` in a remote MCP server's `headers` | keeps it |
+| `{file:path}` to a file that exists in the project, either reference in a comment, a trailing comma, or a setting it doesn't know | keeps it |
+
+Seen offline on 2026-12-26 and 2026-12-27 with `kilo debug config`, on 7.8.28 and 7.11.3, and for the main cases on 7.10.0. Also run against a scripted model: a project with `"bash": "deny"` and `"apiKey": "{env:TEAM_KEY}"` under `provider` let the agent run a command. Without the `apiKey` it had no shell. To ask Kilo about your own project, run `kilo debug config --print-logs --log-level WARN` in it: it prints `skipped config due to error` with the file's name. **What Whitney does:** the loader strips `provider`, and an `allow` rule with a variable, so Kilo reads the staged copy and its rules hold there. The report doesn't say that the project's own file is ignored.
 
 ### Settings that reach a server, and settings Whitney doesn't know
 
