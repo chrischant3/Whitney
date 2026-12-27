@@ -92,14 +92,15 @@ def test_a_run_that_is_stopped_for_an_old_claude_code_says_why_and_what_to_do(fa
     )
 
 
-def test_a_claude_code_that_never_says_its_version_stops_the_run(fake_claude, monkeypatch):
+def test_a_claude_code_that_never_answers_when_asked_its_version_stops_the_run(fake_claude, monkeypatch):
     monkeypatch.setattr(claude_module, "VERSION_TIMEOUT", 0.2)
     with (fake_claude.bin_dir / "control.sh").open("a") as control:
         control.write('[ "$1" = --version ] && sleep 5\n')
 
-    with pytest.raises(ValueError, match=f"^{re.escape(STOPPED.format('gave no version'))}"):
+    with pytest.raises(ValueError, match="^" + re.escape(STOPPED.format("didn't answer within 0.2 seconds"))) as stopped:
         _prompted(claude_code(MODEL, GRANT, stays_in_project=True))
 
+    assert str(stopped.value).endswith(". See whether it answers in your own shell, then run this again")
     assert not (fake_claude.project / "args.txt").exists()
 
 
