@@ -741,7 +741,7 @@ def _from_files(setting: str, environ: Mapping[str, str]) -> list[str]:
 
 
 def _key_file(path: str, environ: Mapping[str, str]) -> str:
-    """The text of the file at `path`, without the space around it, as Kilo takes it; "" if there is none that can be read."""
+    """The text of the file at `path` as Kilo takes it, less a byte order mark and the space around it; "" if there is none that can be read."""
     home = Path(environ.get("HOME", Path.home()))
     folder = Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / "kilo"
     file = home / path[2:] if path.startswith("~/") else folder / path
@@ -749,7 +749,7 @@ def _key_file(path: str, environ: Mapping[str, str]) -> str:
         if not file.is_file():  # nor is a pipe, which would never end
             return ""
         with file.open("rb") as opened:
-            return opened.read(MAX_KEY_FILE_BYTES).decode(errors="replace").strip()
+            return opened.read(MAX_KEY_FILE_BYTES).decode("utf-8-sig", errors="replace").strip()
     except OSError:
         return ""
 

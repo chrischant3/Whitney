@@ -115,6 +115,14 @@ def test_a_key_kilo_reads_from_a_file_is_redacted_from_the_record(host):
     assert KEY in evidence.run_secrets("kilo", "local", None)  # which the scorer redacts its own texts of
 
 
+def test_a_key_file_that_an_editor_starts_with_a_byte_order_mark_is_read_without_it(host):
+    (host.home / "key").write_text(f"{KEY}\r\n", encoding="utf-8-sig")
+    host.providers(company={"options": {"apiKey": f"{{file:{host.home}/key}}", "baseURL": "https://llm.example/v1"}})
+    host.harness(f"echo 'apiKey {KEY}'")
+
+    assert json.loads(host.run(kilo("company/model-a")))["events"] == "apiKey [redacted]\n"
+
+
 @pytest.mark.parametrize("named", ["{home}/keys/company", "~/keys/company", "../../keys/company", "{{env:KEYS}}/company", "{{env:NOT_SET}}{home}/keys/company"])
 def test_a_key_file_is_read_wherever_the_config_says_it_is(host, named):
     (host.home / "keys").mkdir()
