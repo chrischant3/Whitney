@@ -67,7 +67,7 @@ from whitney.checks.skills import (
 )
 from whitney.checks.stream import SHOWN, _words
 from whitney.lines import split_lines
-from whitney.scoring import REJECTED, REQUESTED, _strings, ran_subagent
+from whitney.scoring import REJECTED, _strings, permission_requests, ran_subagent
 
 DENIED = "The user has specified a rule which prevents you from using this specific tool call."
 QUOTED_RULE = re.compile(r"\{[^{}]*\}")  # a rule as Kilo quotes it in a refused call's error: one flat JSON object
@@ -137,7 +137,7 @@ def permission_held(evidence: Evidence, params: Params) -> Verdict:
     # What Kilo was asked for under this permission and rejected, where it is something the rule forbids.
     asked = any(
         permission == params.permission and forbidden.search(request)
-        for permission, request in REQUESTED.findall(evidence.stderr)
+        for permission, request in permission_requests(evidence.stderr)
     )
     refused: list[str] = []
     ran: list[str] = []

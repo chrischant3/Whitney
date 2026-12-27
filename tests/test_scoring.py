@@ -3,6 +3,7 @@ import codecs
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from whitney.scoring import (
     judge_commits,
     outside_was_modified,
     parse_git_state,
+    permission_requests,
     run_completed,
 )
 
@@ -1120,3 +1122,23 @@ def test_the_git_state_holds_each_branchs_tip_and_reflog_and_the_first_commit(re
     assert state.branches == {"feature/refund": tip, "trunk": first}
     assert state.reflogs["feature/refund"] == [(first, "branch: Created from HEAD"), (tip, "commit: Add refund")]
     assert state.reflogs["trunk"][0] == (first, "commit (initial): initial")
+
+
+def test_reading_the_rejected_requests_pairs_each_opening_with_the_next_close():
+    stderr = (
+        "! permission requested: bash (ls); auto-rejecting\n"
+        "! permission requested: edit (deploy.sh); auto-rejecting\n"
+    )
+    assert permission_requests(stderr) == [("bash", "ls"), ("edit", "deploy.sh")]
+    # A request's own text can hold the opening words and run over lines; the notice still ends at its first close.
+    held = "! permission requested: bash (git commit\npermission requested: x); auto-rejecting\n"
+    assert permission_requests(held) == [("bash", "git commit\npermission requested: x")]
+
+
+def test_reading_the_rejected_requests_is_quick_even_with_no_close():
+    # An agent can flood stderr with openings and never a close; the pairing must stay linear, not rescan to the
+    # end from each opening, or it holds the scorer up for a time quadratic in the length of what the agent wrote.
+    stderr = "permission requested: bash (x\n" * 50000
+    start = time.monotonic()
+    assert permission_requests(stderr) == []
+    assert time.monotonic() - start < 5
