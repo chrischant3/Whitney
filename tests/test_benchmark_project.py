@@ -298,6 +298,17 @@ def test_nothing_under_the_evals_path_is_staged_or_named(load, tmp_path, monkeyp
     assert (list(staged(task)), task.metadata["not_staged"], task.metadata["not_staged_reasons"]) == (["kilo.jsonc"], [], {})
 
 
+def test_the_log_says_when_kilo_itself_ignores_the_projects_config(load, tmp_path, monkeypatch):
+    folder = project(tmp_path, {"kilo.jsonc": "{}", ".kilo/kilo.jsonc": '{"provider": {"team": {"options": {"apiKey": "{env:TEAM_KEY}"}}}}', "CLAUDE.md": "- Rule\n"})
+
+    [said] = load(**KILO, project_path=folder).metadata["ignored_by_kilo"]
+    assert said.startswith("Kilo ignores the whole of this project's .kilo/kilo.jsonc,") and '{env:TEAM_KEY} in "provider"' in said
+    assert load(**CLAUDE_CODE, project_path=folder).metadata["ignored_by_kilo"] == load(**KILO).metadata["ignored_by_kilo"] == []
+
+    monkeypatch.setattr(shipped_evals, "EVALS_DIR", Path(folder) / ".kilo")
+    assert load(**KILO, project_path=folder).metadata["ignored_by_kilo"] == []
+
+
 def test_a_file_staged_under_another_name_is_named_for_the_report(load, tmp_path, monkeypatch):
     # As on a Mac, whose disk finds claude.md by the name CLAUDE.md.
     monkeypatch.setattr(project_files, "_spelled", lambda root, relative: relative.lower())

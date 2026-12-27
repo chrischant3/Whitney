@@ -26,6 +26,7 @@ from whitney.project_files import (
     files_not_staged,
     files_not_staged_reasons,
     files_renamed,
+    ignored_by_kilo,
     load_project_files_for,
     load_template_files,
     project_hooks,
@@ -107,6 +108,7 @@ def benchmark_project(
             **(files_not_staged_reasons(target, project_path, evals_path=shipped_evals.EVALS_DIR) if project_path else {}),
         },
         "project_hooks": project_hooks(target, project_path) if project_path else [],
+        "ignored_by_kilo": ignored_by_kilo(target, project_path, evals_path=shipped_evals.EVALS_DIR) if project_path else [],
     }
     return files, redact_run(about, secrets)  # a name that was left out can hold one too
 

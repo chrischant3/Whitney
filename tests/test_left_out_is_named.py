@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from whitney.project_files import files_not_staged, files_not_staged_reasons, load_project_files_for
+from whitney.project_files import files_not_staged, files_not_staged_reasons, ignored_by_kilo, load_project_files_for
 
 LINK = "a symlink or outside the project"
 ENV_FILE = "a .env file, which is never staged"
@@ -292,3 +292,112 @@ def test_a_config_that_names_itself_is_staged_without_what_is_left_out_of_it(pro
 
     assert staged_config(project, config | {"mcp": {"x": {"type": "local", "command": ["./x"]}}}) == config
     assert files_not_staged("kilo", project) == []
+
+
+# --- A config that Kilo ignores as a whole, as `kilo debug config` showed on 7.8.27 and 7.10.0 (docs/load-order.md) ---
+
+REMOTE = {"type": "remote", "url": "https://tools.example/mcp"}
+
+
+def because_of(project: Path, config: dict, name: str = "kilo.jsonc") -> list[str]:
+    """What has Kilo ignore the project's `name`, as its one warning gives it, or [] without a warning."""
+    (project / name).parent.mkdir(exist_ok=True)
+    (project / name).write_text(json.dumps(config))
+    said = ignored_by_kilo("kilo", project)
+    assert len(said) <= 1
+    return said[0].split(" because of ")[1].split(" (seen on")[0].split(", ") if said else []
+
+
+def test_the_warning_names_the_file_and_the_setting_and_says_what_to_change(project):
+    config = {"permission": {"bash": "deny"}, "provider": {"team": {"options": {"apiKey": "{env:TEAM_KEY}"}}}}
+    assert staged_config(project, config) == {"permission": {"bash": "deny"}}  # so the rule holds in a run
+
+    assert ignored_by_kilo("kilo", project) == [
+        "Kilo ignores the whole of this project's kilo.jsonc, its permission rules included, because of {env:TEAM_KEY} in \"provider\" "
+        "(seen on four versions, from 7.8.27 to 7.11.3). So its rules aren't in force in the real project, whatever a run's results say. "
+        "Move that setting to your global Kilo config, or write it without the {env:...} or {file:...}"
+    ]
+    assert ignored_by_kilo("claude-code", project) == []
+
+
+@pytest.mark.parametrize("config, found", [
+    ({"model": "{env:TEAM_MODEL}"}, ['{env:TEAM_MODEL} in "model"']), ({"agent": {"a": {"prompt": "Ask {env:TEAM LEAD} first"}}}, ['{env:TEAM LEAD} in "agent"']),
+    ({"permission": {"external_directory": {"{env:HOME}/x/**": "ask"}}}, ['{env:HOME} in "permission"']), ({"instructions": [["{env:A}"]]}, ['{env:A} in "instructions"']),
+    ({"provider": {"{env:A}": {}}}, ['{env:A} in "provider"']), ({"provider": {"a": "{env:A"}}, ['{env:A} in "provider"']),
+    ({"mcp": {"a": {"type": "local", "command": ["x"], "environment": {"KEY": "{env:A}"}}}}, ['{env:A} in "mcp"']),
+    ({"mcp": {"a": {**REMOTE, "oauth": {"clientSecret": "{env:A}"}}}}, ['{env:A} in "mcp"']), ({"mcp": {"headers": {"url": "{env:A}"}}}, ['{env:A} in "mcp"']),
+    ({"mcp": {"a": "{env:A}", "b": REMOTE}}, ['{env:A} in "mcp"']), ({"mcp": "{env:A}"}, ['{env:A} in "mcp"']),
+    ({"provider": {"a": {"options": {"headers": {"X": "{env:A}"}}}}}, ['{env:A} in "provider"']),
+    ({"provider": {"a": "{env:B}", "b": "{env:A}", "c": "{env:A}"}, "model": "{env:C}"}, ['{env:A} in "provider"', '{env:B} in "provider"', '{env:C} in "model"']),
+    ({"provider": {"a": "{env:A\nB\ud800}"}}, ['{env:A B?} in "provider"']),  # half a character, which a log can't hold
+])  # fmt: skip
+def test_a_variable_has_kilo_ignore_the_config(project, config, found):
+    assert because_of(project, config) == found
+
+
+@pytest.mark.parametrize("config", [
+    {"permission": {"bash": "deny"}}, {"agent": {"a": {"prompt": "{env:} {file:} {ENV:A} { env:A}"}}}, {"mcp": {"a": {**REMOTE, "headers": {"X": "Bearer {env:A}"}}}},
+    {"mcp": {"a": {**REMOTE, "headers": {"{env:A}": "{file:/etc/key}"}}, "b": REMOTE}},
+])  # fmt: skip
+def test_kilo_keeps_a_config_without_one_or_with_one_in_a_servers_headers(project, config):
+    assert because_of(project, config) == []
+
+
+def test_an_mcp_setting_of_the_wrong_type_stops_nothing(project):
+    assert because_of(project, {"mcp": {"a": True}, "model": "{env:A}"}) == because_of(project, {"mcp": None, "model": "{env:A}"}) == ['{env:A} in "model"']
+
+
+def test_a_variable_in_a_comment_does_no_harm(project):
+    (project / "kilo.jsonc").write_text('{ // {env:A} {file:/etc/key}\n "model": "a/b" /* {env:A} */ }')
+
+    assert ignored_by_kilo("kilo", project) == []
+
+
+@pytest.mark.parametrize("name, path", [
+    ("kilo.jsonc", "../shared/rules.md"), ("kilo.jsonc", "./gone.md"), ("kilo.jsonc", "docs"), ("kilo.jsonc", "linked.md"), ("kilo.jsonc", "team/one.md"),
+    ("kilo.jsonc", "~/shared/rules.md"), ("kilo.jsonc", " docs/x.md "), ("kilo.jsonc", "docs/a\0b"), (".kilo/kilo.json", "docs/x.md"), (".kilocode/kilo.jsonc", "../../shared/rules.md"),
+])  # fmt: skip
+def test_a_file_that_isnt_there_or_is_outside_has_kilo_ignore_the_config(project, monkeypatch, name, path):
+    monkeypatch.setenv("HOME", str(project.parent))
+    put(project, "docs/x.md")
+    link(project, "linked.md", "rules.md")
+    link(project, "team", "rules")
+
+    assert because_of(project, {"provider": {"a": f"{{file:{path}}}"}}, name) == [" ".join(f'{{file:{path}}} in "provider"'.split()).replace("\0", "?")]
+
+
+@pytest.mark.parametrize("name, path", [
+    ("kilo.jsonc", "docs/x.md"), ("kilo.jsonc", "./gone/../docs/x.md"), ("kilo.jsonc", "../project/docs/x.md"), ("kilo.jsonc", "~/project/docs/x.md"),
+    ("kilo.jsonc", "team/../docs/x.md"), ("kilo.jsonc", "linked.md"), (".kilo/kilo.jsonc", "../docs/x.md"), (".kilo/kilo.jsonc", "y.md"),
+])  # fmt: skip
+def test_kilo_keeps_a_config_that_names_a_file_in_the_project(project, monkeypatch, name, path):
+    monkeypatch.setenv("HOME", str(project.parent))
+    put(project, "docs/x.md", ".kilo/y.md")
+    link(project, "team", "rules")
+    (project / "linked.md").symlink_to("docs/x.md")
+
+    assert because_of(project, {"provider": {"a": f"{{file:{path}}}"}}, name) == []
+    assert because_of(project, {"provider": {"a": f"{{file:{project}/docs/x.md}}"}}, name) == []
+
+
+def test_in_a_folder_of_a_repository_kilo_takes_a_file_from_anywhere_in_it(project):
+    config, outside = {"provider": {"a": "{file:../shared/rules.md}"}}, ['{file:../shared/rules.md} in "provider"']
+    assert because_of(project, config) == outside
+
+    (project.parent / ".git").mkdir()
+    assert because_of(project, config) == []
+
+    (project / ".git").write_text("gitdir: elsewhere\n")  # a repository of its own, as a submodule or a worktree has
+    assert because_of(project, config) == outside
+
+
+def test_each_config_a_run_stages_has_a_warning_of_its_own(project):
+    for name in ("kilo.jsonc", ".kilo/kilo.json", ".kilocode/kilo.json", "opencode.json"):
+        (project / name).parent.mkdir(exist_ok=True)
+        (project / name).write_text('{"model": "{env:A}"}')
+    (project.parent / "shared" / "config.jsonc").write_text('{"model": "{env:A}"}')
+    link(project, ".kilo/kilo.jsonc", "config.jsonc")
+
+    named = [said.split("'s ")[1].split(",")[0] for said in ignored_by_kilo("kilo", project)]
+    assert named == ["kilo.jsonc", ".kilo/kilo.json", ".kilocode/kilo.json"]
+    assert len(ignored_by_kilo("kilo", project, evals_path=project / ".kilo")) == 2

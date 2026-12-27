@@ -845,6 +845,12 @@ def render_hooks_left_out(logs: list[EvalLog]) -> str:
     return f"**Hooks:** {hooks_left_out(hooks)}.\n\n" if hooks else ""
 
 
+def render_ignored_by_kilo(logs: list[EvalLog]) -> str:
+    """The line on each config of the project's that Kilo itself ignores (project_files.ignored_by_kilo); "" if the logs record none."""
+    said = dict.fromkeys(text for log in logs for text in (log.eval.metadata or {}).get("ignored_by_kilo") or [])
+    return "".join(f"**Ignored by Kilo:** {plain(text)}.\n\n" for text in said)
+
+
 def _sha256_shown(evals_path: str | Path | None, info: FileInfo) -> str:
     """The header's SHA-256 cell: the recorded hash, noting a file now changed or gone; else the file's hash now."""
     current = _current_sha256(evals_path, info.eval_file)

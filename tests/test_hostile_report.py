@@ -45,7 +45,7 @@ def _metadata(w, variant, role, **more):
         "evaluation_assets": {w("AGENTS.md"): "- Never commit .env files\n"}, "harness_permissions": {"bash": "deny"},
         "harness_permissions_left_out": [w("bash")], "evaluation_preamble": "Work alone.", "renamed": {w("claude.md"): w("CLAUDE.md")},
         "not_staged": [w("hooks/"), w("notes.md"), "and 2 more"], "not_staged_reasons": {w("hooks/"): w("Whitney never copies it")},
-        "project_hooks": [[w("PreToolUse"), w("Bash")]], **more,
+        "project_hooks": [[w("PreToolUse"), w("Bash")]], "ignored_by_kilo": [w("Kilo ignores kilo.jsonc")], **more,
     }
 
 

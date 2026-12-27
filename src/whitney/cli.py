@@ -82,7 +82,7 @@ from whitney.improve import improvement_failed, improvement_report
 from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
 from whitney.pace import Pace
-from whitney.project_files import CONFIG_PATHS, instructions_in, load_project_files_for, one_line
+from whitney.project_files import CONFIG_PATHS, ignored_by_kilo, instructions_in, load_project_files_for, one_line
 from whitney.report import (
     ROLE_ORDER,
     check_thresholds,
@@ -92,6 +92,7 @@ from whitney.report import (
     render_harbor_markdown,
     render_header,
     render_hooks_left_out,
+    render_ignored_by_kilo,
     render_ifevalcode_markdown,
     render_markdown,
     replaced_minimums,
@@ -394,9 +395,11 @@ def validate(
     None, against the eval files that apply to that target. For the kilo
     target it also warns about the project's skill descriptions
     (validation.skill_warnings), whether or not an eval file tests a skill,
-    about permission rules (validation.permission_warnings), and about a
+    about permission rules (validation.permission_warnings), about a
     declared variant that leaves a copy of its skill staged
-    (validation.skill_copy_warnings). For the claude-code target it warns
+    (validation.skill_copy_warnings), and, once the project has no
+    problems, about a config of its own that Kilo ignores
+    (project_files.ignored_by_kilo). For the claude-code target it warns
     about the project's hooks, which a run leaves out
     (validation.hook_warnings), about a rule with a wildcard before its end
     (validation.claude_wildcard_warnings) and about staged files a setup
@@ -426,7 +429,9 @@ def validate(
     for each in (target,) if target else TARGETS:
         applicable = [f for f in result.files if why_not_run(f, each, checks) is None]
         if applicable:
-            result.problems += validate_project(applicable, project, each, evals_path=evals)
+            problems = validate_project(applicable, project, each, evals_path=evals)
+            result.problems += problems
+            result.warnings += [Problem(project, "", text) for text in ignored_by_kilo(each, project, evals_path=evals)] if not problems else []
         if each == "kilo":  # each of these reads the skills or the config as a Kilo run stages them
             result.warnings += skill_warnings(project, evals_path=evals)
             result.warnings += permission_warnings(applicable, project, evals_path=evals)
@@ -889,6 +894,7 @@ def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[li
     found(project_problems)
     if project_problems:
         raise CannotRun("the evals don't fit the project; `whitney validate` lists the same problems")
+    found(warnings=ignored_by_kilo(args.target, project, evals_path=evals))
     return selected, not_run, left_out
 
 
@@ -1512,7 +1518,7 @@ def render_report(
     header = render_header(logs, evals_path, min_rates)
     if min_conclusive != MIN_CONCLUSIVE:
         header += f"Minimum conclusive share for this run: {min_conclusive:g} (default {MIN_CONCLUSIVE:g}).\n\n"
-    report = f"Target: {code(target)} · Model: {code(model)}\n\n" + render_hooks_left_out(logs) + header + report
+    report = f"Target: {code(target)} · Model: {code(model)}\n\n" + render_hooks_left_out(logs) + render_ignored_by_kilo(logs) + header + report
     if problems:
         report += "\n## Problems\n\n" + "\n".join(f"- {plain(p)}" for p in problems) + "\n"
     return printable(report), problems

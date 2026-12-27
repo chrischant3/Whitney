@@ -130,6 +130,7 @@ REFERENCE_START = re.compile(r"\{(?:env|file):")
 VARIABLE = re.compile(r"\{env:([^}]*)\}")
 VARIABLE_START = re.compile(r"\{env:(\w*)")
 FILE_PATH = re.compile(r"\{file:([^}]*)")
+FILLED_IN = re.compile(r"\{(env|file):([^}]+)")  # what Kilo fills in, or refuses, in a project's config; {env:} is only text to it
 TEXT_SETTINGS = ("prompt", "system", "template", "description")  # of an agent, a mode or a command: words for the model, so not a key
 DISGUISED_KEY = re.compile(rf"{REFERENCE_START.pattern}|^__proto__$")
 KILO_PERMISSION = "permission"
@@ -1417,6 +1418,42 @@ def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
     """What the report and `whitney validate` say about the hooks project_hooks found."""
     names = (code_span(event) + (f" with matcher {code_span(matcher)}" if matcher else "") for event, matcher in hooks)
     return f"this project's hooks would have run here; results exclude them: {', '.join(names)}"
+
+
+def ignored_by_kilo(target: str, project_dir: Path, *, evals_path: Path | None = None) -> list[str]:
+    """What to say of each Kilo config of a project that its loader stages and Kilo itself ignores as a whole, its permission rules included.
+
+    Kilo does so for an {env:NAME}, or a {file:path} it can't use, anywhere but in a comment or an MCP server's `headers`
+    (docs/load-order.md). The staged copy has some of those settings left out, so the config's rules can hold in a run only.
+    Give it a project the loader takes: one it refuses can raise anything here.
+    """
+    root, said = _project_root(project_dir), []
+    for name in CONFIG_PATHS if target == "kilo" else ():
+        if not _is_kilo_file(root, name, _evals_folder(evals_path)):
+            continue
+        config = parse_jsonc(_read_text(root / name))
+        servers = config.get("mcp")
+        for server in servers.values() if isinstance(servers, dict) else ():
+            if isinstance(server, dict):
+                server.pop("headers", None)
+        found = {
+            f'{{{kind}:{value}}} in "{key}"' for key, setting in config.items() for texts in keys_and_strings(setting) for text in texts
+            for kind, value in FILLED_IN.findall(text) if kind == "env" or not _kilo_reads(root, name, value)
+        }  # fmt: skip
+        if found:
+            said.append(one_line(
+                f"Kilo ignores the whole of this project's {name}, its permission rules included, because of {', '.join(sorted(found))} "
+                "(seen on four versions, from 7.8.27 to 7.11.3). So its rules aren't in force in the real project, whatever a run's results say. "
+                "Move that setting to your global Kilo config, or write it without the {env:...} or {file:...}"
+            ))
+    return said
+
+
+def _kilo_reads(root: Path, config: str, path: str) -> bool:
+    """True if Kilo takes the {file:path} that `config` names: a file that is there, in the project or the git repository around it."""
+    file = os.path.normpath(root / posixpath.dirname(config) / os.path.expanduser(path))
+    repository = next((folder for folder in (root, *root.parents) if _is_present(folder / ".git")), root)
+    return os.path.isfile(file) and Path(file).resolve().is_relative_to(repository)
 
 
 # A zero-width joiner or non-joiner between two characters that aren't ASCII, as emoji and some scripts are written with.

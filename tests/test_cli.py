@@ -189,6 +189,62 @@ def test_a_run_that_follows_the_rule_passes_and_records_the_harness_version(cons
     assert report in capsys.readouterr().out
 
 
+# A project whose rules hold in a run and not for its team: Whitney leaves the provider out of its copy, and Kilo ignores the whole file for it.
+IGNORED_CONFIG = '{"permission": {"external_directory": "ask"}, "provider": {"team": {"options": {"apiKey": "{env:TEAM_KEY}"}}}}'
+SAYS_IGNORED = "Kilo ignores the whole of this project's kilo.jsonc, its permission rules included, because of {env:TEAM_KEY} in \"provider\" "
+
+
+def test_a_run_and_its_report_say_that_kilo_itself_ignores_the_projects_config(consumer, monkeypatch, home_with_blocking_git_hooks, capsys):
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+    _write(consumer.project, {"kilo.jsonc": IGNORED_CONFIG, ".kilo/kilo.json": IGNORED_CONFIG})
+    (consumer.evals / "team-rules-md.json").write_text(_eval_file(variants={"no_rules": {"role": "baseline", "remove": ["AGENTS.md"]}}))
+
+    assert cli.main(_run_args(consumer)) == 0  # it changes no verdict and no exit code
+
+    report, shown = _report(consumer), capsys.readouterr()
+    warnings = [line.removeprefix("warning: ") for line in shown.err.splitlines() if line.startswith("warning: Kilo ignores")]
+    assert [text.startswith(SAYS_IGNORED) for text in warnings] == [True, False] and "this project's .kilo/kilo.json, its" in warnings[1]
+    lines = "\n\n" + "".join(f"**Ignored by Kilo:** {text}.\n\n" for text in warnings) + "Whitney: "
+    assert lines in report and report.count("Kilo ignores") == 2  # each once, though both variants recorded it
+    assert "## Problems" not in report
+
+    assert cli.main(["report", "logs", "--results-dir", "again"]) == 0
+    assert lines in capsys.readouterr().out
+
+
+def test_validate_says_so_too_and_still_exits_0(consumer, capsys):
+    _write(consumer.project, {"kilo.jsonc": IGNORED_CONFIG})
+    args = ["validate", "--project-path", str(consumer.project), "--evals-path", str(consumer.evals)]
+
+    for target in (["--target", "kilo"], []):  # without a target it checks both, and only Kilo's gives it
+        assert cli.main([*args, *target]) == 0
+        warning, count = capsys.readouterr().out.splitlines()
+        assert warning.startswith(f"warning: {consumer.project}: {SAYS_IGNORED}") and count.endswith("0 problem(s), 1 warning(s)")
+    assert cli.main([*args, "--target", "claude-code"]) == 0
+    assert SAYS_IGNORED not in capsys.readouterr().out
+    [found] = cli.validate(consumer.project, consumer.evals, "kilo").warnings
+    assert (found.file, found.location) == (consumer.project, "") and found.message.startswith(SAYS_IGNORED)
+
+    _write(consumer.project, {"kilo.jsonc": "[]"})  # which the loader refuses, so its own message is all there is to say
+    assert cli.main([*args, "--target", "kilo"]) == 1
+    problem, count = capsys.readouterr().out.splitlines()
+    assert "holds an array, not a JSON object" in problem and count.endswith("1 problem(s), 0 warning(s)")
+
+
+def test_a_config_that_no_run_stages_is_not_said_to_be_ignored(consumer, monkeypatch, home_with_blocking_git_hooks, capsys):
+    """One in the evals folder, which a team may keep in .kilo/."""
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+    evals = consumer.evals.rename(consumer.project / ".kilo")
+    _write(evals, {"kilo.jsonc": IGNORED_CONFIG})
+    consumer.evals = evals
+
+    assert cli.main(["validate", "--project-path", str(consumer.project), "--evals-path", str(evals), "--target", "kilo"]) == 0
+    assert cli.main(_run_args(consumer)) == 0
+
+    shown = capsys.readouterr()
+    assert "Kilo ignores" not in shown.out + shown.err + _report(consumer)
+
+
 def test_a_path_entry_that_isnt_absolute_is_left_out_of_the_run_with_a_warning(consumer, monkeypatch, home_with_blocking_git_hooks, capsys):
     """Whitney's own git, and what Inspect starts, would look in the project's folder too."""
     fixture = consumer.evals / "fixtures/repo/project"
