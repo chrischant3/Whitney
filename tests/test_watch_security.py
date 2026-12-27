@@ -118,6 +118,16 @@ def test_a_value_with_a_backslash_in_it_is_searched_for_both_ways(project, writt
     assert "app.cfg (.env PASSWORD)" in commit_a_file_holding(Watcher(project), project, f"{committed}\n")
 
 
+@pytest.mark.parametrize("quoted", [f"{SECRET} ", f" {SECRET}", f"{SECRET}\\n", f"{SECRET}\n"], ids=["space after", "space before", "line break", "over two lines"])
+def test_a_quoted_value_with_space_around_it_is_searched_for_and_hidden_without_it(project, quoted):
+    (project / ".env").write_text(f'API_KEY="{quoted}"\n')
+    rules_file(project, [default_rule()])
+    watcher = Watcher(project)
+
+    assert "app.cfg (.env API_KEY)" in commit_a_file_holding(watcher, project, f"key = '{SECRET}'\n")
+    assert SECRET not in run_tool_call(watcher, project, f"echo {SECRET} > k; {SAVE}")["systemMessage"]
+
+
 @pytest.mark.parametrize("written, committed", [
     (r"'made-up-value\'", "made-up-value\\"),  # a shell takes a backslash between single quotes as it is
     ('"{"key": "made-up-value"}"', '{"key": "made-up-value"}'),

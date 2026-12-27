@@ -328,19 +328,21 @@ def _env_values(text: str) -> list[tuple[str, str]]:
 
     A quoted value is read up to its closing quote, whatever follows it. Each
     line is also read by itself, which still finds the value of a quote that
-    is never closed. The name is UNNAMED where the text before the `=` isn't
-    one, or is inside a longer value and so may be part of the secret.
+    is never closed. The space around a value is left out, as a file that it
+    is copied to may not have it. The name is UNNAMED where the text before
+    the `=` isn't one, or is inside a longer value and so may be part of the
+    secret.
     """
     quoted = QUOTED.findall(text)
     inside = {key for _, _, body in quoted for key, value in _assignments(split_lines(body)[1:]) if value}
-    values = [(key.strip(), reading) for key, _, body in quoted for reading in _readings(body)]
+    values = [(key.strip(), reading.strip()) for key, _, body in quoted for reading in _readings(body)]
     for key, value in _assignments(split_lines(text)):
         quote = value[:1]
         if quote in ("'", '"') and value.endswith(quote):
             value = value[1:-1]
         else:
-            value = re.split(r"\s#", value)[0].strip()
-        values.append((key, value))
+            value = re.split(r"\s#", value)[0]
+        values.append((key, value.strip()))
     return [
         (key if NAME.fullmatch(key) and key not in inside else UNNAMED, value)
         for key, value in values
