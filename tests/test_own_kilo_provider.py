@@ -14,6 +14,7 @@ import threading
 import traceback
 import zipfile
 from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -21,6 +22,8 @@ from urllib.parse import quote
 import httpx2
 import pytest
 from inspect_ai import Task, eval
+from inspect_ai._util._async import run_coroutine
+from inspect_ai.log import _file
 from inspect_ai.model import GenerateConfig
 from inspect_ai.model._providers.util import hooks
 from inspect_ai.solver import generate
@@ -1386,6 +1389,8 @@ def test_a_key_in_an_addresss_path_is_left_out_of_an_error_in_a_stream(behind_a_
 def test_a_key_in_an_addresss_path_is_left_out_of_a_failed_call(behind_a_key, proxy, tmp_path, caplog, capsys, monkeypatch, route, reply, says):
     """The clients say little of these, but Inspect logs the traceback too, with each error behind them, and every variable if it's asked to."""
     monkeypatch.setenv("INSPECT_TRACEBACK_LOCALS", "1")
+    # One of the variables is a log that Inspect reads to print it. On this thread, where a loop runs, it would replace asyncio.run to do so.
+    monkeypatch.setattr(_file, "run_coroutine", lambda reading: ThreadPoolExecutor(1).submit(run_coroutine, reading).result())
     proxy.replies += [reply] * 2
     with socket.create_server(("127.0.0.1", 0)) as silent:
         address = f"http://127.0.0.1:{silent.getsockname()[1]}/v1" if reply is None else proxy.url

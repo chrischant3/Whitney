@@ -1,5 +1,6 @@
 """Fixtures shared across test files."""
 
+import asyncio
 import locale
 import os
 import tempfile
@@ -45,6 +46,17 @@ def private_temp(tmp_path, monkeypatch) -> Path:
     """
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def asyncio_left_as_it_was():
+    """Fail a test that has Inspect replace asyncio.run for the rest of the process, which it does to run something inside a running loop.
+
+    Ctrl-C cancels nothing then, so the tests of stopping a run fail if they come later in the same process. In mutmut's runs they do.
+    """
+    before = hasattr(asyncio, "_nest_patched")
+    yield
+    assert before or not hasattr(asyncio, "_nest_patched"), "this test had Inspect replace asyncio.run (nest_asyncio2) for every test after it"
 
 
 @pytest.fixture(autouse=True)
