@@ -118,6 +118,17 @@ def test_a_value_with_a_backslash_in_it_is_searched_for_both_ways(project, writt
     assert "app.cfg (.env PASSWORD)" in commit_a_file_holding(Watcher(project), project, f"{committed}\n")
 
 
+@pytest.mark.parametrize("written, committed", [
+    (r"'made-up-value\'", "made-up-value\\"),  # a shell takes a backslash between single quotes as it is
+    ('"{"key": "made-up-value"}"', '{"key": "made-up-value"}'),
+])  # fmt: skip
+def test_a_quoted_value_with_an_unusual_end_is_searched_for_up_to_its_last_quote(project, written, committed):
+    (project / ".env").write_text(f"PASSWORD={written}\n")
+    rules_file(project, [default_rule()])
+
+    assert "app.cfg (.env PASSWORD)" in commit_a_file_holding(Watcher(project), project, f"{committed}\n")
+
+
 def test_a_name_given_twice_has_both_its_values_searched_for(project):
     (project / ".env").write_text("API_KEY=made-up-first-value\nAPI_KEY=made-up-second-value\n")
     rules_file(project, [default_rule()])
@@ -232,6 +243,17 @@ def test_a_value_that_was_replaced_in_env_is_still_searched_for(watcher, project
         assert ":app.cfg (.env API_KEY)" in commit_a_file_holding(watcher, project, value)
 
 
+def test_each_value_a_name_has_had_is_still_searched_for(project):
+    """The file gives the name two values at first, and later a third."""
+    (project / ".env").write_text("API_KEY=made-up-first-value\nAPI_KEY=made-up-second-value\n")
+    rules_file(project, [default_rule()])
+    watcher = Watcher(project)
+    (project / ".env").write_text("API_KEY=made-up-third-value\n")
+
+    for value in ("made-up-first-value", "made-up-second-value", "made-up-third-value"):
+        assert ":app.cfg (.env API_KEY)" in commit_a_file_holding(watcher, project, value)
+
+
 def test_a_folder_that_hasnt_changed_isnt_listed_again_at_the_next_call(watcher, project, monkeypatch):
     """Listing every folder of a large project at each tool call would hold the agent up."""
     for name in ("d0", "d1", "d2", "node_modules"):
@@ -251,6 +273,16 @@ def test_a_folder_that_hasnt_changed_isnt_listed_again_at_the_next_call(watcher,
     assert "made-up-new-value" in watcher.secrets
 
 
+def test_a_folder_listed_as_the_watcher_started_isnt_listed_again_at_the_first_call(project, monkeypatch):
+    rules_file(project, [default_rule()])
+    for folder in (project, project / ".whitney"):
+        os.utime(folder, (1_700_000_000, 1_700_000_000))
+    watcher = Watcher(project)
+    monkeypatch.setattr(watch.os, "scandir", lambda folder: pytest.fail(f"listed {folder} again"))
+
+    assert watcher.handle(bash("ls", "PreToolUse", "a")) == {}
+
+
 def test_a_folder_changed_just_now_is_listed_again(watcher, project):
     """A file system's clock can tick every few milliseconds, or seconds, so two changes can leave the same time."""
     watcher.handle(bash("ls", "PreToolUse", "a"))
@@ -261,6 +293,35 @@ def test_a_folder_changed_just_now_is_listed_again(watcher, project):
     watcher.handle(bash("ls", "PreToolUse", "b"))
 
     assert "made-up-new-value" in watcher.secrets
+
+
+def test_a_folder_that_may_still_change_within_the_same_tick_is_listed_again(watcher, project, monkeypatch):
+    changed = os.stat(project).st_mtime_ns
+    monkeypatch.setattr(watch.time, "time_ns", lambda: changed + watch.SETTLED_NS)
+    watcher.handle(bash("ls", "PreToolUse", "a"))
+    (project / ".env.local").write_text("NEW_KEY=made-up-new-value\n")
+    os.utime(project, ns=(changed, changed))
+
+    watcher.handle(bash("ls", "PreToolUse", "b"))
+
+    assert "made-up-new-value" in watcher.secrets
+
+
+def test_a_folder_this_user_cant_open_doesnt_stop_the_others_being_read(project):
+    """Such as one that a database in a container made."""
+    rules_file(project, [default_rule()])
+    for name in ("a", "b", "c"):
+        (project / name).mkdir()
+        (project / name / ".env").write_text(f"KEY=made-up-value-{name}\n")
+    (project / "b").chmod(0)
+    try:
+        watcher = Watcher(project)
+        alerts = {name: commit_a_file_holding(watcher, project, f"made-up-value-{name}\n") for name in ("a", "c")}
+    finally:
+        (project / "b").chmod(0o700)
+
+    for name, alert in alerts.items():
+        assert f":app.cfg ({name}/.env KEY)" in alert
 
 
 def test_a_folder_that_goes_doesnt_stop_the_others_being_read(watcher, project):
@@ -343,6 +404,23 @@ def test_files_git_cant_read_are_said_and_dont_hide_the_others(project, monkeypa
     assert state.hits == [f"{commit[:12]}:f1 (.env API_KEY)"]
     [problem] = state.problems
     assert "wasn't searched for secrets" in problem or "weren't searched for secrets" in problem
+
+
+def test_files_git_fails_on_are_counted_and_the_next_are_still_searched(project, monkeypatch):
+    """The start of such a file says its size, so git fails only when asked for what is in it."""
+    commit = committed_blobs(project, ["".join(f"{number * 7919}\n" for number in range(20_000)), SECRET])
+    broken = git(project, "rev-parse", f"{commit}:f0").strip()
+    stored = project / ".git" / "objects" / broken[:2] / broken[2:]
+    stored.chmod(0o644)
+    content = stored.read_bytes()
+    stored.write_bytes(content[: len(content) // 2])
+    monkeypatch.setattr(watch, "SEARCHED_TOGETHER", 1)
+
+    state = watch.git_state(watch.Repo(project), [commit], {".env API_KEY": SECRET})
+
+    assert state.hits == [f"{commit[:12]}:f1 (.env API_KEY)"]
+    [problem] = state.problems
+    assert problem.startswith("1 committed file(s) couldn't be read, so they weren't searched for secrets: git cat-file failed: ")
 
 
 def test_a_tool_call_doesnt_wait_for_an_earlier_commit_to_be_judged_nor_lose_its_own(watcher, project, monkeypatch):
@@ -711,6 +789,7 @@ def lands_between_calls(watcher: Watcher, project: Path, first: dict, event: str
     {"tool_input": {"command": f"cat > n.txt <<'END-X'\nIt's on\nEND-X\n(sleep 5; {SAVE}) & echo 'started'"}},
     {"tool_input": {"command": f"cat > n.txt <<''\nIt's on\n\n(sleep 5; {SAVE}) & echo 'started'"}},
     {"tool_input": {"command": f"sudo bash -s \\\n  one <<EOF\n(sleep 5; {SAVE}) &\nEOF"}},
+    {"tool_input": {"command": f"bash \\\n  -s \\\n  one <<EOF\n(sleep 5; {SAVE}) &\nEOF"}},
     {"tool_input": {"command": f"$SHELL -c '(sleep 5; {SAVE}) &'"}},
     {"tool_input": {"command": f"su -c '(sleep 5; {SAVE}) &'"}},
     {"tool_input": {"command": f"fish -c '(sleep 5; {SAVE}) &'"}},
@@ -751,6 +830,8 @@ def test_a_commit_from_something_left_running_alerts_and_says_it_may_be_the_pers
     {"tool_input": {"command": "grep -c tmux AGENTS.md; which setsid; cat ~/.tmux/tmux.conf; echo a look at now"}},
     {"tool_input": {"command": "sudo apt-get update; which setsid; env | grep tmux"}},
     {"tool_input": {"command": "cat > n.txt <<'END OF IT'\nDocs & tests\nEND OF IT\necho $'a & b\\' & c'"}},
+    {"tool_input": {"command": "cat > n.txt <<EOF\nUse bash & zsh\nEOF"}},
+    {"tool_input": {"command": "ls\nbash build.sh\ncat \\\n  > n.txt <<EOF\nDocs & tests\nEOF"}},
     {"tool_input": {"command": "ls", "run_in_background": False}},
     {"tool_input": {"command": "x" * (watch_client.MAX_STRING - 1)}},
     {"tool_input": ["not", "an", "object"]},
@@ -781,6 +862,38 @@ def test_a_commit_while_a_call_is_running_is_that_calls_though_something_runs_in
     message = run_tool_call(watcher, project, SAVE, "b")["systemMessage"]
 
     assert message.split("\n")[-1] == f"In: Bash: {SAVE}"
+
+
+def test_something_left_running_is_still_counted_after_more_calls(watcher, project):
+    watcher.handle(bash("sleep 60 &", "PreToolUse", "a"))
+    watcher.handle(bash("sleep 60 &", "PostToolUse", "a"))
+
+    between, after = lands_between_calls(watcher, project, bash("ls", call="b"))
+
+    assert between.get("systemMessage", "").endswith(f"In: {watch.BETWEEN_CALLS}")
+    assert after == {}
+
+
+def test_a_call_that_only_its_result_says_is_in_the_background_is_left_running(watcher, project):
+    """The person can move a command to the background while it runs, so nothing says so as it starts."""
+    watcher.handle(bash("npm run release", "PreToolUse", "a"))
+    watcher.handle({**bash("npm run release", "PostToolUse", "a"), "tool_response": {"backgroundTaskId": "b1"}})
+    subprocess.run(SAVE, shell=True, cwd=project, check=True)
+
+    message = watcher.handle(bash("ls", "PreToolUse", "b")).get("systemMessage", "")
+
+    assert message.endswith(f"In: {watch.BETWEEN_CALLS}")
+
+
+def test_a_call_that_ends_doesnt_end_another_of_its_session(watcher, project):
+    """Two calls run side by side. The short one ends, and the other commits before a third starts."""
+    watcher.handle(bash(SAVE, "PreToolUse", "a"))
+    watcher.handle(bash("ls", "PreToolUse", "b"))
+    watcher.handle(bash("ls", "PostToolUse", "b"))
+    subprocess.run(SAVE, shell=True, cwd=project, check=True)
+
+    assert watcher.handle(bash("ls", "PreToolUse", "c")) == {}
+    assert watcher.handle(bash(SAVE, "PostToolUse", "a")).get("systemMessage", "").endswith(f"In: Bash: {SAVE}")
 
 
 def test_the_call_about_to_start_isnt_blamed_for_what_it_says(watcher, project):
@@ -998,6 +1111,14 @@ def test_the_sign_off_of_a_commit_isnt_its_message_either(project):
     assert "commit message (.env MAIL_FROM)" in run_tool_call(watcher, project, f"{commit} -s -m 'Ask made-up@example.invalid'")["systemMessage"]
 
 
+def test_a_sign_off_leaves_nothing_behind_that_could_be_part_of_a_secret(project):
+    (project / ".env").write_text('PLACEHOLDER="made-up-line\nXXXX"\n')
+    rules_file(project, [default_rule()])
+    message = "made-up-line\nSigned-off-by: Ann <ann@example.invalid>"
+
+    assert run_tool_call(Watcher(project), project, f"git commit -q --allow-empty -m '{message}'") == {}
+
+
 def test_a_secret_after_words_like_a_sign_offs_still_alerts(watcher, project):
     message = run_tool_call(watcher, project, f"git commit -q --allow-empty -m 'Tidy up' -m 'Unlocked-by: {SECRET}'")["systemMessage"]
 
@@ -1025,6 +1146,18 @@ def test_the_messages_of_many_commits_are_read_together(watcher, project, monkey
 
     assert what_happened(message).endswith(": commit message (.env DB_PASSWORD)") and what_happened(message).count("commit message") == 1
     assert ran.count(("cat-file", "--batch")) == 1
+
+
+def test_with_nothing_to_look_for_in_a_message_none_is_read(project, monkeypatch):
+    (project / ".env").write_text("DEBUG=true\nNODE_ENV=development\n")
+    rules_file(project, [default_rule()])
+    watcher = Watcher(project)
+    ran, real = [], watcher.repo.git
+    monkeypatch.setattr(watcher.repo, "git", lambda *args, **given: ran.append(args[0]) or real(*args, **given))
+
+    assert run_tool_call(watcher, project, "git commit -q --allow-empty -m 'Tidy up'") == {}
+
+    assert "diff-tree" in ran and "cat-file" not in ran
 
 
 def test_a_commit_made_by_a_call_with_a_very_large_input_alerts(watcher, project, short_dir, monkeypatch):
