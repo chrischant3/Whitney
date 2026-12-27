@@ -99,6 +99,19 @@ PLAIN_CONFIG_KEYS = ("plugin", "plugins", *REFERENCE_KEYS, "__proto__")
 KILO_MCP_FILES = tuple(f"{config_dir}/mcp.json" for config_dir in KILO_CONFIG_DIRS)
 KILO_CODE_DIRS = tuple(f"{config_dir}/{name}/" for config_dir in KILO_CONFIG_DIRS for name in ("plugin", "plugins", "tool", "tools"))  # Kilo runs what's in them
 KILO_SETTINGS_REASON = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
+# The files whose frontmatter Kilo reads. Its opening `---` can name a language: Kilo takes YAML and JSON, and runs `---js` as code as it loads
+# the file, before the first model call and whatever the permissions say (7.8.27 and 7.10.0, 2026-12-27). A SKILL.md counts in any folder,
+# since a config's `skills` can list any, and one of the others under any .kilo/, since Kilo reads it again once the agent has edited it.
+# Kilo 7.10.0 also has code, which `kilo run` didn't use, that loads the .md files directly in a skill folder.
+FRONTMATTER_FILE = re.compile(
+    r"(?:.*/)?(?:skill\.md|\.kilo(?:code)?/(?:skills?/[^/]*|(?:.*/)?(?:agents?|commands?|modes?)/.*)\.md)", re.IGNORECASE | re.DOTALL
+)
+# An opening `---` that names any language but those two. Four dashes open no frontmatter, and Kilo passes over a byte order mark. The `*+`
+# takes a run of spaces once, or a line with a great many would take hours.
+OTHER_LANGUAGE = re.compile(r"\ufeff*---(?!-|[^\S\n]*+(?:ya?ml|json)?[^\S\n]*+(?:\n|\Z))", re.IGNORECASE)
+FRONTMATTER_REASON = (
+    "the language after its opening `---` isn't YAML or JSON, so Kilo could run its frontmatter as code on the machine running the eval"
+)
 ESCAPED_PATH_REASON = "the staged config writes its name with an escape, such as \\u00fc, which Kilo doesn't read in a path"
 OTHER_SETTING_REASON = (
     "the Kilo config names it in a setting other than a prompt, template or description, so it can hold a key or a login, "
@@ -391,6 +404,9 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
     for relative in [name for name, text in files.items() if names_a_program(name, text)]:
         del files[relative]
         left_out.append((relative, VERSION_FILE_REASON))
+    for relative in [name for name, text in files.items() if _has_code_for_frontmatter(name, text)]:
+        del files[relative]
+        left_out.append((relative, FRONTMATTER_REASON))
     for relative in [name for name, text in files.items() if name.casefold() in PLAIN_CONFIG_PATHS and reaches_the_host(name, text)]:
         del files[relative]
         left_out.append((relative, KILO_SETTINGS_REASON))
@@ -482,6 +498,11 @@ def _is_kilo_settings_or_code(relative: str) -> bool:
     return name in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS, *KILO_MCP_FILES) or name.startswith(KILO_CODE_DIRS)
 
 
+def _has_code_for_frontmatter(relative: str, text: str) -> bool:
+    """True if Kilo reads the frontmatter of the project file `relative`, and could run it as code: it isn't marked as YAML or JSON."""
+    return bool(FRONTMATTER_FILE.fullmatch(relative) and OTHER_LANGUAGE.match(text))
+
+
 def instructions_in(config: dict) -> list[str]:
     """The patterns, paths and web addresses in the `instructions` of a Kilo config."""
     instructions = config.get("instructions")
@@ -499,7 +520,8 @@ def unsafe_settings(relative: str, text: str, before: str | None = None) -> str 
     path outside the project for Kilo to read (_reads_outside), or an `allow`
     rule that is wider in a run than it is written (_unset_allows).
 
-    A command's, skill's or agent's own text isn't looked at. The harness can
+    A command's, skill's or agent's own text isn't looked at, but for a
+    frontmatter that Kilo could run as code (FRONTMATTER_FILE). The harness can
     run or read what it names once a scenario uses it, and a Claude Code agent
     can name a `permissionMode` of its own, but it is what an eval tests, and a
     project's own is staged as it is too.
@@ -535,6 +557,8 @@ def reaches_the_host(relative: str, text: str) -> list[str]:
     """
     if names_a_program(relative, text):
         return ["a program for a version manager to start"]
+    if _has_code_for_frontmatter(relative, text):
+        return ["a language after its opening `---` that isn't YAML or JSON"]
     name = relative.casefold()  # as a Mac's disk reads it
     if name.startswith(KILO_CODE_DIRS):
         return ["code"]
@@ -1277,8 +1301,8 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
     inside one of its folders (but not one an `instructions` pattern matches),
     each .env file in those folders, each file in a skill folder that isn't
     UTF-8 text, each file in one of its folders that is named like a key or a
-    login, each file that names a program for a version manager to run, and
-    each config's skills.paths, references, shell and entries that run a command, named
+    login, each file that names a program for a version manager to run, each
+    whose frontmatter Kilo could run as code, and each config's skills.paths, references, shell and entries that run a command, named
     "<config>: skills.paths", "<config>: references", "<config>: shell" and "<config>: formatter.<name>". For claude-code: each of
     CLAUDE_CODE_ROOT_FILES, .claude/CLAUDE.md and .claude/AGENTS.md that
     exists but wasn't staged (see load_claude_code_project_files), each
@@ -1326,7 +1350,7 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
     Returns:
         {name: short reason} for every name files_not_staged lists except a
         last "and N more". The reasons are NOT_UTF8_REASON, SKILL_PATHS_REASON, REFERENCES_REASON, UNSAFE_REASON, ENV_REASON,
-        SECRET_IMPORT_REASON, KILO_SETTINGS_REASON, COMMAND_CONFIG_REASON and VERSION_FILE_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
+        SECRET_IMPORT_REASON, KILO_SETTINGS_REASON, COMMAND_CONFIG_REASON, VERSION_FILE_REASON and FRONTMATTER_REASON for kilo, and IGNORED_REASON, LOCAL_REASON,
         UNSAFE_REASON, REST_REASON, WHOLE_REASON, NOT_UTF8_REASON, OUTSIDE_IMPORT_REASON,
         ABSOLUTE_IMPORT_REASON, ENV_IMPORT_REASON, CONFIG_IMPORT_REASON, GIT_IMPORT_REASON, SECRET_IMPORT_REASON,
         VERSION_FILE_REASON and LARGE_IMPORT_REASON for claude-code.

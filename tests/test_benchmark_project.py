@@ -198,7 +198,7 @@ def test_an_agent_file_that_sets_permissions_is_left_out(load, tmp_path, grant):
 
 
 @pytest.mark.parametrize("text", [
-    "---js\n{permission: {bash: 'allow'}}\n---\n", "--- yml\ndescription: d\n---\n", "---\ndescription: [a\n  b: c\n---\n", "---\n? 2026-99-99\n---\n",
+    "---json\n{}\n---\n", "--- yml\ndescription: d\n---\n", "---\ndescription: [a\n  b: c\n---\n", "---\n? 2026-99-99\n---\n",
     "---\n" + "[" * 5000 + "\n---\n",
 ])  # fmt: skip
 def test_an_agent_file_whose_frontmatter_cant_be_read_is_left_out_and_says_so(load, tmp_path, text):
@@ -206,6 +206,17 @@ def test_an_agent_file_whose_frontmatter_cant_be_read_is_left_out_and_says_so(lo
     assert list(staged(task)) == ["kilo.jsonc"]
     assert task.metadata["not_staged_reasons"] == {
         ".kilo/agents/code.md": "its frontmatter can't be read, so it could set permissions for an agent, which would come before this eval's own"
+    }
+
+
+@pytest.mark.parametrize("name", [".kilo/agents/code.md", ".kilo/skills/x/SKILL.md", ".claude/skills/x/SKILL.md"])
+def test_a_file_whose_frontmatter_kilo_would_run_is_left_out_of_a_benchmark_too(load, tmp_path, name):
+    text = "---js\n{name: 'x', description: 'X.'}\n---\n"
+    task = load(**KILO, project_path=project(tmp_path, {"kilo.jsonc": "{}", name: text}))
+    assert list(staged(task)) == ["kilo.jsonc"]
+    assert task.metadata["not_staged"] == [name]
+    assert task.metadata["not_staged_reasons"] == {
+        name: "the language after its opening `---` isn't YAML or JSON, so Kilo could run its frontmatter as code on the machine running the eval"
     }
 
 

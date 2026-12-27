@@ -149,7 +149,23 @@ Seen on Kilo 7.8.28 and 7.11.3, run offline on 2026-12-26 against a scripted mod
 
 ### Web addresses in `skills` and `instructions`
 
-Kilo 7.8.28 and 7.11.3 fetch a web address in `skills.urls`, in a list of `skills` or in `instructions` when a run starts, and use what comes back as a skill or as instructions (run offline on 2026-12-26 against a stand-in server, which was asked for `<address>/index.json` for skills). **What Whitney does:** a project's own addresses stay in the staged config, since they are part of what the team tests, so a result can change when the server's answer does. A fixture that has one is refused, and so is a variant that names a server the project doesn't. Kilo also puts a file's text in place of a `{file:path}` in `skills`, which would hide the address, so that is refused in a project too.
+Kilo 7.8.28 and 7.11.3 fetch a web address in `skills.urls`, in a list of `skills` or in `instructions` when a run starts, and use what comes back as a skill or as instructions (run offline on 2026-12-26 against a stand-in server, which was asked for `<address>/index.json` for skills). **What Whitney does:** a project's own addresses stay in the staged config, since they are part of what the team tests, so a result can change when the server's answer does. Whitney doesn't see that answer, and Kilo runs a skill in it that starts with `---js` ([below](#frontmatter-that-names-a-language)), so look at the addresses in a project you don't trust before you run it. A fixture that has one is refused, and so is a variant that names a server the project doesn't. Kilo also puts a file's text in place of a `{file:path}` in `skills`, which would hide the address, so that is refused in a project too.
+
+### Frontmatter that names a language
+
+The `---` that opens a file's frontmatter can have a language after it. Seen on Kilo 7.8.27 and 7.10.0, run offline on 2026-12-27 against a scripted model:
+
+| The file starts with | What Kilo does with the frontmatter |
+|---|---|
+| `---`, `---yaml` or `---yml`, in any letter case | reads it as YAML |
+| `---json` | reads it as JSON |
+| `---js` or `---javascript`, in any letter case, with or without spaces before it | runs it as JavaScript, in Kilo's own process, before the first model call and whatever the permissions say |
+| `---` and any other word, such as `---toml` or `---ts` | doesn't load the file |
+| four dashes or more, or anything before the dashes but a byte order mark | finds no frontmatter |
+
+Kilo does this for each `SKILL.md` it loads, also from a folder that a config's `skills` lists, and for the `.md` files under `agent`, `agents`, `command` and `commands`, and directly in `mode` and `modes`, in `.kilo/` and `.kilocode/`. It also did so when the agent had just edited a file in a folder with one of those names, anywhere under a `.kilo/`. It didn't for `.kilo/workflows/`, `.kilo/rules/`, `.opencode/` or a skill's other files. Claude Code 2.1.358 ran none of it, in `.claude/skills/`, `.claude/agents/`, `.claude/commands/`, `.claude/rules/` or `CLAUDE.md`.
+
+**What Whitney does:** the Kilo loader leaves out such a file whose opening `---` names anything but YAML or JSON, and the "Not Staged" table names it. A fixture that has one is refused. The `claude-code` loader stages it.
 
 ### Skill folders
 

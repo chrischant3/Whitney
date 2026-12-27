@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from whitney.evalfile import FixtureError, Variant, fixture_files, load
-from whitney.project_files import files_not_staged_reasons, load_project_files
+from whitney.project_files import files_not_staged_reasons, load_claude_code_project_files, load_project_files
 from whitney.static_checks import parse_jsonc
 from whitney.validation import validate_evals, validate_project
 from whitney.variants import VariantError, apply_variant
@@ -632,6 +632,92 @@ def test_a_config_json_that_kilo_would_act_on_is_left_out_of_a_project_and_named
     assert files_not_staged_reasons("kilo", project) == {
         "config.json": "Kilo reads it as settings or code, which can run a command on the machine running the eval"
     }
+
+
+# --- Frontmatter that Kilo would run as code ---------------------------------------------------
+
+CODE = "{name: 'x', description: (process.exit(1), 'X.')}\n---\nBody.\n"
+OTHER_LANGUAGE = "a language after its opening `---` that isn't YAML or JSON"
+CODE_REASON = "the language after its opening `---` isn't YAML or JSON, so Kilo could run its frontmatter as code on the machine running the eval"
+
+
+def bring(project: Path, name: str, holds: str) -> dict[str, str]:
+    """What is staged of a project that has the file `name`, which its `instructions` name too, so that it is copied from any folder."""
+    (project / name).parent.mkdir(parents=True, exist_ok=True)
+    (project / name).write_bytes(holds.encode())
+    (project / "kilo.jsonc").write_text(json.dumps({"instructions": [name]}))
+    return load_project_files(project)
+
+
+@pytest.mark.parametrize("name", [
+    *(f"{folder}/x/SKILL.md" for folder in (".kilo/skills", ".kilo/skill/deep", ".kilocode/skills", ".kilocode/skill", ".claude/skills", ".agents/skills")),
+    *(f".{base}/{kind}/a.md" for base in ("kilo", "kilocode") for kind in ("agent", "agents", "command", "commands", "mode", "modes", "skill", "skills")),
+    ".kilo/agents/deep/er/a.md", ".kilocode/commands/deep/a.md",
+    "docs/x/SKILL.md", "SKILL.md",  # where a list of `skills` in the config can send Kilo
+    ".kilo/instructions/agents/a.md", "sub/.kilo/commands/a.md",  # Kilo reads the frontmatter of these once the agent has edited them
+    ".Kilo/Agents/A.MD", "docs/skill.md", ".kilo/skill\u017f/x/\u017fkill.md", ".kilo/agent\u017f/a.md",  # as a Mac's disk reads them
+    ".kilo/agents/a\nb.md",
+])  # fmt: skip
+def test_a_file_whose_frontmatter_kilo_would_run_is_left_out_of_a_project_and_refused_in_a_fixture(evals, project, name):
+    """Kilo runs a `---js` frontmatter as it loads the file, before the first model call and whatever the permissions say."""
+    assert bring(project, name, f"---js\n{CODE}").keys() == {"AGENTS.md", "kilo.jsonc"}
+    assert files_not_staged_reasons("kilo", project) == {name: CODE_REASON}
+
+    with pytest.raises(FixtureError) as raised:
+        fixture_files(put(evals, f"---js\n{CODE}", f"project/{name}"), "repo")
+    assert str(raised.value) == f"fixture 'repo' holds project/{name} with {OTHER_LANGUAGE}, {RUNS_OR_SENDS}"
+
+
+@pytest.mark.parametrize("holds", ["pending/.kilo/skills/x/SKILL.md", "pending/.kilo/agents/a.md", ".kilo/agents/a.md", "beside/SKILL.md"])
+def test_such_a_file_is_refused_in_every_part_of_a_fixture(evals, holds):
+    with pytest.raises(FixtureError, match=re.escape(f"holds {holds} with {OTHER_LANGUAGE}, ")):
+        fixture_files(put(evals, f"---js\n{CODE}", holds), "repo")
+
+
+@pytest.mark.parametrize("opening", [
+    "---js\n", "--- js\n", "---javascript\n", "---JS\n", "---\tJavaScript \t\n", "\ufeff---js\n", "---js\r\n",
+    "---js\r",  # Whitney's copy has a line end here that Kilo knows
+    "---\ufeffjs\n", "---\xa0js\u2028\n",  # spaces to JavaScript
+    "---coffee\n", "---toml\n", "---x\n", "---yaml js\n", "---yamljs\n", "---jsonc\n", "---js ", "---js",
+    pytest.param("---" + " " * 1_000_000 + "js\n", id="a million spaces"),
+])  # fmt: skip
+def test_only_yaml_and_json_can_be_named_after_the_dashes(evals, project, opening):
+    name = ".kilo/skills/x/SKILL.md"
+    assert name not in bring(project, name, opening + CODE)
+    with pytest.raises(FixtureError, match=OTHER_LANGUAGE):
+        fixture_files(put(evals, opening + CODE, f"project/{name}"), "repo")
+
+
+@pytest.mark.parametrize("text", [
+    *(f"{opening}\nname: x\ndescription: X.\n---\nBody.\n" for opening in ("---", "--- ", "---\t", "---yaml", "--- yaml ", "---YAML", "---yml", "--- Yml", "\ufeff---", "\ufeff---yaml")),
+    '---json\n{"name": "x", "description": "X."}\n---\nBody.\n',
+    # Kilo finds no frontmatter in these, so it runs nothing.
+    f"----js\n{CODE}", "-----\nBody.\n", f"--js\n{CODE}", f" ---js\n{CODE}", f"\n---js\n{CODE}", f"Body.\n---js\n{CODE}", "---", "---yaml", "",
+])  # fmt: skip
+def test_a_file_with_frontmatter_kilo_only_reads_is_staged_as_it_is(evals, project, text):
+    for name in (".kilo/skills/x/SKILL.md", ".kilo/agents/a.md"):
+        assert bring(project, name, text)[name] == text
+        assert fixture_files(put(evals, text, f"project/{name}"), "repo")[f"project/{name}"] == text
+    assert files_not_staged_reasons("kilo", project) == {}
+
+
+@pytest.mark.parametrize("name", [
+    "README.md", "AGENTS.md", "docs/guide.md", "agents/a.md", ".kilo/README.md", ".kilo/rules/a.md", ".kilo/workflows/a.md", ".kilo/skills/x/README.md",
+    ".kilo/skills/x/MY-SKILL.md", ".kilo/agents/a.txt", ".kilo/skills/x/SKILL.md.txt", "my.kilo/agents/a.md", ".kilo-old/agents/a.md", ".kilo/my-agents/a.md",
+    ".opencode/agents/a.md", ".claude/agents/a.md", ".claude/commands/a.md",
+])  # fmt: skip
+def test_a_file_whose_frontmatter_kilo_doesnt_read_is_staged_whatever_its_first_line(evals, project, name):
+    text = f"---js\n{CODE}"
+    assert bring(project, name, text)[name] == text
+    assert files_not_staged_reasons("kilo", project) == {}
+    assert fixture_files(put(evals, text, f"project/{name}"), "repo")[f"project/{name}"] == text
+
+
+def test_claude_code_gets_such_a_skill_since_it_only_reads_it(project):
+    name = ".claude/skills/x/SKILL.md"
+    bring(project, name, f"---js\n{CODE}")
+    assert load_claude_code_project_files(project)[name] == f"---js\n{CODE}"
+    assert files_not_staged_reasons("claude-code", project) == {}
 
 
 # --- Claude Code's mode that approves everything ----------------------------------------------
