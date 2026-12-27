@@ -317,8 +317,8 @@ async def _check_stays_in_project(project_dir: Path, env: dict[str, str]) -> Non
         return
     needed = ".".join(map(str, STAYS_IN_PROJECT_SINCE))
     said, then = f"says {version[0]}" if version else "gave no version", "Update Claude Code and run it again"
-    if done["stderr"].startswith("claude --version timed out"):  # run_process's words
-        said, then = f"didn't answer within {VERSION_TIMEOUT} seconds", "See whether it answers in your own shell, then run this again"
+    if done["exit_code"] == 124:  # run_process stopped it
+        said, then = f"didn't finish within {VERSION_TIMEOUT} seconds", "See whether it does in your own shell, then run this again"
     raise ValueError(
         f"this eval needs Claude Code {needed} or later, and `claude --version` {said}. Its prompts come from a downloaded dataset, "
         f"and an older Claude Code ignores the setting that keeps its file tools inside the project. {then}"

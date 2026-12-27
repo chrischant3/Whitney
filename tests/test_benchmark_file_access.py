@@ -97,10 +97,10 @@ def test_a_claude_code_that_never_answers_when_asked_its_version_stops_the_run(f
     with (fake_claude.bin_dir / "control.sh").open("a") as control:
         control.write('[ "$1" = --version ] && sleep 5\n')
 
-    with pytest.raises(ValueError, match="^" + re.escape(STOPPED.format("didn't answer within 0.2 seconds"))) as stopped:
+    with pytest.raises(ValueError, match="^" + re.escape(STOPPED.format("didn't finish within 0.2 seconds"))) as stopped:
         _prompted(claude_code(MODEL, GRANT, stays_in_project=True))
 
-    assert str(stopped.value).endswith(". See whether it answers in your own shell, then run this again")
+    assert str(stopped.value).endswith(". See whether it does in your own shell, then run this again")
     assert not (fake_claude.project / "args.txt").exists()
 
 
