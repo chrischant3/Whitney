@@ -758,6 +758,7 @@ def test_a_provider_the_config_says_nothing_about_connecting_to_is_left_to_inspe
     (company(), {"COMPANY_LLM_KEY": "a-key-of-us\u00e9rs"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
     (company(options={"baseURL": "https://p.example.com/v1", "apiKey": "a-key\nof-two-lines"}), {}, "a key, header or address in your global Kilo config has a line break in it"),
     (company(options={"baseURL": "https://p.example.com/v1", "headers": {"x-key": "a-key\nof-two-lines"}}), {}, "a key, header or address in your global Kilo config has a line break in it"),
+    (company(options={"baseURL": "https://p.example.com/v1", "headers": {"x-key": "a-key\tand-more\n."}}), {}, "in it, or another character that a request can't carry\n"),
     (company(options={"baseURL": "https://p.example.com/v1", "authToken": "t", "queryParams": {"v": "1"}}), {}, "can't send company's authToken, queryParams from your global Kilo config. Run it locally."),
     (company(options={"baseURL": "https://p.example.com/v1", "organization": "o", "project": "p"}), {}, "can't send company's organization, project from"),
     (company(models={"model-a": MODEL_A | {"provider": {"npm": "@ai-sdk/google"}}}), {}, "company/model-a has a provider setting of its own in your global Kilo config"),
@@ -1377,6 +1378,17 @@ def test_a_key_in_an_addresss_path_is_sent_and_left_out_of_an_error(behind_a_key
     assert IN_PATH not in written
 
 
+def test_a_private_addresss_path_of_plain_words_is_left_out_of_an_error_whole(behind_a_key, proxy, tmp_path, caplog, capsys):
+    model = behind_a_key(*IN_THE_CONFIG[0], proxy.url.replace("/v1", "/teams/platform/PIXX/"))
+    refusal = json.dumps({"error": {"message": "/teams/platform/PIXX may not enter"}}).encode()
+    proxy.replies += [(401, "application/json", refusal)] * 2
+
+    written = all_it_writes(docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)), tmp_path, caplog, capsys)
+
+    assert proxy.seen[0].path == "/teams/platform/PIXX/chat/completions"
+    assert "[redacted] may not enter" in written and "teams/platform" not in written and "[redacted]XX" not in written
+
+
 @pytest.mark.parametrize("said", ["The prompt is no good", f"{IN_PATH} may not enter"], ids=["quotes nothing", "quotes everything"])
 @pytest.mark.parametrize("route", [*IN_THE_CONFIG, IN_A_VARIABLE[2]], ids=["config, chat", "config, openai", "config, anthropic", "anthropic"])
 def test_a_key_in_an_addresss_path_is_left_out_of_an_error_in_a_stream(behind_a_key, proxy, tmp_path, caplog, capsys, route, said):
@@ -1453,6 +1465,21 @@ def test_an_error_says_why_each_address_of_a_host_with_several_couldnt_be_reache
     said = "".join(traceback.format_exception(failed.value))
     assert "Connect call failed" in said and "Network is unreachable" in said
     assert IN_PATH not in said
+
+
+def test_how_the_vendors_client_wants_a_request_sent_is_passed_on(behind_a_key):
+    model = behind_a_key(*IN_THE_CONFIG[0])
+    client = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model)).api.client
+    asked = []
+
+    async def sent(request, **options):
+        asked.append(options)
+
+    client._client.send.send = sent
+
+    asyncio.run(client._client.send(client._client.build_request("POST", client.base_url), stream=True))
+
+    assert asked == [{"stream": True}]
 
 
 def test_an_error_gives_each_reason_in_turn_and_nothing_in_place_of_the_address_it_leaves_out(behind_a_key):
@@ -1607,8 +1634,9 @@ def test_where_a_reply_that_isnt_followed_points_to_is_left_out_of_a_log_of_ever
 
 
 @pytest.mark.parametrize("route", [IN_THE_CONFIG[0], IN_A_VARIABLE[0], IN_A_VARIABLE[2]])
-def test_the_line_that_the_library_below_the_clients_writes_of_a_request_is_left_out(behind_a_key, proxy, caplog, route):
+def test_the_line_that_the_library_below_the_clients_writes_of_a_request_is_left_out(behind_a_key, proxy, caplog, monkeypatch, route):
     """It names the address as it was called. `ANTHROPIC_LOG=info` turns it on when Anthropic's client is first loaded, which can be after Inspect turned it off."""
+    monkeypatch.setattr(logging.getLogger("httpx2"), "filters", [])  # another test's model has left its own there
     model = behind_a_key(*route)
     answering = docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
     caplog.set_level(logging.INFO, logger="httpx2")

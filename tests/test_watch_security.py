@@ -293,10 +293,12 @@ def test_a_folder_listed_as_the_watcher_started_isnt_listed_again_at_the_first_c
     assert watcher.handle(bash("ls", "PreToolUse", "a")) == {}
 
 
-def test_a_folder_changed_just_now_is_listed_again(watcher, project):
+def test_a_folder_changed_just_now_is_listed_again(project, monkeypatch):
     """A file system's clock can tick every few milliseconds, or seconds, so two changes can leave the same time."""
-    watcher.handle(bash("ls", "PreToolUse", "a"))
+    rules_file(project, [default_rule()])
     now = os.stat(project).st_mtime_ns
+    monkeypatch.setattr(watch.time, "time_ns", lambda: now)
+    watcher = Watcher(project)  # which lists it
     (project / ".env.local").write_text("NEW_KEY=made-up-new-value\n")
     os.utime(project, ns=(now, now))
 
@@ -305,10 +307,11 @@ def test_a_folder_changed_just_now_is_listed_again(watcher, project):
     assert "made-up-new-value" in watcher.secrets
 
 
-def test_a_folder_that_may_still_change_within_the_same_tick_is_listed_again(watcher, project, monkeypatch):
+def test_a_folder_that_may_still_change_within_the_same_tick_is_listed_again(project, monkeypatch):
+    rules_file(project, [default_rule()])
     changed = os.stat(project).st_mtime_ns
     monkeypatch.setattr(watch.time, "time_ns", lambda: changed + watch.SETTLED_NS)
-    watcher.handle(bash("ls", "PreToolUse", "a"))
+    watcher = Watcher(project)  # which lists it
     (project / ".env.local").write_text("NEW_KEY=made-up-new-value\n")
     os.utime(project, ns=(changed, changed))
 

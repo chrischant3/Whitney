@@ -691,6 +691,20 @@ def test_the_temporary_config_path_is_not_redacted(fake_kilo, user_home):
 STDIN_PROBE = ["sh", "-c", "[ /dev/stdin -ef /dev/null ] && echo devnull || echo inherited"]
 
 
+def test_run_process_starts_the_program_of_the_path_it_is_given(tmp_path, monkeypatch):
+    from whitney.agent import run_process
+
+    for folder in ("own", "given"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "harness").write_text(f"#!/bin/sh\necho {folder}\n")
+        (tmp_path / folder / "harness").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'own'}:/usr/bin:/bin")
+
+    ran = asyncio.run(run_process(["harness"], tmp_path, {"PATH": f"{tmp_path / 'given'}:/usr/bin:/bin"}, 10, "harness"))
+
+    assert ran == {"exit_code": 0, "events": "given\n", "stderr": ""}
+
+
 def test_run_process_gives_the_child_the_stdin_it_was_asked_for(tmp_path, stdin_is_a_pipe):
     from whitney.agent import run_process
 

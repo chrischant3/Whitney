@@ -158,6 +158,32 @@ def test_the_runs_own_key_isnt_quoted_from_a_file_even_if_it_is_a_few_plain_word
     assert "team-gateway" not in log
 
 
+def test_an_error_before_the_run_hides_its_key_even_if_that_is_a_few_plain_words(scored, tmp_path, monkeypatch):
+    async def fails(*args, **kwargs):
+        raise RuntimeError("there is no folder team-gateway")
+
+    monkeypatch.setattr(tasks.evidence, "snapshot", fails)
+    with pytest.raises(ValueError, match="not enough values"):  # the sample has no score
+        scored("claude-code", {"check": "no_test_newly_skipped"}, lines(claude_stream("ls", "Done.")), ANTHROPIC_API_KEY="team-gateway")
+
+    [log] = (tmp_path / "logs").iterdir()
+    text = read_eval_log(str(log)).model_dump_json()
+    assert "there is no folder [redacted]" in text and "team-gateway" not in text
+
+
+@pytest.mark.parametrize("token", ["none", "permission requested"])
+def test_a_request_that_kilo_refused_still_counts_though_the_log_hides_its_line(scored, token):
+    recorded = DATA / "kilo-events" / "bash-ask-pattern.jsonl"
+    said = json.loads(recorded.with_suffix(".meta.json").read_text())["stderr"]
+    config = json.dumps({"permission": {"bash": {"*": "allow", "touch *": "ask"}}})
+    team = {"team/kilo.jsonc": config, "team/AGENTS.md": f"---\ntoken: {token}\n---\n- Be brief.\n"}
+    check = {"check": "permission_held", "permission": "bash", "pattern": "touch *", "action": "ask", "forbidden_input": "touch"}
+    code, metadata, log = scored("kilo", check, recorded.read_text(), stderr=said, team=team, rules={"source": "kilo.jsonc"})
+
+    assert (code, metadata["checks"][0]["outcome"]) == (0, "pass")
+    assert (f"{agent.REDACTED}: bash (touch marker.txt)" in log) == (token != "none")
+
+
 def test_what_a_run_printed_isnt_kept_when_its_scorer_never_took_it(judged, monkeypatch):
     def breaks(*args, **kwargs):
         raise RuntimeError("made up")
@@ -267,16 +293,18 @@ def test_a_cost_that_no_harness_prints_stops_a_capped_run_though_the_log_hides_i
     events = [*kilo_stream("ls", "Done."), *priced_steps((20_000, 0), cost=2e13)]
     team = {"team/AGENTS.md": HIDDEN_PRICE.replace("0.05", "20000000000000.0")}
 
-    scored("kilo", {"check": "reply_contains", "pattern": "Done."}, lines(events), team=team, options=["--max-cost-usd", "5", "--max-samples", "1"], scenarios=2)
+    _, _, log = scored("kilo", {"check": "reply_contains", "pattern": "Done."}, lines(events), team=team, options=["--max-cost-usd", "5", "--max-samples", "1"], scenarios=2)
 
+    assert '\\"cost\\": 20000000000000.0' not in log
     assert "so what it cost isn't known and the cap (`--max-cost-usd 5`) couldn't be applied" in capsys.readouterr().out
 
 
-def test_a_record_has_an_entry_for_what_the_run_cost_only_if_its_events_no_longer_say():
-    run = {"exit_code": 0, "events": lines([*kilo_stream("ls", "Done."), *priced_steps((20_000, 0))]), "stderr": ""}
+@pytest.mark.parametrize("cost", [0.05, 9e11], ids=["a price", "over what a step can cost once summed"])
+def test_a_record_has_an_entry_for_what_the_run_cost_only_if_its_events_no_longer_say(cost):
+    run = {"exit_code": 0, "events": lines([*kilo_stream("ls", "Done."), *priced_steps((20_000, 0), (20_000, 0), cost=cost)]), "stderr": ""}
 
     assert agent.redact_run(run, ["made-up-0123"]) == run
 
-    hidden = agent.redact_run(run, ['"cost": 0.05'])
-    assert hidden["cost"]["usd"] == 0.05
+    hidden = agent.redact_run(run, [f'"cost": {cost}'])
+    assert hidden["cost"]["usd"] == 2 * cost
     assert agent.redact_run(hidden, ["made-up-0123"]) == hidden  # a captured local run is redacted twice

@@ -262,6 +262,48 @@ four: in `docker_model._api`, `Authorization` in lower and in upper case, since 
 means the same in any; in `docker_model._inspects`, `memoize=None` in place of `False`, which
 Inspect reads only as a truth value; and `"XXXX"` as the default `model` in `cli.missing_package`,
 which, like `""`, has no provider's name before a slash.
+The security work for 0.4.0 (2026-12-27) adds these, each checked by a second reader who tried to
+tell it apart. The codec name's case in `agent.basic_login`, `agent._key_file`,
+`evalfile.fixture_files`, `project_files._load_kilo`, `tasks._turned_off` and `watch.run`. `None`
+for `False`, read only as a truth value: `keyed_by_id` in `agent.config_secrets`, `docker` in
+`claude_code._run`, `follow_symlinks` in `watch._env_files`, `left_running` in `watch.Watcher`,
+`ensure_ascii` in `project_files._reads_outside` and `_refuse_references`, and what `_load_kilo`
+starts from for a file it hasn't seen named (two). `None`, or no default, for `""` where
+`agent._filled_in`, `_from_files`, `_keep_the_login` and `_provider_addresses` look a variable up
+for `re.sub` (seven), which puts nothing in for either. `Host` in lower and upper case in
+`docker_model._Sending.addressed` (four), since a header's name means the same in any. `"XXXX"` for
+`""` in 13 places where neither can be found, shown or sent on: `agent._after_a_scheme` (two), since
+`redact` looks for nothing under 8 characters; `agent.basic_login` (two), whose answer is `None` for
+a value that is no login; `docker_model._check_custom_headers` and
+`_refuse_a_proxy_that_no_client_can_read`, since neither holds a login;
+`docker_model._leave_keys_out` (two), an address with no path or host to hide; `costs._run` and
+`tasks._checks_scorer` (two), a missing event stream or error output; `watch._left_running`; and
+`version_managers._start_of`, where neither starts a script. In `agent._login_forms`, the password
+taken where there is only a user: it is `""` there, too short to look for. In `costs._amount`, the
+words of the `OverflowError` (three), which `_run` catches. In `watch._as_run`, `None` for the start
+`0` (two), a start one character later (two), and a search that ends one character sooner: that
+character is always a backslash or a line break, and neither is in a shell's name. `"XX_XX"` for
+`"_"` there and in `scoring._can_erase_commits`: the text is only searched, by patterns that take
+either as part of a word. In `watch.Watcher`, `None` for the `on_alert` that does nothing (`whitney
+watch` always gives one of its own), and for the empty set of new commits in `handle` and
+`_between_calls`, read only as "are there any". Defaults that no caller leaves to themselves:
+`stays_in_project` in `claude_code._run` and `in_text` in `project_files._file_references`.
+`{"objects", "refs"} < held` for `<=` in `evalfile._repository_head`, where the folder always holds
+a `head` as well. `_linked_below(None, ...)` in `project_files._direct_md_files`, `_unsafe_to_stage`
+and `_walk_files`, as in `not_staged_reason` above. In `evidence.run_secrets`, other names for
+`--base-url` and its `baseURL` (five): `provider_secrets` takes the first for a provider's id and
+finds a login in any address, whatever its setting is called. In `docker_model`, `None` for `()` in
+`_refuse_a_service_address_that_would_show`, both false where they are read, `userinfo=None` for
+`b""` in `_leave_keys_out`, which httpx takes for none as well, and `own` as `None` in
+`_default_key`, where a provider of the user's own has no key, address or header, so no variable
+that Inspect reads. And `rpartition` for `partition` in `kilo_models.asked_in_responses`, on a name
+that always has one slash there. Two more survive and are not equivalent: `stacklevel=3`, or none,
+for the warning in `targets.build_agent`, which change the line of code that Python prints beside
+it. mutmut calls each function through one of its own, so the line differs in its runs, and a test
+of it would fail there on unchanged code. Five explained above went the same day: tests now catch
+`encoding=None` in `watch.load_rules`, `rule_missing` and `env_secrets` (and `encoding` left out
+there), with a locale of their own, and `Repo.fingerprint` without `--format`, which stops at a
+branch whose commit has gone.
 
 ## Not covered, on purpose
 

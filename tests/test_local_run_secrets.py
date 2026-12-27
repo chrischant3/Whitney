@@ -182,7 +182,7 @@ def test_a_key_file_that_cant_be_read_adds_nothing_and_a_long_one_is_read_in_par
 
 
 def test_a_key_file_in_a_folder_the_user_cant_open_adds_nothing(tmp_path, monkeypatch):
-    def is_file(path):  # as Python 3.11 and 3.12 do, even for root
+    def is_file(path):  # as Python does before 3.14, made up here so that root sees it too
         raise PermissionError(13, "Permission denied", str(path))
 
     monkeypatch.setattr(Path, "is_file", is_file)
@@ -193,7 +193,7 @@ def test_a_key_file_in_a_folder_the_user_cant_open_adds_nothing(tmp_path, monkey
 def test_a_setting_that_names_two_files_is_hidden_with_the_one_that_can_be_read(tmp_path, monkeypatch, cant_be_opened):
     is_file = Path.is_file
 
-    def refused(path):  # as Python 3.11 and 3.12 do, even for root
+    def refused(path):  # as Python does before 3.14, made up here so that root sees it too
         if path.name == "missing":
             raise PermissionError(13, "Permission denied", str(path))
         return is_file(path)

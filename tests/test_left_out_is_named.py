@@ -245,6 +245,15 @@ def test_a_file_named_in_a_prompt_too_is_copied(project):
     assert files_not_staged("kilo", project) == []
 
 
+def test_a_file_named_in_a_prompt_and_then_in_another_setting_is_copied(project):
+    put(project, "style.md")
+    named = "Follow {file:./style.md}"
+    staged_config(project, {"agent": {"build": {"prompt": named, "options": {"stop": [named]}}}})
+
+    assert load_project_files_for("kilo", project)["style.md"] == "made up\n"
+    assert files_not_staged("kilo", project) == []
+
+
 def test_a_file_named_in_a_prompt_that_is_a_list_is_copied(project):
     put(project, "style.md")
     staged_config(project, {"agents": {"build": {"system": ["Be brief.", "Follow {file:./style.md}"]}}})

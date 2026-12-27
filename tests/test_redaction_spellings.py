@@ -37,6 +37,10 @@ def test_an_encoded_key_is_redacted_from_a_text_that_has_it_plain_too():
     assert redact(f"{KEY} {quote(KEY, safe='')} {KEY}", [KEY]) == "[redacted] [redacted] [redacted]"
 
 
+def test_a_stand_in_for_a_key_is_replaced_once_even_when_it_is_the_word_that_replaces_it():
+    assert redact("key=redacted", ["redacted"]) == "key=[redacted]"
+
+
 def test_an_encoded_key_that_starts_with_another_is_redacted_whole():
     longer = "made-up-0123+the-rest"
 
@@ -100,6 +104,16 @@ def test_the_login_in_an_address_stored_with_space_around_it_is_redacted(name, b
     secrets = other_secrets({name: f"{before}http://alice:made-up-pw-99@llm.example/x{after}"})
 
     assert redact("signed in as alice:made-up-pw-99@llm.example", secrets) == "signed in as [redacted]"
+
+
+@pytest.mark.parametrize("setting", [
+    {"apiKeys": ["made-up-0123"]}, {"AUTH_TOKENS": {"first": "made-up-0123"}},
+    {"headers": {"X-Any": "made-up-{env:NOT_SET}0123"}},  # Kilo puts nothing in for a variable that isn't set
+], ids=["one of several keys", "one of several tokens by name", "one written around a variable that isn't set"])  # fmt: skip
+def test_a_key_is_found_in_a_setting_that_holds_more_than_a_key(setting):
+    secrets = provider_secrets({"provider": {"p": {"options": setting}}}, {})
+
+    assert redact("sent made-up-0123", secrets) == "sent [redacted]"
 
 
 def test_words_after_the_first_in_a_header_that_is_no_key_are_kept():
