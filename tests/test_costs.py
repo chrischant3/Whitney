@@ -61,6 +61,10 @@ def test_claude_codes_last_figure_counts_since_each_is_a_running_total():
     assert run_cost(stream(result(0.10), result(0.25))) == 0.25
 
 
+def test_the_highest_figure_that_whitney_believes_still_counts():
+    assert run_cost(stream(result(1e12))) == 1e12
+
+
 @pytest.mark.parametrize("text", [
     "", "not json", "[1]", stream({"type": "text"}), stream({"type": "step_finish"}), stream({"type": "step_finish", "part": 3}),
     stream(step(None)), stream(step("0.1")), stream(step(True)), stream(step(-1)), stream(result(float("nan"))), stream(result(float("inf"))),
