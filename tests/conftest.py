@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from deletes import pytest_configure, pytest_runtest_protocol, remove_tree  # the two hooks turn the delete guard on
-from whitney import claude_code, cli, kilo_models
+from whitney import agent, claude_code, cli, kilo_models
 
 BLOCKING_HOOK = "#!/bin/sh\necho \"blocked by the user's own hook\" >&2\nexit 1\n"
 
@@ -57,6 +57,16 @@ def asyncio_left_as_it_was():
     before = hasattr(asyncio, "_nest_patched")
     yield
     assert before or not hasattr(asyncio, "_nest_patched"), "this test had Inspect replace asyncio.run (nest_asyncio2) for every test after it"
+
+
+@pytest.fixture(autouse=True)
+def nothing_looked_for_yet():
+    """Each test has redact work out what to look for, not take it from an earlier test with the same secrets.
+
+    mutmut starts a mutant's run from a process that has already run these tests on the unchanged code, and the
+    mutant would be given that code's answers.
+    """
+    agent._to_hide.cache_clear()
 
 
 @pytest.fixture(autouse=True)
