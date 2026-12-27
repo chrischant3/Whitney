@@ -85,9 +85,9 @@ def resolve_config(binary: str, template_dir: Path, scratch: Path) -> dict:
     resolved = json.loads(result.stdout[result.stdout.index("{") :])
     for key in COMPARED_KEYS:
         if resolved.get(key) is not None:
-            blob = json.dumps(resolved[key])
-            for path in {str(project), str(project.resolve())}:
-                blob = blob.replace(path, PROJECT_PLACEHOLDER)
+            # Kilo runs with cwd=project and lists files by absolute path; a process reads its own cwd as the
+            # physical path (POSIX getcwd resolves symlinks), so the path to replace is always project.resolve().
+            blob = json.dumps(resolved[key]).replace(str(project.resolve()), PROJECT_PLACEHOLDER)
             resolved[key] = json.loads(blob)
     if (declared := _config_setting_rules(template_dir)) and not any(resolved.get(key) for key in COMPARED_KEYS):
         raise RuntimeError(
