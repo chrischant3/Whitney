@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 import pytest
 
-from whitney.agent import provider_secrets, proxy_secrets, redact
+from whitney.agent import address_secrets, other_secrets, provider_secrets, proxy_secrets, redact
 
 KEY = "made+up/key=0123456789"  # as keys in base64 are
 
@@ -80,6 +80,26 @@ def test_a_short_key_is_redacted_without_the_line_break_or_tab_it_was_stored_wit
 
 def test_a_value_too_short_for_a_key_without_the_spaces_around_it_is_kept():
     assert redact("step a1b2-c3 of the plan", [" a1b2-c3\n"]) == "step a1b2-c3 of the plan"
+
+
+@pytest.mark.parametrize("secrets", [
+    lambda: other_secrets({"API_TOKEN": "disabled\n"}),
+    lambda: other_secrets({"DEPLOY_KEY": "/dev/null\n"}),
+    lambda: address_secrets({"OPENAI_BASE_URL": "https://llm.example/v1/gpt-4o-mini\n"}),
+    lambda: provider_secrets({"provider": {"p": {"options": {"headers": {"X-Team": "Platform\n"}}}}}, {}),
+], ids=["a word", "a path", "a model in an address", "a header"])  # fmt: skip
+def test_what_is_no_key_is_kept_though_it_was_stored_with_a_line_break_or_a_space(secrets):
+    said = "The Platform team disabled gpt-4o-mini, and wrote to /dev/null"
+
+    assert redact(said, secrets()) == said
+
+
+@pytest.mark.parametrize("name", ["DATABASE_URL", "HTTPS_PROXY"])
+@pytest.mark.parametrize("before, after", [(" ", ""), ("\n", "\n")], ids=["space", "line breaks"])
+def test_the_login_in_an_address_stored_with_space_around_it_is_redacted(name, before, after):
+    secrets = other_secrets({name: f"{before}http://alice:made-up-pw-99@llm.example/x{after}"})
+
+    assert redact("signed in as alice:made-up-pw-99@llm.example", secrets) == "signed in as [redacted]"
 
 
 def test_words_after_the_first_in_a_header_that_is_no_key_are_kept():
