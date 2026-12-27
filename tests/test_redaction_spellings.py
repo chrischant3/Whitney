@@ -64,6 +64,17 @@ def test_a_key_is_redacted_without_any_scheme_before_it(header):
     assert redact("401 for key made-up-key-0123456789", [header]) == "401 for key [redacted]"
 
 
+@pytest.mark.parametrize("stored", ["a1b2-c3d4\n", "a1b2-c3d4\r\n", "\ta1b2-c3d4", "Bearer a1b2-c3d4\n"], ids=["line break", "Windows line break", "tab", "after a scheme"])
+def test_a_short_key_is_redacted_without_the_line_break_or_tab_it_was_stored_with(stored):
+    said = json.dumps({"output": "the agent wrote a1b2-c3d4 here, and a1b2-c3d4"})
+
+    assert json.loads(redact(said, [stored])) == {"output": "the agent wrote [redacted] here, and [redacted]"}
+
+
+def test_a_value_too_short_for_a_key_without_the_spaces_around_it_is_kept():
+    assert redact("step a1b2-c3 of the plan", [" a1b2-c3\n"]) == "step a1b2-c3 of the plan"
+
+
 def test_words_after_the_first_in_a_header_that_is_no_key_are_kept():
     assert redact("in eu west 2026, by Data Platform", ["Region eu west 2026", "Team Data Platform"]) == "in eu west 2026, by Data Platform"
 

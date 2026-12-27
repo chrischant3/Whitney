@@ -1017,6 +1017,7 @@ def _replaced(text: str, secrets: Iterable[str]) -> str:
 @functools.lru_cache
 def _to_hide(secrets: tuple[str, ...]) -> list[tuple[str, str, list[str]]]:
     """What redact looks for, the longest first: each text to hide, how _decoded gives it, and it JSON-escaped twice, once and not at all."""
+    secrets += tuple(secret.strip() for secret in secrets)  # a variable can end in the line break of the file it was set from
     secrets += tuple(form for secret in secrets for form in _login_forms(secret))
     texts = {part for secret in secrets for part in (secret, _after_a_scheme(secret)) if len(part) >= MIN_SECRET_LENGTH}
     texts |= {line.strip() for text in texts for line in text.splitlines() if len(line.strip()) >= MIN_SECRET_LINE}
