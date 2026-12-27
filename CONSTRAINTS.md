@@ -265,10 +265,13 @@ Inspect reads only as a truth value; and `"XXXX"` as the default `model` in `cli
 which, like `""`, has no provider's name before a slash.
 The security work for 0.4.0 (2026-12-27) adds these, each checked by a second reader who tried to
 tell it apart. The codec name's case in `agent.basic_login`, `agent._key_file`,
-`evalfile.fixture_files`, `project_files._load_kilo`, `tasks._turned_off` and `watch.run`. `None`
+`evalfile.fixture_files`, `project_files._load_kilo`, `tasks._turned_off`, `watch.run` and
+`parity._config_setting_rules` (both `encoding=None` and `"UTF-8"`). `None`
 for `False`, read only as a truth value: `keyed_by_id` in `agent.config_secrets`, `docker` in
-`claude_code._run`, `follow_symlinks` in `watch._env_files`, `left_running` in `watch.Watcher`, and
-`ensure_ascii` in `project_files._reads_outside` and `_refuse_references`. `None`, or no default,
+`claude_code._run`, `follow_symlinks` in `watch._env_files`, `left_running` in `watch.Watcher`,
+`ensure_ascii` in `project_files._reads_outside` and `_refuse_references`, `known` and `in_step` in
+`checks.permissions.permission_held`, and `refused_this_step` reset in `scoring._stopped_mid_tool_calls`,
+each read only through `not` or `and`. `None`, or no default,
 for `""` where `agent._filled_in`, `_from_files`, `_keep_the_login` and `_provider_addresses` look a
 variable up for `re.sub` (seven), which puts nothing in for either. `Host` in lower and upper case in
 `docker_model._Sending.addressed` (four), since a header's name means the same in any. `"XXXX"` for
@@ -301,7 +304,15 @@ provider of the user's own has no key, address or header, so no variable that In
 `kilo_models.asked_in_responses`, on a name that always has one slash there. Two more survive and
 are not equivalent: `stacklevel=3`, or none, for the warning in `targets.build_agent`, which change
 the line of code that Python prints beside it. mutmut calls each function through one of its own, so
-the line differs in its runs, and a test of it would fail there on unchanged code. Six explained
+the line differs in its runs, and a test of it would fail there on unchanged code. `"XXXX"` for
+`""` as the default event stream in `scoring.run_completed` and the fallback output in
+`evidence._read_git`: `_parse_events` finds no JSON in either, and `_read_git`'s value has no line
+break, so the kept remainder after its `partition` is empty whichever stands in. `pos = close -
+len(...)` for `+` in `scoring.permission_requests` steps the scan back into the close marker it just
+read, but `REQUESTED_OPEN` matches only at a line start, so it still pairs the same openings.
+`_outside_paths(None, ...)` for the call's own tool in `scoring.judge_claude_code_access`, where the
+pending call is never a hand-off, so `None`, like the real tool, is not in `HANDOFF_TOOLS` and the
+same outside paths come back. Six explained
 above went the same day: tests now catch `encoding=None` in `watch.load_rules`, `rule_missing`,
 `_settings` and `env_secrets` (and `encoding` left out there), with a locale of their own, and
 `Repo.fingerprint` without `--format`, which stops at a branch whose commit has gone.
