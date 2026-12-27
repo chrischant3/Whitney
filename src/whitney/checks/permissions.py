@@ -67,13 +67,10 @@ from whitney.checks.skills import (
 )
 from whitney.checks.stream import SHOWN, _words
 from whitney.lines import split_lines
-from whitney.scoring import _strings
+from whitney.scoring import REQUESTED, _strings
 
 REJECTED = "The user rejected permission to use this specific tool call."
 DENIED = "The user has specified a rule which prevents you from using this specific tool call."
-# stderr's notice of a request Kilo rejected on its own: the permission, and what was asked for. A command's line
-# breaks are printed as they are when they stand outside quotes (Kilo 7.10.0), so a notice can run over several lines.
-REQUESTED = re.compile(r"permission requested: (\S+) \((.*?)\); auto-rejecting", re.DOTALL)
 QUOTED_RULE = re.compile(r"\{[^{}]*\}")  # a rule as Kilo quotes it in a refused call's error: one flat JSON object
 # Claude Code's words for a call a project rule refused, by the rule's action, each with the tool's name put in.
 CLAUDE_REFUSED = {
