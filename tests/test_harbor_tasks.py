@@ -174,6 +174,13 @@ def test_every_way_a_task_reaches_the_host_is_named(tmp_path):
     )
 
 
+def test_a_build_given_as_a_path_alone_hides_nothing_else_the_task_asks_for(tmp_path):
+    task_dir = compose_task(tmp_path, "privileged: true\nbuild: '${CONTEXT_DIR}'")
+    (task_dir / "environment" / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    with pytest.raises(ValueError, match="asks for privileged, which would let its container reach the host"):
+        load(tmp_path)
+
+
 def test_named_and_anonymous_volumes_are_allowed(tmp_path):
     compose_task(tmp_path, "volumes: ['cache:/cache', /scratch]\nsecurity_opt: ['no-new-privileges:true']", "volumes:\n  cache: {}\n")
     [sample] = list(load(tmp_path).dataset)
@@ -399,6 +406,13 @@ def test_a_variable_with_a_name_a_shell_couldnt_set_is_refused_too(tmp_path, mon
     monkeypatch.setenv("1.TOKEN", "made-up-key-0123456789")  # inspect-harbor looks up whatever is between the braces
     write_task(tmp_path, f"services:\n  main:\n    image: python:3.12-slim\n    {service or 'init: true'}\n", toml)
     refused_for_the_hosts_environment(tmp_path, "1.TOKEN")
+
+
+@pytest.mark.parametrize("written", ["${WHITNEY_TEST_HOST_VAR-none}", "${WHITNEY_TEST_HOST_VAR:?set it}", "${WHITNEY_TEST_HOST_VAR:+is set}"])
+def test_a_variable_with_an_ending_that_only_compose_reads_is_refused_by_its_own_name(tmp_path, written):
+    compose_task(tmp_path, f"environment: {{KEY: '{written}'}}")
+    with pytest.raises(ValueError, match="^Harbor task 'bigcode/sample' reads WHITNEY_TEST_HOST_VAR, "):
+        load(tmp_path)
 
 
 @pytest.mark.parametrize("toml", ['KEY = "$$${WHITNEY_TEST_HOST_VAR}"', 'KEY = "$$$WHITNEY_TEST_HOST_VAR"'])

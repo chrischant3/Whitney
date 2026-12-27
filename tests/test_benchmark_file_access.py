@@ -16,6 +16,7 @@ from inspect_ai.model import ChatMessageUser
 from test_claude_code import _env, fake_claude
 from test_interference import fake_ifevalcode
 
+from whitney import claude_code as claude_module
 from whitney import targets
 from whitney.claude_code import claude_code
 from whitney.harbor_tasks import HARBOR_PERMISSIONS
@@ -77,6 +78,39 @@ def test_a_claude_code_that_would_ignore_the_setting_is_never_given_a_benchmark_
 
     assert "Update Claude Code and run it again" in str(stopped.value)
     assert not (fake_claude.project / "args.txt").exists() and fake_claude.stored == {}
+
+
+def test_a_run_that_is_stopped_for_an_old_claude_code_says_why_and_what_to_do(fake_claude):
+    fake_claude.control(FAKE_VERSION="2.1.313 (Claude Code)")
+
+    with pytest.raises(ValueError) as stopped:
+        _prompted(claude_code(MODEL, GRANT, stays_in_project=True))
+
+    assert str(stopped.value) == STOPPED.format("says 2.1.313") + (
+        "Its prompts come from a downloaded dataset, and an older Claude Code ignores the setting that keeps its file tools inside the project. "
+        "Update Claude Code and run it again"
+    )
+
+
+def test_a_claude_code_that_never_says_its_version_stops_the_run(fake_claude, monkeypatch):
+    monkeypatch.setattr(claude_module, "VERSION_TIMEOUT", 0.2)
+    with (fake_claude.bin_dir / "control.sh").open("a") as control:
+        control.write('[ "$1" = --version ] && sleep 5\n')
+
+    with pytest.raises(ValueError, match=f"^{re.escape(STOPPED.format('gave no version'))}"):
+        _prompted(claude_code(MODEL, GRANT, stays_in_project=True))
+
+    assert not (fake_claude.project / "args.txt").exists()
+
+
+def test_claude_code_is_asked_its_version_with_its_stdin_closed(fake_claude, stdin_is_a_pipe):
+    # With stdin open, a program that reads it would wait for whoever started Whitney.
+    with (fake_claude.bin_dir / "control.sh").open("a") as control:
+        control.write('[ /dev/stdin -ef /dev/null ] || FAKE_VERSION="waiting for an answer"\n')
+
+    _prompted(claude_code(MODEL, GRANT, stays_in_project=True))
+
+    assert (fake_claude.project / "args.txt").exists()
 
 
 @pytest.mark.parametrize("version", ["2.1.314 (Claude Code)", "2.1.1000", "2.2.0 (Claude Code)", "3.0.0", "\n2.1.314\n"])

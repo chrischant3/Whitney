@@ -1832,6 +1832,30 @@ def test_a_skill_file_that_is_not_utf8_is_left_out_and_named_and_the_rest_are_st
     )
 
 
+def test_the_files_of_a_skill_after_one_that_is_not_utf8_are_staged_too(tmp_path):
+    _claude_project(tmp_path, {".claude/skills/review/SKILL.md": "skill\n", ".claude/skills/review/logo.png": b"\xff", ".claude/skills/review/notes.md": "n\n"})
+
+    assert load_claude_code_project_files(tmp_path) == {".claude/skills/review/SKILL.md": "skill\n", ".claude/skills/review/notes.md": "n\n"}
+
+
+def test_claude_codes_skill_files_are_read_as_utf8_whatever_the_locale(tmp_path):
+    # In a Python of its own: this one may be in UTF-8 mode, as it is in a shell without a locale, and then no locale changes how it reads.
+    _claude_project(tmp_path, {".claude/skills/review/SKILL.md": "- Règle\n".encode()})
+    code = (
+        "import locale, sys; from whitney.project_files import load_claude_code_project_files; "
+        "print(locale.getencoding()); print(ascii(load_claude_code_project_files(sys.argv[1])))"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0", "PYTHONPATH": str(Path(project_files.__file__).parent.parent)}
+    run = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, env=env)
+    # Also called here, so mutation testing, which maps tests to the functions they call in-process, runs this test.
+    in_process = load_claude_code_project_files(tmp_path)
+
+    encoding, staged = (run.stdout.splitlines() + ["", ""])[:2]
+    assert encoding.replace("-", "").casefold() != "utf8", "the subprocess's locale must not be UTF-8, or this tests nothing"
+    assert staged == ascii({".claude/skills/review/SKILL.md": "- Règle\n"}), run.stderr
+    assert in_process == {".claude/skills/review/SKILL.md": "- Règle\n"}
+
+
 def test_claude_code_skills_under_the_evals_path_are_never_staged(tmp_path):
     _claude_project(tmp_path, {
         "AGENTS.md": "rule\n",

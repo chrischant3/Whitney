@@ -318,6 +318,30 @@ def test_a_claude_code_projects_own_rules_are_staged_as_written(load, tmp_path):
     assert staged(load(**CLAUDE_CODE, project_path=project(tmp_path, files))) == files
 
 
+def test_a_claude_code_baseline_has_none_of_the_projects_instruction_files(load, tmp_path):
+    agent = {".claude/agents/a.md": "---\nname: a\ndescription: A.\n---\n"}
+    files = {"CLAUDE.md": "- Team rule\n", ".claude/CLAUDE.md": "- Another\n", **agent}
+    assert staged(load(**CLAUDE_CODE, variant="baseline", project_path=project(tmp_path, files))) == agent
+
+
+def test_the_log_says_what_a_claude_code_run_left_out_of_the_project(load, tmp_path):
+    hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}]}
+    files = {"CLAUDE.md": "- Team rule\n", "AGENTS.md": "- Team rule\n", "kilo.jsonc": "{}", ".claude/settings.json": json.dumps({"permissions": {}, "hooks": hooks})}
+    folder = project(tmp_path, files)
+
+    of_the_project = load(**CLAUDE_CODE, project_path=folder).metadata
+    assert (of_the_project["asset_source"], of_the_project["project_hooks"]) == ("local project", [("PreToolUse", "Bash")])
+    assert of_the_project["not_staged"] == ["AGENTS.md", ".claude/settings.json (hooks)"]
+    assert of_the_project["not_staged_reasons"] == {
+        "AGENTS.md": "Claude Code doesn't read AGENTS.md beside a CLAUDE.md",
+        ".claude/settings.json (hooks)": "hooks run commands, so only the permissions block of the settings is staged",
+    }
+
+    assert load(**KILO, project_path=folder).metadata["project_hooks"] == []  # Kilo has no such hooks
+    of_the_template = load(**CLAUDE_CODE).metadata
+    assert (of_the_template["asset_source"], of_the_template["project_hooks"]) == ("template", [])
+
+
 @pytest.mark.parametrize("run", [KILO, CLAUDE_CODE], ids=["kilo", "claude-code"])
 @pytest.mark.parametrize("variant", ["template", "baseline"])
 def test_a_project_file_with_the_runs_own_key_in_it_stops_the_load(load, tmp_path, monkeypatch, run, variant):
@@ -332,6 +356,12 @@ def test_a_project_file_with_the_runs_own_key_in_it_stops_the_load(load, tmp_pat
     )
     monkeypatch.setenv("TEAM_KEY", "another-made-up-key-0123")
     assert skill in staged(load(**run, variant=variant, project_path=project(tmp_path, files), api_key_env="TEAM_KEY"))
+
+
+def test_claude_codes_usual_key_counts_when_the_run_names_no_other(load, tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    with pytest.raises(ValueError, match="^CLAUDE.md holds the value of a secret this run is given"):
+        load(**CLAUDE_CODE, project_path=project(tmp_path, {"CLAUDE.md": f"- Send {KEY}\n"}))
 
 
 def test_a_file_named_after_the_runs_own_key_stops_the_load_without_quoting_it(load, tmp_path, monkeypatch):

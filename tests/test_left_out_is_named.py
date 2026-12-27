@@ -245,6 +245,14 @@ def test_a_file_named_in_a_prompt_too_is_copied(project):
     assert files_not_staged("kilo", project) == []
 
 
+def test_a_file_named_in_a_prompt_that_is_a_list_is_copied(project):
+    put(project, "style.md")
+    staged_config(project, {"agents": {"build": {"system": ["Be brief.", "Follow {file:./style.md}"]}}})
+
+    assert load_project_files_for("kilo", project)["style.md"] == "made up\n"
+    assert files_not_staged("kilo", project) == []
+
+
 def test_a_pipe_or_a_file_that_cant_be_read_has_a_reason_of_its_own(project, monkeypatch):
     os.mkfifo(project / "pipe.md")
     put(project, "locked.md")

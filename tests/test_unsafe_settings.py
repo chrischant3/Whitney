@@ -439,6 +439,21 @@ def test_a_file_reference_is_read_as_the_fixture_writes_it(evals):
         fixture_files(put(evals, '{"agent": {"build": {"prompt": "{file:a\\u002fb/../../notes.md}"}}}'), "repo")
 
 
+def test_a_file_reference_is_read_without_the_fixtures_escapes_too(evals):
+    """A variant that changes another setting writes the config anew, and the path is /home/me/notes.md there."""
+    with pytest.raises(FixtureError, match="with {file:...} naming a path outside the project"):
+        fixture_files(put(evals, r'{"agent": {"build": {"prompt": "{file:\u002fhome/me/notes.md}"}}}'), "repo")
+
+
+def test_a_path_outside_the_project_is_refused_after_any_space(evals, project):
+    config = {"agent": {"build": {"prompt": "{file:\N{NO-BREAK SPACE}/home/me/notes.md}"}}}
+
+    with pytest.raises(FixtureError, match="with {file:...} naming a path outside the project"):
+        fixture_files(put(evals, config), "repo")
+    with pytest.raises(ValueError, match="^kilo.jsonc has {file:...} naming a path outside the project"):
+        loaded(project, config)
+
+
 def test_a_file_reference_that_runs_on_into_the_next_setting_is_refused(evals, project):
     """Kilo takes the path from the text of the config, up to the next }, so here it's the prompt that ends it: ../../notes.md in all."""
     agent = {"build": {"description": "{file:x", "prompt": "/../../../notes.md}"}}
