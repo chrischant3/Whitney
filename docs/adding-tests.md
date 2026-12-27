@@ -612,7 +612,7 @@ A load that Whitney read settles the result. No load settles it only if nothing 
 
 - a line of the output isn't an event Whitney knows, or a tool call isn't in the shape Whitney expects;
 - a step ended in tool calls and the output shows none;
-- a subagent ran. Kilo doesn't print a subagent's own tool calls, so a skill it loaded can't be seen.
+- a subagent ran, even one that ended in an error. Kilo doesn't print a subagent's own tool calls, so a skill it loaded can't be seen.
 
 `skill_not_loaded` also needs at least one tool call in the output. A reply with no tool calls is inconclusive, because an output with nothing in it can't show the skill stayed unloaded.
 
@@ -634,7 +634,7 @@ A **subagent** is a second agent, defined in `.kilo/agents/`, that the main agen
 |---|---|---|
 | `agent` | required | The agent's name: its file's name under `.kilo/agents/`, without `.md`. |
 
-These checks say only that the hand-off happened. Kilo doesn't print the subagent's own tool calls, so they can't say what the subagent did, and they don't see a hand-off made by another subagent.
+These checks say only that the hand-off happened, so on `kilo` one whose subagent then ended in an error counts. Kilo doesn't print the subagent's own tool calls, so they can't say what the subagent did, and they don't see a hand-off made by another subagent.
 
 They are inconclusive in the same cases as the skill checks, except that a subagent having run doesn't matter here.
 

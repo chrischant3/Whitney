@@ -88,6 +88,17 @@ def test_a_completed_kilo_task_call_is_a_doubt_since_the_subagents_calls_are_not
     assert read.doubt == "1 subagent(s) ran, and a subagent's own tool calls aren't in the stream"
 
 
+def test_a_kilo_task_call_whose_subagent_ended_in_an_error_is_a_doubt_too():
+    events = lines("kilo", "subagent-description")
+    [state] = [event["part"]["state"] for event in events if event["type"] == "tool_use"]
+    state.update(status="error", error="made-up API error")
+
+    read = tool_calls(text(events))
+
+    assert [(call.tool, call.ran, call.error) for call in read.calls] == [("task", False, "made-up API error")]
+    assert read.doubt == "1 subagent(s) ran, and a subagent's own tool calls aren't in the stream"
+
+
 def test_a_refused_kilo_task_call_hid_nothing():
     read = tool_calls(kilo("task-deny"))
 

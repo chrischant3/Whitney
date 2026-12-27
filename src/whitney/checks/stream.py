@@ -24,8 +24,9 @@ Later Task 50"; fixtures under tests/data/kilo-events/):
 - a completed `bash` call's exit code is `part.state.metadata.exit`: 0, 1 in
   bash-nonzero-exit, 128 for a failed `git diff` in skill-named.
 
-A subagent's own calls aren't in Kilo's stream, so a completed `task` call
-is a doubt: the subagent may have made calls the stream doesn't show.
+A subagent's own calls aren't in Kilo's stream, so a `task` call that started
+one is a doubt, even if it then failed (scoring.ran_subagent): the subagent
+may have made calls the stream doesn't show.
 
 Claude Code 2.1.322 (`claude -p --output-format stream-json --verbose`;
 docs/spike-findings.md, "Phase 5 Task 36" and "Phase 5 Task 37"; fixtures
@@ -75,6 +76,7 @@ from whitney.checks.skills import (
     _tool_use,
 )
 from whitney.lines import split_lines
+from whitney.scoring import ran_subagent
 
 SHOWN = 80  # characters of a call's input or command that a check's explanation and details keep
 # Characters kept before the match, so a long `cd ... && git commit` shows the commit and what led to it.
@@ -239,7 +241,7 @@ def _kilo_tool_calls(events: str) -> ToolCalls:
             continue
         tool, status, given = call
         ran = status == "completed"
-        subagents += tool == "task" and ran
+        subagents += ran_subagent(tool, event["part"]["state"])
         exit_code = _kilo_exit(event) if ran and tool == SHELL["kilo"][0] else None
         error = None if ran else event["part"]["state"].get("error")
         calls.append(ToolCall(

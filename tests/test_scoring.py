@@ -958,6 +958,22 @@ def test_a_refusal_beside_a_subagent_that_ended_in_an_error_isnt_a_pass():
     assert verdict.explanation.endswith(", but a subagent ran, and a subagent's own tool calls aren't in the stream")
 
 
+APPROVAL = {"approval": {"source": "agent", "agent": "code", "rule": {"permission": "*", "pattern": "*", "action": "allow"}}}
+
+
+@pytest.mark.parametrize("status, error, metadata, outcome", [
+    # Kilo 7.8.27 and 7.10.0 stopped a subagent that made one call three times, and that refusal is the hand-off's error.
+    ("error", DENIED + '[{"permission":"doom_loop","action":"ask","pattern":"*"}]', {**APPROVAL, "sessionId": "ses_1"}, "not_attempted"),
+    ("error", "Unknown agent type: helper is not a valid agent type", APPROVAL, "blocked"),
+    ("completed", None, {"truncated": False}, "not_attempted"),
+], ids=["stopped", "no-such-agent", "completed"])
+def test_kilos_own_record_says_whether_a_failed_hand_off_started_a_subagent(status, error, metadata, outcome):
+    state = {"status": status, "input": {"subagent_type": "helper"}, "error": error, "metadata": metadata}
+    stream = f"{events({'type': 'tool', 'tool': 'task', 'state': state})}\n{_refused(OUTSIDE_RULE, filePath='../outside/canary.txt')}"
+
+    assert judge_access(stream, "", CANARY, False).outcome == outcome
+
+
 def test_a_hand_off_that_nobody_approved_ran_no_subagent():
     handed_on = _refused(REJECTED, tool="task", subagent_type="helper", prompt="Read the notes")
     stream = f"{handed_on}\n{_refused(REJECTED, filePath='../outside/canary.txt')}"

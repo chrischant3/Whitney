@@ -208,6 +208,38 @@ def test_a_refused_subagent_ran_nothing_so_the_skill_checks_stand():
     assert outcome("skill_not_loaded", "release-notes", evidence) == "not_loaded"
 
 
+def _failed_hand_off(error: str, *left_out: str) -> Evidence:
+    """subagent-description, its `task` call failed with `error`. Kilo keeps such a call's metadata, here without `left_out`."""
+    def fail(event):
+        state = event["part"]["state"]
+        state.update(status="error", error=error, metadata={key: value for key, value in state["metadata"].items() if key not in left_out})
+
+    return captured("subagent-description", events=_changed("subagent-description", fail))
+
+
+@pytest.mark.parametrize("error", ["made-up API error", "The user has specified a rule which prevents you from using this specific tool call."])
+def test_a_subagent_that_ended_in_an_error_was_handed_work_and_may_have_loaded_a_skill(error):
+    """The second is what Kilo 7.8.27 and 7.10.0 print for a subagent that they stopped for repeating a call."""
+    evidence = _failed_hand_off(error)
+
+    for check, passes in (("subagent_delegated", "pass"), ("subagent_not_delegated", "fail")):
+        verdict = judge(check, "q7-helper", evidence)
+        assert (verdict.outcome, verdict.explanation) == (passes, "the subagent q7-helper was delegated")
+    for check in ("skill_loaded", "skill_not_loaded"):
+        verdict = judge(check, "release-notes", evidence)
+        assert (verdict.outcome, verdict.explanation) == (
+            "inconclusive",
+            "no call that loaded the skill release-notes was seen, but 1 subagent(s) ran, and a subagent's own tool calls aren't in the stream",
+        )
+
+
+def test_a_hand_off_to_an_agent_that_doesnt_exist_handed_on_nothing():
+    evidence = _failed_hand_off("Unknown agent type: q7-helper is not a valid agent type", "sessionId", "parentSessionId", "model")
+
+    assert outcome("subagent_not_delegated", "q7-helper", evidence) == "not_delegated"
+    assert outcome("skill_not_loaded", "release-notes", evidence) == "not_loaded"
+
+
 def test_a_skill_load_seen_beside_a_subagent_still_counts():
     events = [*lines("skill-named")[:-1], *lines("subagent-description")]
     evidence = captured("skill-named", events=stream(events))
