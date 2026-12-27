@@ -228,3 +228,44 @@ def test_what_a_run_cost_still_counts_though_the_log_hides_the_figures(scored, c
     assert hides.replace('"', '\\"') not in log
     assert code == 1  # the first of the two runs reached the cap
     assert "which reached the cap (`--max-cost-usd 2.75`)" in said and "The agent runs made cost $2.75" in said
+
+
+HIDDEN_PRICE = "---\ntoken: '\"cost\": 0.05'\n---\n- Be brief.\n"  # with it hidden, a step's line isn't JSON any more
+
+
+def priced_steps(*prompts: tuple[int, int], cost: float = 0.05) -> list[dict]:
+    """A Kilo step for each of `prompts`, the tokens it sent anew and those the provider's cache gave."""
+    return [
+        {"type": "step_finish", "part": {"reason": "stop", "tokens": {"input": fresh, "cache": {"read": read, "write": 0}}, "cost": cost}} for fresh, read in prompts
+    ]  # fmt: skip
+
+
+def test_what_the_report_says_of_caching_and_subagents_stands_though_the_log_hides_the_figures(scored, capsys):
+    subagent = {"type": "tool_use", "part": {"type": "tool", "tool": "task", "callID": "t", "state": {"status": "completed", "input": {}, "output": "ok"}}}
+    events = [*kilo_stream("ls", "Done."), subagent, *priced_steps((20_000, 0), (15_000, 5_000))]
+
+    _, _, log = scored("kilo", {"check": "reply_contains", "pattern": "Done."}, lines(events), team={"team/AGENTS.md": HIDDEN_PRICE})
+
+    said = capsys.readouterr().out
+    assert '\\"cost\\": 0.05' not in log
+    assert "This agent run cost at least $0.10" in said and "used a subagent, whose cost Kilo doesn't report" in said
+    assert "25% of what these runs sent again came from the provider's prompt cache" in said
+
+
+def test_a_cost_that_no_harness_prints_stops_a_capped_run_though_the_log_hides_it(scored, capsys):
+    events = [*kilo_stream("ls", "Done."), *priced_steps((20_000, 0), cost=2e13)]
+    team = {"team/AGENTS.md": HIDDEN_PRICE.replace("0.05", "20000000000000.0")}
+
+    scored("kilo", {"check": "reply_contains", "pattern": "Done."}, lines(events), team=team, options=["--max-cost-usd", "5", "--max-samples", "1"], scenarios=2)
+
+    assert "so what it cost isn't known and the cap (`--max-cost-usd 5`) couldn't be applied" in capsys.readouterr().out
+
+
+def test_a_record_has_an_entry_for_what_the_run_cost_only_if_its_events_no_longer_say():
+    run = {"exit_code": 0, "events": lines([*kilo_stream("ls", "Done."), *priced_steps((20_000, 0))]), "stderr": ""}
+
+    assert agent.redact_run(run, ["made-up-0123"]) == run
+
+    hidden = agent.redact_run(run, ['"cost": 0.05'])
+    assert hidden["cost"]["usd"] == 0.05
+    assert agent.redact_run(hidden, ["made-up-0123"]) == hidden  # a captured local run is redacted twice

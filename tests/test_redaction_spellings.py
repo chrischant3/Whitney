@@ -64,6 +64,13 @@ def test_a_key_is_redacted_without_any_scheme_before_it(header):
     assert redact("401 for key made-up-key-0123456789", [header]) == "401 for key [redacted]"
 
 
+def test_a_key_that_ends_in_equals_signs_is_found_in_the_query_of_an_address():
+    padded = "made-up-0123=="
+    provider = {"options": {"baseURL": f"https://llm.example/v1?version=2&api_key={padded}"}}
+
+    assert redact(f"sent {padded}", provider_secrets({"provider": {"p": provider}}, {})) == "sent [redacted]"
+
+
 @pytest.mark.parametrize("stored", ["a1b2-c3d4\n", "a1b2-c3d4\r\n", "\ta1b2-c3d4", "Bearer a1b2-c3d4\n"], ids=["line break", "Windows line break", "tab", "after a scheme"])
 def test_a_short_key_is_redacted_without_the_line_break_or_tab_it_was_stored_with(stored):
     said = json.dumps({"output": "the agent wrote a1b2-c3d4 here, and a1b2-c3d4"})

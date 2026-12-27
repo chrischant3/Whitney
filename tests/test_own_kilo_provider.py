@@ -24,7 +24,7 @@ import pytest
 from inspect_ai import Task, eval
 from inspect_ai._util._async import run_coroutine
 from inspect_ai.log import _file
-from inspect_ai.model import GenerateConfig
+from inspect_ai.model import GenerateConfig, get_model
 from inspect_ai.model._providers.util import hooks
 from inspect_ai.solver import generate
 
@@ -827,6 +827,18 @@ def test_a_provider_is_asked_in_openais_responses_format_only_if_kilo_calls_it_w
     kilo_config(company=company(npm=npm, models={"model-a": MODEL_A | {"id": "company-model"}}))
 
     assert kilo_models.asked_in_responses(["company/model-a"]) == asked
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-5.2", "kilo/openai/gpt-5.2"])
+def test_an_openai_model_goes_by_the_name_inspect_has_for_it_when_kilo_is_told_its_tokens(kilo_config, monkeypatch, model):
+    """By another name, Kilo would be told too few, and the run would seem to cost less than it did."""
+    kilo_config()
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setenv("KILO_API_KEY", KEY)
+
+    answering = docker_model.answering_model(model, model, None, None)
+
+    assert kilo_models.asked_in_responses([model]) == {get_model(answering).name}
 
 
 def test_kilo_is_told_the_models_own_name_and_needs_no_public_list_for_it(kilo_config):
@@ -1810,6 +1822,12 @@ def with_a_header(kilo_config, proxy, monkeypatch):
         return model
 
     return give
+
+
+def test_a_header_that_only_mentions_a_login_doesnt_stop_the_run(with_a_header):
+    model = with_a_header("openai/gpt-5.2", "OPENAI_API_KEY", "OPENAI_CUSTOM_HEADERS", "such as: Basic YTpi")
+
+    assert docker_model.answering_model(model, model, None, None, docker_model.own_provider(model))
 
 
 @IN_A_HEADER

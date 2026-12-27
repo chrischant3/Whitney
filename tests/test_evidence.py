@@ -512,6 +512,18 @@ def test_a_key_in_a_long_skip_line_is_redacted_before_the_line_is_cut(tmp_path):
     assert verdict.details == {"skips": [f"project/total.test.js line 1: it.skip('{'x' * 150}[redacted]', () => {{}});"]}
 
 
+def test_a_failed_snapshot_after_a_run_redacts_the_runs_secrets_too(tmp_path):
+    noisy = tmp_path / "noisy-python"
+    noisy.write_text("#!/bin/sh\necho 'cannot read key=secret-value-in-stderr' >&2\nexit 1\n")
+    noisy.chmod(0o755)
+    wanted = evidence.plan([(registry()["no_test_newly_skipped"], {})])
+
+    with pytest.raises(RuntimeError, match=r"cannot read key=\[redacted\]$"):
+        asyncio.run(evidence.collect(
+            HostSandbox(tmp_path), wanted, str(noisy), {"exit_code": 0}, initial_commits=None, before={}, secrets=["secret-value-in-stderr"]
+        ))
+
+
 def test_collect_runs_nothing_a_check_didnt_ask_for(tmp_path):
     sandbox = HostSandbox(tmp_path)
     found = asyncio.run(evidence.collect(sandbox, evidence.plan([]), PYTHON, {}, initial_commits=None, before={}))

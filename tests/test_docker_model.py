@@ -167,6 +167,13 @@ def test_any_other_address_of_such_a_service_still_works(no_services, monkeypatc
     assert docker_model.answering_model(model, model, None, None) == model
 
 
+@pytest.mark.parametrize("model", dict.fromkeys(model for model, _ in SERVICES))
+def test_such_a_service_works_at_its_usual_address(no_services, monkeypatch, model):
+    monkeypatch.delenv("INSPECT_EVAL_MODEL_BASE_URL", raising=False)
+
+    assert docker_model.answering_model(model, model, None, None) == model
+
+
 def test_only_the_address_that_inspect_would_call_counts(no_services, monkeypatch):
     """It takes the first that is set, and its own variable for any address last."""
     with_a_key, bedrock = "https://llm.example.com/k3y-made-up-0123456789", "anthropic/bedrock/made-up"
