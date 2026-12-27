@@ -217,8 +217,8 @@ class Evidence:
         )
 
     def run_completed(self) -> bool:
-        """True if the harness exited 0 and the run didn't end early (scoring.run_completed)."""
-        return scoring.run_completed({"exit_code": self.exit_code, "ended_early": self.ended_early})
+        """True if the harness exited 0, the run didn't end early, and Kilo's sandbox didn't stop it mid-step (scoring.run_completed)."""
+        return scoring.run_completed({"exit_code": self.exit_code, "ended_early": self.ended_early, "events": self.events})
 
 
 def snapshot_problem(

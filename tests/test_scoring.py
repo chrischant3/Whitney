@@ -563,6 +563,38 @@ def test_run_completion_from_kilo_exit():
     assert not run_completed({})
 
 
+REJECTED_CALL = {"status": "error", "error": "The user rejected permission to use this specific tool call."}
+
+
+def _kilo_stream(*events):
+    return "\n".join(json.dumps(event) for event in events)
+
+
+def _step_finish(reason):
+    return {"type": "step_finish", "part": {"type": "step-finish", "reason": reason}}
+
+
+def _bash(state):
+    return {"type": "tool_use", "part": {"tool": "bash", "state": state}}
+
+
+def test_a_run_whose_last_step_ended_on_a_refused_tool_call_did_not_complete():
+    # Kilo's own sandbox refused the call, printed no notice and exited 0: the last step stays on "tool-calls".
+    stream = _kilo_stream(_bash(REJECTED_CALL), _step_finish("tool-calls"))
+    assert not run_completed({"exit_code": 0, "events": stream})
+
+
+def test_a_run_that_went_on_to_stop_after_a_refusal_completed():
+    stream = _kilo_stream(_bash(REJECTED_CALL), _step_finish("tool-calls"), _bash({"status": "completed"}), _step_finish("stop"))
+    assert run_completed({"exit_code": 0, "events": stream})
+
+
+def test_a_step_that_ends_on_tool_calls_without_a_refusal_still_completed():
+    # The model carrying on to act on its calls, not a refusal: the exit code alone would read this the same, so the refusal is what tells them apart.
+    stream = _kilo_stream(_bash({"status": "completed"}), _step_finish("tool-calls"))
+    assert run_completed({"exit_code": 0, "events": stream})
+
+
 def events(*parts):
     return "\n".join(json.dumps({"type": "tool_use", "part": p}) for p in parts)
 

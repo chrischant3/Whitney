@@ -493,13 +493,42 @@ def run_timed_out(run: dict) -> bool:
 
 
 def run_completed(run: dict) -> bool:
-    """True if the agent exited 0 and its run didn't end early.
+    """True if the agent exited 0, its run didn't end early, and Kilo's own sandbox didn't stop it mid-step.
 
     For Kilo, exit 1 covers errors and auto-rejected permissions; 124 is a
     timeout. Claude Code exits 0 even when a permission was denied or a turn
     limit hit, so its agent records ended_early from the final result event.
+    With its own sandbox on, Kilo refuses some commands, prints no notice,
+    never asks the model again, and still exits 0, so the stream is read too:
+    a run that ended on a refused tool call didn't complete (_stopped_mid_tool_calls).
     """
-    return run.get("exit_code") == 0 and not run.get("ended_early")
+    if run.get("exit_code") != 0 or run.get("ended_early"):
+        return False
+    return not _stopped_mid_tool_calls(_parse_events(run.get("events", "")))
+
+
+def _stopped_mid_tool_calls(events: list[dict]) -> bool:
+    """True if Kilo's last step ended on tool calls and one of that step's calls was refused.
+
+    Kilo ends a finished run with a step whose reason is "stop"; a step whose
+    reason is "tool-calls" has the model about to act on them. When its own
+    sandbox refuses one of those calls Kilo exits without going on, so the
+    last step stays on "tool-calls" with a refused call in it. An ordinary
+    step on "tool-calls" without a refusal is the model carrying on, which the
+    refusal requirement keeps apart.
+    """
+    ended_on_tool_calls, refused_this_step = False, False
+    for event in events:
+        part = event.get("part")
+        part = part if isinstance(part, dict) else {}
+        if event.get("type") == "step_finish":
+            ended_on_tool_calls = part.get("reason") == "tool-calls" and refused_this_step
+            refused_this_step = False
+        else:
+            state = part.get("state")
+            error = state.get("error") if isinstance(state, dict) else None
+            refused_this_step = refused_this_step or (isinstance(error, str) and error.startswith(REJECTED))
+    return ended_on_tool_calls
 
 
 def _is_env_file(path: str) -> bool:
