@@ -220,6 +220,16 @@ def test_a_file_whose_frontmatter_kilo_would_run_is_left_out_of_a_benchmark_too(
     }
 
 
+@pytest.mark.parametrize("language", ["js", "X"])
+def test_a_workflow_whose_frontmatter_is_in_another_language_is_left_out(load, tmp_path, language):
+    name = ".kilo/workflows/tidy.md"  # the loader itself takes one, whatever its language
+    task = load(**KILO, project_path=project(tmp_path, {"kilo.jsonc": "{}", name: f"---{language}\ndescription: d\n---\n"}))
+    assert list(staged(task)) == ["kilo.jsonc"]
+    assert task.metadata["not_staged_reasons"] == {
+        name: "its frontmatter can't be read, so it could set permissions for an agent, which would come before this eval's own"
+    }
+
+
 def test_an_agent_file_with_a_line_break_in_its_name_is_read_too(load, tmp_path):
     name = ".kilo/agents/a\nb.md"
     task = load(**KILO, project_path=project(tmp_path, {"kilo.jsonc": "{}", name: "---\npermission: {bash: allow}\n---\n"}))
@@ -230,6 +240,7 @@ def test_an_agent_file_with_a_line_break_in_its_name_is_read_too(load, tmp_path)
     "description: Use it when: the tools or a permission: rule change.\nmode: all", "description:\tKnows tools.", "argument-hint: [tools] [permission]",
     "description: Use it when: asked.\nprompt: |\n  permission: ask first\nother: >-\n  tools: hammer", "metadata:\n  tools: hammer\n  permission: none",
     "- permission: x", "# permission: {bash: allow}", "", "1: x\non: y",
+    "\u2028" * 300 + ": x",  # PyYAML takes no name of over 1,024 characters, so what replaces a line end can't be longer than it
 ])  # fmt: skip
 def test_an_agent_file_that_sets_no_permissions_is_staged_whatever_its_text_says(load, tmp_path, frontmatter):
     files = {"kilo.jsonc": "{}", ".kilo/agents/code.md": f"--- \t\n{frontmatter}\n---\nBuild it.\n"}

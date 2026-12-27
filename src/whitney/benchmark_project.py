@@ -145,7 +145,7 @@ def _agent_reason(text: str) -> str | None:
     if opening.strip("- \t"):  # `---js` or `---json`: written in another language than YAML
         return UNREADABLE_REASON
     settings = YAML_1_1_LINE_ENDS.sub("_", settings)
-    for written in (settings, LINE_WITH_TEXT.sub(r"\1: text", settings)):
+    for written in (settings, LINE_WITH_TEXT.sub(r"\1: _", settings)):
         try:
             read = yaml.safe_load(written)
         except (yaml.YAMLError, ValueError, RecursionError):  # a ValueError is for a date that isn't one

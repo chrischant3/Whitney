@@ -382,7 +382,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             left_out.append((f"{relative}: {key}", INDEXING_REASON if key == INDEXING_KEY else UNKNOWN_SETTING_REASON))
         left_out += [(f"{relative}: {name}", UNSET_VARIABLE_REASON) for name in _strip_unset_allows(config)]
         for named, in_text in _files_named(relative, config):
-            named_files[named] = in_text or named_files.get(named, False)
+            named_files[named] = in_text | named_files.get(named, False)
         configs[relative] = config
 
     for pattern in sorted(instruction_patterns):

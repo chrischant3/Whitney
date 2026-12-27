@@ -267,11 +267,10 @@ The security work for 0.4.0 (2026-12-27) adds these, each checked by a second re
 tell it apart. The codec name's case in `agent.basic_login`, `agent._key_file`,
 `evalfile.fixture_files`, `project_files._load_kilo`, `tasks._turned_off` and `watch.run`. `None`
 for `False`, read only as a truth value: `keyed_by_id` in `agent.config_secrets`, `docker` in
-`claude_code._run`, `follow_symlinks` in `watch._env_files`, `left_running` in `watch.Watcher`,
-`ensure_ascii` in `project_files._reads_outside` and `_refuse_references`, and what `_load_kilo`
-starts from for a file it hasn't seen named (two). `None`, or no default, for `""` where
-`agent._filled_in`, `_from_files`, `_keep_the_login` and `_provider_addresses` look a variable up
-for `re.sub` (seven), which puts nothing in for either. `Host` in lower and upper case in
+`claude_code._run`, `follow_symlinks` in `watch._env_files`, `left_running` in `watch.Watcher`, and
+`ensure_ascii` in `project_files._reads_outside` and `_refuse_references`. `None`, or no default,
+for `""` where `agent._filled_in`, `_from_files`, `_keep_the_login` and `_provider_addresses` look a
+variable up for `re.sub` (seven), which puts nothing in for either. `Host` in lower and upper case in
 `docker_model._Sending.addressed` (four), since a header's name means the same in any. `"XXXX"` for
 `""` in 13 places where neither can be found, shown or sent on: `agent._after_a_scheme` (two), since
 `redact` looks for nothing under 8 characters; `agent.basic_login` (two), whose answer is `None` for

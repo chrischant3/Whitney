@@ -401,6 +401,12 @@ def test_kilo_keeps_a_config_without_one_or_with_one_in_a_servers_headers(projec
     assert because_of(project, config) == []
 
 
+def test_a_variable_with_the_name_of_a_file_in_the_project_is_still_a_variable(project):
+    put(project, "VERSION")
+
+    assert because_of(project, {"model": "a/{env:VERSION}"}) == ['{env:VERSION} in "model"']
+
+
 def test_an_mcp_server_of_the_wrong_type_stops_nothing(project):
     assert because_of(project, {"mcp": {"a": True}, "model": "{env:A}"}) == ['{env:A} in "model"']
 
