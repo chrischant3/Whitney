@@ -88,6 +88,8 @@ STAGED_CONFIG_KEYS = {
 INDEXING_KEY = "indexing"
 INDEXING_REASON = "left out of the staged config: Kilo would send the project's files, and could send your key, to the server it names"
 REACHING_CONFIG_KEYS = (INDEXING_KEY, "server", "remote_control", "enterprise", "retention")  # the last is for every session on the machine
+# Those of the settings left out that are objects to Kilo 7.8.27 and 7.10.0: for any other value, null too, it ignores the whole config (2026-12-27).
+LEFT_OUT_OBJECTS = ("provider", "mcp", *REFERENCE_KEYS, INDEXING_KEY, "server", "enterprise", "retention")
 UNKNOWN_SETTING_REASON = "left out of the staged config: it isn't a setting that Whitney knows to stay inside a run"
 TURNED_OFF_REASON = "off in a local run: it has Kilo start programs from the project's folders without asking"
 # Kilo 7.10.0 also takes the settings in these (`kilo debug config`). Whitney stages neither from a project, so only a fixture can bring one.
@@ -112,7 +114,7 @@ OTHER_LANGUAGE = re.compile(r"\ufeff*---(?!-|[^\S\n]*+(?:ya?ml|json)?[^\S\n]*+(?
 FRONTMATTER_REASON = (
     "the language after its opening `---` isn't YAML or JSON, so Kilo could run its frontmatter as code on the machine running the eval"
 )
-ESCAPED_PATH_REASON = "the staged config writes its name with an escape, such as \\u00fc, which Kilo doesn't read in a path"
+NAMES_AN_UNSTAGED_FILE_REASON = "left out of the staged config: it names a file that isn't staged, for which Kilo would ignore the whole config"
 OTHER_SETTING_REASON = (
     "the Kilo config names it in a setting other than a prompt, template or description, so it can hold a key or a login, "
     "and a staged file is copied into the run's log"
@@ -130,6 +132,7 @@ REFERENCE_START = re.compile(r"\{(?:env|file):")
 VARIABLE = re.compile(r"\{env:([^}]*)\}")
 VARIABLE_START = re.compile(r"\{env:(\w*)")
 FILE_PATH = re.compile(r"\{file:([^}]*)")
+ESCAPED_IN_JSON = re.compile(r'["\\\x00-\x1f\ud800-\udfff]')  # what Kilo writes with an escape as it turns a config back into JSON, before it fills it in
 FILLED_IN = re.compile(r"\{(env|file):([^}]+)")  # what Kilo fills in, or refuses, in a project's config; {env:} is only text to it
 TEXT_SETTINGS = ("prompt", "system", "template", "description")  # of an agent, a mode or a command: words for the model, so not a key
 DISGUISED_KEY = re.compile(rf"{REFERENCE_START.pattern}|^__proto__$")
@@ -345,7 +348,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             files[relative] = (root / relative).read_text(encoding="utf-8")
         except UnicodeDecodeError:
             left_out.append((relative, NOT_UTF8_REASON))
-    instruction_patterns, named_files = set(), {}
+    instruction_patterns, named_files, configs = set(), {}, {}
     for relative in config_paths:
         config = parse_jsonc(files[relative])
         if not isinstance(config, dict):
@@ -380,7 +383,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
         left_out += [(f"{relative}: {name}", UNSET_VARIABLE_REASON) for name in _strip_unset_allows(config)]
         for named, in_text in _files_named(relative, config):
             named_files[named] = in_text or named_files.get(named, False)
-        files[relative] = json.dumps(config, indent=2)
+        configs[relative] = config
 
     for pattern in sorted(instruction_patterns):
         # _instruction_matches never looks in the evals folder or through a symlinked one.
@@ -389,7 +392,7 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             if not (_is_project_file(root, relative) and _is_safe_file(match)):
                 continue
             if relative in config_paths:
-                continue  # staged above, without the settings that are left out of it
+                continue  # staged below, without the settings that are left out of it
             if _is_secret_asset(relative):
                 left_out.append((relative, SECRET_IMPORT_REASON))
             elif _is_kilo_settings_or_code(relative):
@@ -411,16 +414,40 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
     for relative in [name for name, text in files.items() if name.casefold() in PLAIN_CONFIG_PATHS and reaches_the_host(name, text)]:
         del files[relative]
         left_out.append((relative, KILO_SETTINGS_REASON))
+    # A setting that names one Kilo can't read in the project itself stays: Kilo ignores the config there, and so it does in the run.
+    unstaged = {name for name in named_files.keys() - files.keys() if _kilo_reads(root, name)}
+    for relative, config in configs.items():
+        left_out += [(f"{relative}: {name}", NAMES_AN_UNSTAGED_FILE_REASON) for name in _strip_files_named(relative, config, unstaged)]
+        files[relative] = json.dumps(config, indent=2)
     return files, sorted(set(left_out))
 
 
 def _files_named(relative: str, config: dict) -> list[tuple[str, bool]]:
-    """Each file in the project that the Kilo config `relative` names with {file:path}, and whether that is in one of TEXT_SETTINGS or a permission pattern.
+    """Each file in the project that the Kilo config `relative` names with {file:path}, and whether that is in one of TEXT_SETTINGS or a permission pattern."""
+    return [(posixpath.normpath(_where_kilo_looks(relative, path)), in_text) for path, in_text in _file_references(config)]
 
-    Kilo takes the path from the config's own folder.
+
+def _where_kilo_looks(config: str, path: str) -> str:
+    """The file that Kilo reads for a {file:path} in the Kilo config `config`, from the project's root.
+
+    It looks from the config's own folder, and a space beside the path is part of the name. Kilo fills a config in as JSON text, so
+    it looks for a quote, a backslash or a control character as JSON escapes it, and finds no file that has one in its name (seen on
+    7.8.27 and 7.10.0, 2026-12-27).
     """
-    folder = posixpath.dirname(relative)
-    return [(posixpath.normpath(posixpath.join(folder, path.strip())), in_text) for path, in_text in _file_references(config)]
+    path = ESCAPED_IN_JSON.sub(lambda found: json.dumps(found[0])[1:-1], path)
+    return posixpath.join(posixpath.dirname(config), os.path.expanduser(path))
+
+
+def _strip_files_named(relative: str, settings: dict, files: set[str], within: str = "") -> list[str]:
+    """Remove each setting of the Kilo config `relative` that names one of `files` with {file:path}; returns their names, each after `within`."""
+    names = []
+    for key, value in list(settings.items()):
+        if isinstance(value, dict):
+            names += _strip_files_named(relative, value, files, f"{within}{key}.")
+        if not files.isdisjoint(name for name, _ in _files_named(relative, {key: value})):
+            del settings[key]
+            names.append(f"{within}{key}")
+    return names
 
 
 def _file_references(value: object, in_text: bool = False) -> list[tuple[str, bool]]:
@@ -446,8 +473,6 @@ def _named_file_reason(root: Path, relative: str, evals: "_EvalsFolder | None", 
         return SECRET_IMPORT_REASON
     if _is_kilo_settings_or_code(relative):
         return KILO_SETTINGS_REASON
-    if json.dumps(relative) != f'"{relative}"':
-        return ESCAPED_PATH_REASON
     try:
         _decoded(root / relative)
     except UnicodeDecodeError:
@@ -1423,8 +1448,9 @@ def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
 def ignored_by_kilo(target: str, project_dir: Path, *, evals_path: Path | None = None) -> list[str]:
     """What to say of each Kilo config of a project that its loader stages and Kilo itself ignores as a whole, its permission rules included.
 
-    Kilo does so for an {env:NAME}, or a {file:path} it can't use, anywhere but in a comment or an MCP server's `headers`
-    (docs/load-order.md). The staged copy has some of those settings left out, so the config's rules can hold in a run only.
+    Kilo does so for an {env:NAME}, or a {file:path} it can't use, anywhere but in a comment or an MCP server's `headers`, and for a
+    setting of the wrong type, of which only LEFT_OUT_OBJECTS are looked at (docs/load-order.md). The staged copy has some of those
+    settings left out, so the config's rules can hold in a run only.
     Give it a project the loader takes: one it refuses can raise anything here.
     """
     root, said = _project_root(project_dir), []
@@ -1438,20 +1464,21 @@ def ignored_by_kilo(target: str, project_dir: Path, *, evals_path: Path | None =
                 server.pop("headers", None)
         found = {
             f'{{{kind}:{value}}} in "{key}"' for key, setting in config.items() for texts in keys_and_strings(setting) for text in texts
-            for kind, value in FILLED_IN.findall(text) if kind == "env" or not _kilo_reads(root, name, value)
+            for kind, value in FILLED_IN.findall(text) if kind == "env" or not _kilo_reads(root, _where_kilo_looks(name, value))
         }  # fmt: skip
+        found |= {f'"{key}" (not an object)' for key in LEFT_OUT_OBJECTS if not isinstance(config.get(key, {}), dict)}
         if found:
             said.append(one_line(
                 f"Kilo ignores the whole of this project's {name}, its permission rules included, because of {', '.join(sorted(found))} "
                 "(seen on four versions, from 7.8.27 to 7.11.3). So its rules aren't in force in the real project, whatever a run's results say. "
-                "Move that setting to your global Kilo config, or write it without the {env:...} or {file:...}"
+                "Correct that setting, or move it to your global Kilo config if it needs the {env:...} or {file:...}"
             ))
     return said
 
 
-def _kilo_reads(root: Path, config: str, path: str) -> bool:
-    """True if Kilo takes the {file:path} that `config` names: a file that is there, in the project or the git repository around it."""
-    file = os.path.normpath(root / posixpath.dirname(config) / os.path.expanduser(path))
+def _kilo_reads(root: Path, path: str) -> bool:
+    """True if Kilo takes a {file:...} that leads to `path` (_where_kilo_looks): a file that is there, in the project or the git repository around it."""
+    file = os.path.normpath(root / path)
     repository = next((folder for folder in (root, *root.parents) if _is_present(folder / ".git")), root)
     return os.path.isfile(file) and Path(file).resolve().is_relative_to(repository)
 

@@ -157,6 +157,9 @@ SECRET = "its name looks like a key's or a login's, and a staged file is copied 
 SETTINGS = "Kilo reads it as settings or code, which can run a command on the machine running the eval"
 NAMED = "the Kilo config names it, but "
 LINKED = NAMED + "it is a symlink, or inside a symlinked folder, and nothing is staged through a link"
+GONE = NAMED + "the project has no such file"
+FOR_ITS_FILE = "left out of the staged config: it names a file that isn't staged, for which Kilo would ignore the whole config"
+PROMPT = "kilo.jsonc: agent.build.prompt"
 
 
 def with_prompt(project: Path, reference: str, config: str = "kilo.jsonc") -> dict[str, str]:
@@ -166,9 +169,10 @@ def with_prompt(project: Path, reference: str, config: str = "kilo.jsonc") -> di
 
 
 @pytest.mark.parametrize("config, reference, name", [
-    ("kilo.jsonc", "./prompts/build.txt", "prompts/build.txt"), ("kilo.jsonc", " docs/../src/app.py ", "src/app.py"),
+    ("kilo.jsonc", "./prompts/build.txt", "prompts/build.txt"), ("kilo.jsonc", "docs/../src/app.py", "src/app.py"),
     (".kilo/kilo.jsonc", "../prompts/build.txt", "prompts/build.txt"), (".kilo/kilo.jsonc", "prompts/build.txt", ".kilo/prompts/build.txt"),
-    ("kilo.jsonc", "./secrets.md", "secrets.md"),
+    ("kilo.jsonc", "./secrets.md", "secrets.md"), ("kilo.jsonc", "prompts/\u00fcber \U0001f600.md", "prompts/\u00fcber \U0001f600.md"),
+    ("kilo.jsonc", " x.md ", " x.md "), ("kilo.jsonc", "a\\b.md", "a\\\\b.md"),  # Kilo looks for each as it stands in a config's JSON
 ])  # fmt: skip
 def test_a_prompt_file_the_config_names_is_staged(project, config, reference, name):
     put(project, name, "prompts/other.txt")
@@ -177,6 +181,7 @@ def test_a_prompt_file_the_config_names_is_staged(project, config, reference, na
 
     assert staged[name] == "made up\n"
     assert staged.keys() == {"CLAUDE.md", "kilo.jsonc", config, name}
+    assert json.loads(staged[config])["agent"]["build"] == {"prompt": f"Be brief. {{file:{reference}}}"}
     assert files_not_staged("kilo", project) == []
 
 
@@ -192,29 +197,78 @@ def test_a_file_named_in_a_permission_pattern_is_staged_too(project):
     (".git/config", NAMED + "it is inside .git/, which is never staged"), ("a/Node_Modules/x.md", NAMED + "it is inside Node_Modules/, which is never staged"),
     ("prompts/.env", NAMED + ".env files are never staged, except .env.example, .env.sample and .env.template"),
     ("evals/x.md", NAMED + "it is under the evals path, whose files are never staged"),
-    ("prompts/\u00fcber.md", "the staged config writes its name with an escape, such as \\u00fc, which Kilo doesn't read in a path"),
 ])  # fmt: skip
 def test_a_file_the_config_names_that_cant_be_staged_is_named(project, name, reason):
     put(project, name)
-    staged = with_prompt(project, f"./{name}")
+    with_prompt(project, f"./{name}")
 
-    assert load_project_files_for("kilo", project, evals_path=project / "evals").keys() == {"CLAUDE.md", "kilo.jsonc"}
-    assert files_not_staged_reasons("kilo", project, evals_path=project / "evals") == {name: reason}
-    assert f"{{file:./{name}}}" in json.loads(staged["kilo.jsonc"])["agent"]["build"]["prompt"]
+    staged = load_project_files_for("kilo", project, evals_path=project / "evals")
+    assert staged.keys() == {"CLAUDE.md", "kilo.jsonc"}
+    assert json.loads(staged["kilo.jsonc"]) == {"agent": {"build": {}}}
+    assert files_not_staged_reasons("kilo", project, evals_path=project / "evals") == {name: reason, PROMPT: FOR_ITS_FILE}
 
 
-def test_a_file_the_config_names_that_isnt_there_or_isnt_text_is_named(project):
+def test_a_file_the_config_names_that_isnt_text_or_is_a_link_is_named(project):
     (project / "logo.png").write_bytes(b"\x89PNG\xff")
+    (project / "linked.md").symlink_to("CLAUDE.md")
+
+    for name, reason in {"logo.png": "not UTF-8 text", "linked.md": LINKED}.items():
+        staged = with_prompt(project, name)
+        assert staged.keys() == {"CLAUDE.md", "kilo.jsonc"}
+        assert json.loads(staged["kilo.jsonc"]) == {"agent": {"build": {}}}
+        assert files_not_staged_reasons("kilo", project) == {name: reason, PROMPT: FOR_ITS_FILE}
+
+
+def test_a_file_kilo_cant_read_in_the_project_either_is_named_and_the_config_stays_as_it_is(project):
+    """Kilo ignores the config for it, in a run as in the project, so the run shows what the team has."""
+    put(project, "x.md")
     link(project, "prompts/linked.md", "rules.md")
     link(project, "team", "rules")
 
     for name, reason in {
-        "prompts/gone.md": NAMED + "the project has no such file", "x" * 300: NAMED + "the project has no such file",
-        "prompts": NAMED + "it is a folder, not a file", "logo.png": "not UTF-8 text",
+        "prompts/gone.md": GONE, "x" * 300: GONE, " x.md ": GONE, "prompts": NAMED + "it is a folder, not a file",
         "prompts/linked.md": LINKED, "team/one.md": LINKED,
     }.items():  # fmt: skip
-        assert with_prompt(project, name).keys() == {"CLAUDE.md", "kilo.jsonc"}
+        staged = with_prompt(project, name)
+        assert staged.keys() == {"CLAUDE.md", "kilo.jsonc"}
+        assert json.loads(staged["kilo.jsonc"]) == {"agent": {"build": {"prompt": f"Be brief. {{file:{name}}}"}}}
         assert files_not_staged_reasons("kilo", project) == {name: reason}
+
+
+def test_a_name_with_a_character_that_json_escapes_is_given_as_kilo_looks_for_it(project):
+    with_prompt(project, "a\\\x00\n\x1f \ud800-\udfff.md")
+    assert files_not_staged_reasons("kilo", project) == {r"a\\\u0000\n\u001f \ud800-\udfff.md": GONE}
+
+    with_prompt(project, "!\x7f\u00fc\u2028\ud7ff\ue000\U0001f600.md")
+    assert files_not_staged_reasons("kilo", project) == {"!\x7f\u00fc\u2028\ud7ff\ue000\U0001f600.md": GONE}
+
+
+def test_a_config_keeps_its_rules_when_a_file_it_names_is_left_out(project):
+    put(project, "credentials.json", "style.md", "x.md")
+    (project / "SKILL.md").write_text("---js\n")  # copied at first, then left out for its frontmatter
+    login, style, folder = "{file:./credentials.json}", "{file:./style.md}", ".kilo/kilo.json"
+    config = {
+        "username": login, "permission": {"bash": "deny", "edit": {f"{login}/**": "ask", "*": "deny"}},
+        "command": {"tidy": {"template": f"Tidy {login}", "description": "Tidies"}}, "watcher": {"ignore": ["docs/**", login]},
+        "agent": {"a": {"prompt": f"{style} {login}", "description": style, "options": {"stop": [["{file:x.md}"]]}}, "b": {"prompt": "{file:gone.md}", "description": "{file:SKILL.md}"}},
+    }  # fmt: skip
+    (project / ".kilo").mkdir()
+    (project / folder).write_text(json.dumps({"model": "a/b", "agent": {"c": {"prompt": "{file:../credentials.json}"}}}))
+
+    assert staged_config(project, config) == {
+        "permission": {"bash": "deny", "edit": {"*": "deny"}}, "command": {"tidy": {"description": "Tidies"}}, "watcher": {},
+        "agent": {"a": {"description": style, "options": {}}, "b": {"prompt": "{file:gone.md}"}},
+    }  # fmt: skip
+    staged = load_project_files_for("kilo", project)
+    assert staged[folder] == '{\n  "model": "a/b",\n  "agent": {\n    "c": {}\n  }\n}'
+    assert staged.keys() == {"CLAUDE.md", "kilo.jsonc", folder, "style.md"}
+    left_out = [
+        ".kilo/kilo.json: agent.c.prompt", "kilo.jsonc: agent.a.options.stop", "kilo.jsonc: agent.a.prompt", "kilo.jsonc: agent.b.description",
+        "kilo.jsonc: command.tidy.template", "kilo.jsonc: permission.edit.{file:./credentials.json}/**", "kilo.jsonc: username", "kilo.jsonc: watcher.ignore",
+    ]  # fmt: skip
+    reasons = files_not_staged_reasons("kilo", project)
+    assert "isn't YAML or JSON" in reasons.pop("SKILL.md")
+    assert reasons == dict.fromkeys(left_out, FOR_ITS_FILE) | {"credentials.json": SECRET, "gone.md": GONE, "x.md": OTHER_SETTING}
 
 
 OTHER_SETTING = (
@@ -223,17 +277,20 @@ OTHER_SETTING = (
 )
 
 
-@pytest.mark.parametrize("config", [
-    {"agent": {"build": {"options": {"apiKey": "{file:./keys/openai}"}}}}, {"experimental": {"speech_to_text_api_key": "{file:keys/openai}"}},
-    {"agent": {"prompt": {"options": {"headers": {"Authorization": "Bearer {file:./keys/openai}"}}}}},
-    {"agent": {"build": {"options": {"stop": ["{file:./keys/openai}"]}}}}, {"username": "{file:./keys/openai}"},
+@pytest.mark.parametrize("config, staged, setting", [
+    ({"agent": {"build": {"options": {"apiKey": "{file:./keys/openai}"}}}}, {"agent": {"build": {"options": {}}}}, "agent.build.options.apiKey"),
+    ({"experimental": {"speech_to_text_api_key": "{file:keys/openai}"}}, {"experimental": {}}, "experimental.speech_to_text_api_key"),
+    ({"agent": {"prompt": {"options": {"headers": {"Authorization": "Bearer {file:./keys/openai}"}}}}}, {"agent": {"prompt": {"options": {"headers": {}}}}},
+     "agent.prompt.options.headers.Authorization"),
+    ({"agent": {"build": {"options": {"stop": ["{file:./keys/openai}"]}}}}, {"agent": {"build": {"options": {}}}}, "agent.build.options.stop"),
+    ({"username": "{file:./keys/openai}"}, {}, "username"),
 ])  # fmt: skip
-def test_a_file_named_outside_a_prompt_isnt_copied_since_it_can_be_a_key(project, config):
+def test_a_file_named_outside_a_prompt_isnt_copied_since_it_can_be_a_key(project, config, staged, setting):
     put(project, "keys/openai")
 
-    assert staged_config(project, config) == config
+    assert staged_config(project, config) == staged
     assert load_project_files_for("kilo", project).keys() == {"CLAUDE.md", "kilo.jsonc"}
-    assert files_not_staged_reasons("kilo", project) == {"keys/openai": OTHER_SETTING}
+    assert files_not_staged_reasons("kilo", project) == {"keys/openai": OTHER_SETTING, f"kilo.jsonc: {setting}": FOR_ITS_FILE}
 
 
 def test_a_file_named_in_a_prompt_too_is_copied(project):
@@ -268,9 +325,10 @@ def test_a_pipe_or_a_file_that_cant_be_read_has_a_reason_of_its_own(project, mon
     read = Path.read_bytes
     monkeypatch.setattr(Path, "read_bytes", lambda path: no_permission(path) if path.name == "locked.md" else read(path))  # chmod doesn't stop root
 
-    for name, reason in {"pipe.md": NAMED + "it isn't a regular file", "locked.md": NAMED + "it can't be read: Permission denied"}.items():
-        with_prompt(project, name)
-        assert files_not_staged_reasons("kilo", project) == {name: reason}
+    with_prompt(project, "pipe.md")
+    assert files_not_staged_reasons("kilo", project) == {"pipe.md": NAMED + "it isn't a regular file"}
+    with_prompt(project, "locked.md")
+    assert files_not_staged_reasons("kilo", project) == {"locked.md": NAMED + "it can't be read: Permission denied", PROMPT: FOR_ITS_FILE}
 
 
 def no_permission(path):
@@ -281,10 +339,10 @@ def test_a_file_the_config_names_that_is_left_out_already_is_named_once(project)
     put(project, ".kilo/agents/token.txt")
     link(project, ".kilo/agents/linked.md", "rules.md")
 
-    for name, reason in {".kilo/agents/token.txt": SECRET, ".kilo/agents/linked.md": LINK}.items():
+    for name, setting in {".kilo/agents/token.txt": [PROMPT], ".kilo/agents/linked.md": []}.items():
         with_prompt(project, name)
-        assert files_not_staged("kilo", project) == [".kilo/agents/linked.md", ".kilo/agents/token.txt"]
-        assert files_not_staged_reasons("kilo", project)[name] == reason
+        assert files_not_staged("kilo", project) == [".kilo/agents/linked.md", ".kilo/agents/token.txt", *setting]
+        assert files_not_staged_reasons("kilo", project) == {".kilo/agents/linked.md": LINK, ".kilo/agents/token.txt": SECRET} | dict.fromkeys(setting, FOR_ITS_FILE)
 
 
 def test_a_config_that_names_itself_is_staged_without_what_is_left_out_of_it(project):
@@ -315,7 +373,7 @@ def test_the_warning_names_the_file_and_the_setting_and_says_what_to_change(proj
     assert ignored_by_kilo("kilo", project) == [
         "Kilo ignores the whole of this project's kilo.jsonc, its permission rules included, because of {env:TEAM_KEY} in \"provider\" "
         "(seen on four versions, from 7.8.27 to 7.11.3). So its rules aren't in force in the real project, whatever a run's results say. "
-        "Move that setting to your global Kilo config, or write it without the {env:...} or {file:...}"
+        "Correct that setting, or move it to your global Kilo config if it needs the {env:...} or {file:...}"
     ]
     assert ignored_by_kilo("claude-code", project) == []
 
@@ -326,7 +384,7 @@ def test_the_warning_names_the_file_and_the_setting_and_says_what_to_change(proj
     ({"provider": {"{env:A}": {}}}, ['{env:A} in "provider"']), ({"provider": {"a": "{env:A"}}, ['{env:A} in "provider"']),
     ({"mcp": {"a": {"type": "local", "command": ["x"], "environment": {"KEY": "{env:A}"}}}}, ['{env:A} in "mcp"']),
     ({"mcp": {"a": {**REMOTE, "oauth": {"clientSecret": "{env:A}"}}}}, ['{env:A} in "mcp"']), ({"mcp": {"headers": {"url": "{env:A}"}}}, ['{env:A} in "mcp"']),
-    ({"mcp": {"a": "{env:A}", "b": REMOTE}}, ['{env:A} in "mcp"']), ({"mcp": "{env:A}"}, ['{env:A} in "mcp"']),
+    ({"mcp": {"a": "{env:A}", "b": REMOTE}}, ['{env:A} in "mcp"']), ({"mcp": "{env:A}"}, ['"mcp" (not an object)', '{env:A} in "mcp"']),
     ({"provider": {"a": {"options": {"headers": {"X": "{env:A}"}}}}}, ['{env:A} in "provider"']),
     ({"provider": {"a": "{env:B}", "b": "{env:A}", "c": "{env:A}"}, "model": "{env:C}"}, ['{env:A} in "provider"', '{env:B} in "provider"', '{env:C} in "model"']),
     ({"provider": {"a": "{env:A\nB\ud800}"}}, ['{env:A B?} in "provider"']),  # half a character, which a log can't hold
@@ -343,8 +401,16 @@ def test_kilo_keeps_a_config_without_one_or_with_one_in_a_servers_headers(projec
     assert because_of(project, config) == []
 
 
-def test_an_mcp_setting_of_the_wrong_type_stops_nothing(project):
-    assert because_of(project, {"mcp": {"a": True}, "model": "{env:A}"}) == because_of(project, {"mcp": None, "model": "{env:A}"}) == ['{env:A} in "model"']
+def test_an_mcp_server_of_the_wrong_type_stops_nothing(project):
+    assert because_of(project, {"mcp": {"a": True}, "model": "{env:A}"}) == ['{env:A} in "model"']
+
+
+@pytest.mark.parametrize("key", ["provider", "mcp", "reference", "references", "indexing", "server", "enterprise", "retention"])
+def test_a_setting_that_is_left_out_and_isnt_an_object_has_kilo_ignore_the_config(project, key):
+    for value in ("x", 1, None, ["x"]):
+        assert staged_config(project, {"permission": {"bash": "deny"}, key: value}) == {"permission": {"bash": "deny"}}  # so the rule holds in a run
+        assert because_of(project, {key: value}) == [f'"{key}" (not an object)']
+    assert because_of(project, {key: {}}) == []
 
 
 def test_a_variable_in_a_comment_does_no_harm(project):
@@ -355,11 +421,11 @@ def test_a_variable_in_a_comment_does_no_harm(project):
 
 @pytest.mark.parametrize("name, path", [
     ("kilo.jsonc", "../shared/rules.md"), ("kilo.jsonc", "./gone.md"), ("kilo.jsonc", "docs"), ("kilo.jsonc", "linked.md"), ("kilo.jsonc", "team/one.md"),
-    ("kilo.jsonc", "~/shared/rules.md"), ("kilo.jsonc", " docs/x.md "), ("kilo.jsonc", "docs/a\0b"), (".kilo/kilo.json", "docs/x.md"), (".kilocode/kilo.jsonc", "../../shared/rules.md"),
+    ("kilo.jsonc", "~/shared/rules.md"), ("kilo.jsonc", " docs/x.md "), ("kilo.jsonc", 'docs/a"b.md'), ("kilo.jsonc", "docs/a\0b"), (".kilo/kilo.json", "docs/x.md"), (".kilocode/kilo.jsonc", "../../shared/rules.md"),
 ])  # fmt: skip
 def test_a_file_that_isnt_there_or_is_outside_has_kilo_ignore_the_config(project, monkeypatch, name, path):
     monkeypatch.setenv("HOME", str(project.parent))
-    put(project, "docs/x.md")
+    put(project, "docs/x.md", 'docs/a"b.md')
     link(project, "linked.md", "rules.md")
     link(project, "team", "rules")
 
@@ -369,10 +435,11 @@ def test_a_file_that_isnt_there_or_is_outside_has_kilo_ignore_the_config(project
 @pytest.mark.parametrize("name, path", [
     ("kilo.jsonc", "docs/x.md"), ("kilo.jsonc", "./gone/../docs/x.md"), ("kilo.jsonc", "../project/docs/x.md"), ("kilo.jsonc", "~/project/docs/x.md"),
     ("kilo.jsonc", "team/../docs/x.md"), ("kilo.jsonc", "linked.md"), (".kilo/kilo.jsonc", "../docs/x.md"), (".kilo/kilo.jsonc", "y.md"),
+    ("kilo.jsonc", "docs/\u00fc .md"), ("kilo.jsonc", 'docs/a"b.md'),
 ])  # fmt: skip
 def test_kilo_keeps_a_config_that_names_a_file_in_the_project(project, monkeypatch, name, path):
     monkeypatch.setenv("HOME", str(project.parent))
-    put(project, "docs/x.md", ".kilo/y.md")
+    put(project, "docs/x.md", ".kilo/y.md", "docs/\u00fc .md", 'docs/a\\"b.md')
     link(project, "team", "rules")
     (project / "linked.md").symlink_to("docs/x.md")
 
