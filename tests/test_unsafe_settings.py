@@ -282,6 +282,26 @@ def test_a_projects_skill_addresses_cant_carry_a_variable_and_its_other_settings
     )
 
 
+def test_a_variable_or_a_file_reference_in_skills_paths_stops_the_run_before_the_paths_are_stripped(project):
+    """`skills.paths` is stripped from the staged config, so a reference there must stop the run before the strip.
+
+    The loader strips `skills.paths` as it strips the connection keys, but a `{env:...}` or `{file:...}` in it could
+    still send the key or read a file, so `_refuse_references` runs first and `_strip_skills` only after it. With the
+    old order the strip removed the reference and no run stopped, which this test would catch.
+    """
+    with pytest.raises(ValueError) as env_raised:
+        loaded(project, {"skills": {"paths": ["{env:MADE_UP_KEY}/skills"]}})
+    assert str(env_raised.value) == (
+        "kilo.jsonc names an environment variable ({env:...}) in `skills`, so Kilo could send its value, such as your key, to that address; write the address out"
+    )
+
+    with pytest.raises(ValueError) as file_raised:
+        loaded(project, {"skills": {"paths": ["{file:where.txt}"]}})
+    assert str(file_raised.value) == (
+        "kilo.jsonc has {file:...} in `skills`, so Whitney can't tell which folder or address Kilo would take skills from; write it out"
+    )
+
+
 @pytest.mark.parametrize("skills", [["{file:where.txt}"], {"urls": ["https://example.invalid/{file:where.txt}/"]}], ids=["a list", "urls"])
 def test_nothing_can_take_where_its_skills_come_from_out_of_a_file(evals, project, skills):
     """Kilo puts the file's text there, which can be a web address that whoever reads the config doesn't see."""
