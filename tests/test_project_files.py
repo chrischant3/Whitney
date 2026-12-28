@@ -1170,8 +1170,11 @@ def test_a_symlinked_kilocodemodes_is_not_staged(tmp_path):
     assert set(load_project_files(tmp_path)) == {"kilo.jsonc"}
 
 
+SKILL_URLS_REASON = "left out of the staged config: Whitney can't check the skills that Kilo fetches from there; copy one to .kilo/skills/ to test it"
+
+
 @pytest.mark.parametrize("config", ["kilo.jsonc", ".kilo/kilo.json"])
-def test_skills_paths_is_stripped_like_the_connection_keys_and_named(tmp_path, config):
+def test_skills_paths_and_urls_are_both_stripped_like_the_connection_keys_and_named(tmp_path, config):
     _kilo_project(tmp_path, {})
     (tmp_path / "kilo.jsonc").unlink()
     (tmp_path / config).parent.mkdir(parents=True, exist_ok=True)
@@ -1181,34 +1184,53 @@ def test_skills_paths_is_stripped_like_the_connection_keys_and_named(tmp_path, c
 
     staged = parse_jsonc(load_project_files(tmp_path)[config])
 
-    assert staged == {"skills": {"urls": ["https://example.invalid/skills/"]}, "permission": {"bash": "ask"}}
-    assert files_not_staged("kilo", tmp_path) == [f"{config}: skills.paths"]
+    # Both the folders setting and the web-addresses setting go; the now-empty skills object goes with them.
+    assert staged == {"permission": {"bash": "ask"}}
+    assert files_not_staged("kilo", tmp_path) == [f"{config}: skills.paths", f"{config}: skills.urls"]
     assert files_not_staged_reasons("kilo", tmp_path) == {
-        f"{config}: skills.paths": "left out of the staged config: its folders can be outside the project"
+        f"{config}: skills.paths": "left out of the staged config: its folders can be outside the project",
+        f"{config}: skills.urls": SKILL_URLS_REASON,
     }
 
 
-@pytest.mark.parametrize("listed, staged", [
-    (["../shared-skills", "/srv/skills"], {}),
-    (["https://example.invalid/a/../skills/", "~/skills", "HTTP://example.invalid/../x/", "./skills"],
-     {"skills": ["https://example.invalid/a/../skills/", "HTTP://example.invalid/../x/", "./skills"]}),
+def test_a_skills_dict_with_only_urls_strips_them_and_names_skills_urls(tmp_path):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": {"urls": ["https://example.invalid/skills/"]}, "permission": {"bash": "ask"}}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"permission": {"bash": "ask"}}
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: skills.urls": SKILL_URLS_REASON}
+
+
+@pytest.mark.parametrize("listed, staged, reason", [
+    # Folders outside the project only.
+    (["../shared-skills", "/srv/skills"], {}, "left out of the staged config: its folders can be outside the project"),
+    # Web addresses only; the in-project folder stays.
+    (["https://example.invalid/skills/", "./skills"], {"skills": ["./skills"]}, SKILL_URLS_REASON),
+    # Both an outside folder and web addresses: one entry, one sentence that says both.
+    (["https://example.invalid/a/../skills/", "~/skills", "HTTP://example.invalid/../x/", "./skills"], {"skills": ["./skills"]},
+     "left out of the staged config: its folders can be outside the project, and Whitney can't check the skills that Kilo "
+     "fetches from an address; copy one to .kilo/skills/ to test it"),
 ])  # fmt: skip
-def test_the_folders_outside_the_project_in_a_list_of_skills_are_stripped_like_skills_paths_and_named(tmp_path, listed, staged):
+def test_a_skills_list_strips_outside_folders_and_web_addresses_and_names_them_with_the_right_reason(tmp_path, listed, staged, reason):
     _kilo_project(tmp_path, {})
     (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": listed}))
 
     assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == staged
-    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: skills": "left out of the staged config: its folders can be outside the project"}
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: skills": reason}
 
 
-def test_a_list_of_skills_that_stays_in_the_project_is_staged_as_it_is(tmp_path):
+@pytest.mark.parametrize("skills, staged, name", [
+    (["https://example.invalid/skills/", "./.kilo/skills/", ".claude/skills/team"],
+     {"skills": ["./.kilo/skills/", ".claude/skills/team"]}, "kilo.jsonc: skills"),
+    ({"urls": ["https://example.invalid/skills/"]}, {}, "kilo.jsonc: skills.urls"),
+])  # fmt: skip
+def test_a_skills_web_address_is_left_out_of_the_staged_config_and_named(tmp_path, skills, staged, name):
+    # A list address names `skills`; a `skills.urls` address names `skills.urls`. The address itself is never named.
     _kilo_project(tmp_path, {})
-    (tmp_path / "kilo.jsonc").write_text('{"skills": ["https://example.invalid/skills/", "./skills"]}')
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": skills}))
 
-    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"skills": ["https://example.invalid/skills/", "./skills"]}
-    assert files_not_staged_reasons("kilo", tmp_path) == {
-        "kilo.jsonc: skills": "a run doesn't have the skills in the folders it lists; copy one to .kilo/skills/ to test it",
-    }
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == staged
+    assert files_not_staged_reasons("kilo", tmp_path) == {name: SKILL_URLS_REASON}
 
 
 @pytest.mark.parametrize("skills", [["./skills"], [".claude/skills", "skills"], [".kilo/skills-old"]])
@@ -1219,8 +1241,9 @@ def test_a_folder_that_a_list_of_skills_names_and_a_run_doesnt_have_is_named(tmp
     assert files_not_staged("kilo", tmp_path) == ["kilo.jsonc: skills"]
 
 
-@pytest.mark.parametrize("skills", [["https://example.invalid/skills/", "./.kilo/skills/", ".claude/skills/team"], [], [3], "./skills", {"urls": ["https://example.invalid/skills/"]}])
+@pytest.mark.parametrize("skills", [[], [3], "./skills", {"urls": []}])
 def test_skills_that_a_run_has_or_that_name_no_folder_arent_named_as_left_out(tmp_path, skills):
+    # An empty list, a non-string entry, a non-list value, and an empty urls all name nothing a run can't stage.
     _kilo_project(tmp_path, {})
     (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": skills}))
 

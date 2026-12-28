@@ -99,11 +99,12 @@ def test_an_eval_cant_have_kilo_fetch_skills_or_instructions(evals, config, name
     assert refusal({"kilo.jsonc": "{}"}, setting({f"/{key}": value for key, value in config.items()})).endswith(f"this gives 'kilo.jsonc' {named}, {RUNS_OR_SENDS}")
 
 
-def test_a_project_can_fetch_its_own_and_a_variant_keeps_it_but_cant_name_another_server(project):
+def test_a_project_skills_fetch_is_left_out_but_instructions_keep_a_web_address_and_a_variant_cant_name_another_server(project):
     config = {"skills": {"urls": ["https://team.invalid/skills/"]}, "instructions": ["https://team.invalid/rules.md"]}
     files = {"kilo.jsonc": json.dumps(config)}
 
-    assert loaded(project, config) == config
+    # The project's own skills fetch is left out of the staged config (a run can't check what Kilo serves from it); a web address in instructions stays.
+    assert loaded(project, config) == {"instructions": ["https://team.invalid/rules.md"]}
     assert json.loads(apply_variant(files, setting({"/permission": {"bash": "deny"}}))["kilo.jsonc"]) == {**config, "permission": {"bash": "deny"}}
     assert "'kilo.jsonc' a fetch from https://example.invalid in `skills`, which" in refusal(files, setting({"/skills/urls": ["https://example.invalid/"]}))
 

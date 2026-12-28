@@ -583,6 +583,16 @@ def test_an_opencode_config_the_main_config_also_names_keeps_its_own_reason(proj
     assert files_not_staged("kilo", project).count("opencode.json") == 1
 
 
+def test_an_opencode_config_an_agent_file_also_names_in_its_text_is_left_out_once_with_its_own_reason(project):
+    # The opencode config is named by the opencode loop; an agent file's {file:...} to the same path must not add a second entry.
+    put(project, ".kilo/opencode.json", ".kilo/agents/helper.md")
+    (project / ".kilo/opencode.json").write_text("{}")
+    (project / ".kilo/agents/helper.md").write_text("Follow {file:../opencode.json}.")
+
+    assert files_not_staged_reasons("kilo", project)[".kilo/opencode.json"] == OPENCODE
+    assert files_not_staged("kilo", project).count(".kilo/opencode.json") == 1
+
+
 def test_an_opencode_config_inside_the_evals_folder_is_not_named(project):
     (project / "opencode.json").write_text("{}")  # at the project root: named
     (project / ".kilo").mkdir()

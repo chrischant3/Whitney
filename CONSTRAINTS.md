@@ -312,7 +312,11 @@ len(...)` for `+` in `scoring.permission_requests` steps the scan back into the 
 read, but `REQUESTED_OPEN` matches only at a line start, so it still pairs the same openings.
 `_outside_paths(None, ...)` for the call's own tool in `scoring.judge_claude_code_access`, where the
 pending call is never a hand-off, so `None`, like the real tool, is not in `HANDOFF_TOOLS` and the
-same outside paths come back. Six explained
+same outside paths come back. `named.add(None)` for `named.add(referenced)` in the agent-file-reference
+loop of `project_files._load_kilo`, a dedup guard: a second agent file that names the same unstaged file
+adds the identical Not-Staged entry, which the final `sorted(set(...))` collapses. (The same guard for an
+opencode config the main loop also named is not equivalent, and a test now catches it: there the second
+entry carries a different reason.) Six explained
 above went the same day: tests now catch `encoding=None` in `watch.load_rules`, `rule_missing`,
 `_settings` and `env_secrets` (and `encoding` left out there), with a locale of their own, and
 `Repo.fingerprint` without `--format`, which stops at a branch whose commit has gone.

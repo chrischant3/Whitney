@@ -58,6 +58,13 @@ NOT_UTF8_REASON = "not UTF-8 text"
 SKILLS_KEY, SKILL_PATHS_KEY, SKILL_URLS_KEY = "skills", "paths", "urls"
 WEB_ADDRESS = ("http://", "https://")
 SKILL_PATHS_REASON = "left out of the staged config: its folders can be outside the project"
+# A skills web address (skills.urls, or one in a skills list) is left out too: a run can't fetch and check what Kilo would serve from there.
+SKILL_URLS_REASON = "left out of the staged config: Whitney can't check the skills that Kilo fetches from there; copy one to .kilo/skills/ to test it"
+# A skills list that holds both an outside folder and a web address is named once, with both reasons in one sentence.
+SKILL_FOLDERS_AND_URLS_REASON = (
+    "left out of the staged config: its folders can be outside the project, and Whitney can't check the skills that Kilo "
+    "fetches from an address; copy one to .kilo/skills/ to test it"
+)
 SKILL_LIST_REASON = "a run doesn't have the skills in the folders it lists; copy one to .kilo/skills/ to test it"
 # So are references: folders and git repositories that Kilo 7.8.28 and 7.11.3 have the agent read without asking, wherever
 # they are, unless the config has a rule of its own for external_directory (seen 2026-12-26). It takes either name.
@@ -364,17 +371,6 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
         instruction_patterns.update(instructions_in(config))
         for key in CONNECTION_CONFIG_KEYS:
             config.pop(key, None)
-        if named := _skill_folders(config):
-            left_out.append((f"{relative}: {named}", SKILL_PATHS_REASON))
-            skills = config.pop(SKILLS_KEY)
-            if isinstance(skills, dict):
-                rest = {key: value for key, value in skills.items() if key != SKILL_PATHS_KEY}
-            else:
-                rest = [entry for entry in skills if not _is_a_folder_outside(entry)]
-            if rest:
-                config[SKILLS_KEY] = rest
-        elif _lists_other_folders(config.get(SKILLS_KEY)):
-            left_out.append((f"{relative}: {SKILLS_KEY}", SKILL_LIST_REASON))
         for key in REFERENCE_KEYS:
             if key in config:
                 del config[key]
@@ -385,6 +381,8 @@ def _load_kilo(root: Path, evals_path: Path | None) -> tuple[dict[str, str], lis
             del config[SHELL_CONFIG_KEY]
             left_out.append((f"{relative}: {SHELL_CONFIG_KEY}", COMMAND_CONFIG_REASON))
         _refuse_references(relative, config)
+        # After the refusals, so a skills address that carries a variable or a {file:...} stops the run instead of being stripped.
+        left_out += _strip_skills(relative, config)
         for key in config.keys() - STAGED_CONFIG_KEYS:
             del config[key]
             left_out.append((f"{relative}: {key}", INDEXING_REASON if key == INDEXING_KEY else UNKNOWN_SETTING_REASON))
@@ -833,6 +831,49 @@ def keys_and_strings(value) -> tuple[list[str], list[str]]:
             keys += item
             left += item.values()
     return keys, strings
+
+
+def _strip_skills(relative: str, config: dict) -> list[tuple[str, str]]:
+    """Take out the skills a run can't stage from a Kilo config and name each, leaving the rest of the config.
+
+    `skills.paths` and `skills.urls` each go whole, named apart, since Kilo takes skill folders from the
+    first (which can be outside the project) and fetches skills from web addresses in the second. A
+    `skills` list keeps only the folders a run stages: a folder outside the project and a web address
+    both go, named once as `skills` (with both reasons in one sentence when both are present). A list
+    that only names in-project folders a run doesn't have stays as it is, named so the reader copies one in.
+    """
+    skills = config.get(SKILLS_KEY)
+    if isinstance(skills, dict):
+        named = []
+        if SKILL_PATHS_KEY in skills:
+            del skills[SKILL_PATHS_KEY]
+            named.append((f"{relative}: {SKILLS_KEY}.{SKILL_PATHS_KEY}", SKILL_PATHS_REASON))
+        if skills.get(SKILL_URLS_KEY):
+            del skills[SKILL_URLS_KEY]
+            named.append((f"{relative}: {SKILLS_KEY}.{SKILL_URLS_KEY}", SKILL_URLS_REASON))
+        if not skills:
+            del config[SKILLS_KEY]
+        return named
+    if isinstance(skills, list):
+        outside = any(_is_a_folder_outside(entry) for entry in skills)
+        addresses = any(_is_an_address(entry) for entry in skills)
+        if outside or addresses:
+            rest = [entry for entry in skills if not _is_a_folder_outside(entry) and not _is_an_address(entry)]
+            if rest:
+                config[SKILLS_KEY] = rest
+            else:
+                del config[SKILLS_KEY]
+            return [(f"{relative}: {SKILLS_KEY}", _skills_reason(outside, addresses))]
+        if _lists_other_folders(skills):
+            return [(f"{relative}: {SKILLS_KEY}", SKILL_LIST_REASON)]
+    return []
+
+
+def _skills_reason(outside: bool, addresses: bool) -> str:
+    """The reason a `skills` list was named: its outside folders, its web addresses, or both in one sentence."""
+    if outside and addresses:
+        return SKILL_FOLDERS_AND_URLS_REASON
+    return SKILL_PATHS_REASON if outside else SKILL_URLS_REASON
 
 
 def _skill_folders(config: dict) -> str | None:
