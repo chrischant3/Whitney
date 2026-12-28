@@ -57,6 +57,12 @@ NOT_UTF8_REASON = "not UTF-8 text"
 # web addresses (7.8.28 and 7.11.3), and then the ones outside the project are.
 SKILLS_KEY, SKILL_PATHS_KEY, SKILL_URLS_KEY = "skills", "paths", "urls"
 WEB_ADDRESS = ("http://", "https://")
+# Kilo runs on Node, whose URL parser (the WHATWG standard, used by fetch) removes every tab, newline and
+# carriage return from a URL and trims leading and trailing C0 controls and spaces before fetching. Whitney
+# matches what Kilo would actually fetch, not the raw bytes: without this, a single space before the scheme
+# (" https://...") or a tab inside it ("ht\ttps://...") would hide a skills web address from the strip.
+URL_REMOVED = dict.fromkeys((0x09, 0x0A, 0x0D))  # tab, newline, carriage return: removed from anywhere in the string
+URL_TRIMMED = "".join(map(chr, range(0x21)))  # C0 controls and space (U+0000–U+0020): trimmed from both ends
 SKILL_PATHS_REASON = "left out of the staged config: its folders can be outside the project"
 # A skills web address (skills.urls, or one in a skills list) is left out too: a run can't fetch and check what Kilo would serve from there.
 SKILL_URLS_REASON = "left out of the staged config: Whitney can't check the skills that Kilo fetches from there; copy one to .kilo/skills/ to test it"
@@ -895,8 +901,13 @@ def _lists_other_folders(skills: object) -> bool:
     return any(not folder.startswith(staged) for folder in folders)
 
 
+def _as_kilo_fetches(entry: str) -> str:
+    """`entry` as Kilo's URL parser sees it: every tab, newline and carriage return gone, C0 controls and spaces trimmed off both ends."""
+    return entry.translate(URL_REMOVED).strip(URL_TRIMMED)
+
+
 def _is_an_address(entry: object) -> bool:
-    return isinstance(entry, str) and entry.lower().startswith(WEB_ADDRESS)
+    return isinstance(entry, str) and _as_kilo_fetches(entry).lower().startswith(WEB_ADDRESS)
 
 
 def _fetches(config: dict) -> list[str]:
@@ -907,8 +918,9 @@ def _fetches(config: dict) -> list[str]:
     rest of an address can hold a key.
     """
     skills = config.get(SKILLS_KEY)
-    listed = keys_and_strings(skills.get(SKILL_URLS_KEY))[1] if isinstance(skills, dict) else [*filter(_is_an_address, skills if isinstance(skills, list) else [])]
-    instructions = [*filter(_is_an_address, instructions_in(config))]
+    raw = keys_and_strings(skills.get(SKILL_URLS_KEY))[1] if isinstance(skills, dict) else [entry for entry in (skills if isinstance(skills, list) else []) if _is_an_address(entry)]
+    listed = [_as_kilo_fetches(entry) for entry in raw]
+    instructions = [_as_kilo_fetches(entry) for entry in instructions_in(config) if _is_an_address(entry)]
     return [f"a fetch from {_server(address)} in `{key}`" for key, addresses in ((SKILLS_KEY, listed), ("instructions", instructions)) for address in addresses]
 
 

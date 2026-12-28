@@ -86,6 +86,9 @@ ADDRESSES = [
     ({"instructions": ["AGENTS.md", "https://example.invalid/rules.md"]}, "a fetch from https://example.invalid in `instructions`"),
     ({"skills": {"urls": ["https://me:made-up-0123@example.invalid/x?key=made-up-4567"]}}, "a fetch from https://example.invalid in `skills`"),
     ({"skills": {"urls": ["http://["]}}, "a fetch from an address in `skills`"),
+    # Kilo's URL parser trims leading whitespace and removes an embedded tab before fetching, so these still name the server.
+    ({"skills": ["./mine", " https://example.invalid/skills/"]}, "a fetch from https://example.invalid in `skills`"),
+    ({"skills": ["ht\ttps://example.invalid/skills/"]}, "a fetch from https://example.invalid in `skills`"),
 ]
 
 
