@@ -63,6 +63,10 @@ WEB_ADDRESS = ("http://", "https://")
 # (" https://...") or a tab inside it ("ht\ttps://...") would hide a skills web address from the strip.
 URL_REMOVED = dict.fromkeys((0x09, 0x0A, 0x0D))  # tab, newline, carriage return: removed from anywhere in the string
 URL_TRIMMED = "".join(map(chr, range(0x21)))  # C0 controls and space (U+0000–U+0020): trimmed from both ends
+# A special scheme (http, https) may be followed by any run of `/` or `\`, or none: Node resolves `https:host`,
+# `https:/host`, `https:\host` and `https:////host` all to the same host and fetches it. So the authority
+# delimiter is normalised to `://` before the scheme is matched, or `https:host` would hide a fetched address.
+WEB_SCHEME = re.compile(r"(?i)^(https?):[/\\]*")
 SKILL_PATHS_REASON = "left out of the staged config: its folders can be outside the project"
 # A skills web address (skills.urls, or one in a skills list) is left out too: a run can't fetch and check what Kilo would serve from there.
 SKILL_URLS_REASON = "left out of the staged config: Whitney can't check the skills that Kilo fetches from there; copy one to .kilo/skills/ to test it"
@@ -902,8 +906,9 @@ def _lists_other_folders(skills: object) -> bool:
 
 
 def _as_kilo_fetches(entry: str) -> str:
-    """`entry` as Kilo's URL parser sees it: every tab, newline and carriage return gone, C0 controls and spaces trimmed off both ends."""
-    return entry.translate(URL_REMOVED).strip(URL_TRIMMED)
+    """`entry` as Kilo's URL parser sees it: every tab, newline and carriage return gone, C0 controls and spaces trimmed off both ends, and an http(s) scheme's authority delimiter normalised to `://`."""
+    cleaned = entry.translate(URL_REMOVED).strip(URL_TRIMMED)
+    return WEB_SCHEME.sub(lambda match: f"{match.group(1)}://", cleaned)  # the pattern is anchored, so this rewrites at most the leading scheme
 
 
 def _is_an_address(entry: object) -> bool:

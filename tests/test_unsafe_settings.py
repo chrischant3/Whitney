@@ -89,6 +89,9 @@ ADDRESSES = [
     # Kilo's URL parser trims leading whitespace and removes an embedded tab before fetching, so these still name the server.
     ({"skills": ["./mine", " https://example.invalid/skills/"]}, "a fetch from https://example.invalid in `skills`"),
     ({"skills": ["ht\ttps://example.invalid/skills/"]}, "a fetch from https://example.invalid in `skills`"),
+    # A special scheme may use any run of `/` or `\`, or none: Node resolves all of these to the same host.
+    ({"skills": ["https:example.invalid/skills/"]}, "a fetch from https://example.invalid in `skills`"),
+    ({"skills": ["https:\\example.invalid/skills/"]}, "a fetch from https://example.invalid in `skills`"),
 ]
 
 

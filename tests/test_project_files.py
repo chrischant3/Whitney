@@ -1267,6 +1267,44 @@ def test_a_character_above_the_trimmed_range_before_the_scheme_is_not_a_fetched_
     }
 
 
+@pytest.mark.parametrize("address", [
+    "https:evil.invalid/s",       # no slashes after the scheme
+    "http:evil.invalid/s",        # the other special scheme, no slashes
+    "https:/evil.invalid/s",      # one slash
+    "https:\\evil.invalid/s",     # one backslash
+    "https:/\\evil.invalid/s",    # a slash then a backslash
+    "https:\\\\evil.invalid/s",   # two backslashes
+    "https:////evil.invalid/s",   # four slashes
+    "HTTPS:evil.invalid/s",       # upper case, no slashes
+    " https:evil.invalid/s",      # leading space and no slashes
+    "ht\ttps:evil.invalid/s",     # an embedded tab and no slashes
+])  # fmt: skip
+def test_a_skills_list_web_address_cant_hide_behind_odd_scheme_delimiters(tmp_path, address):
+    # Node's URL parser lets a special scheme (http, https) be followed by any run of `/` or `\`, or none, and
+    # resolves them all to the same host it fetches. So each of these names a server to Kilo and must be left
+    # out of the staged config, not kept as if it were an in-project folder.
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": [address, "./skills"]}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"skills": ["./skills"]}
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: skills": SKILL_URLS_REASON}
+
+
+@pytest.mark.parametrize("entry", ["\u00a0https://keep.invalid/s", "\ufeffhttps://keep.invalid/s"])
+def test_a_unicode_whitespace_prefix_the_url_parser_keeps_is_not_treated_as_a_fetched_address(tmp_path, entry):
+    # The strip matches Node's WHATWG URL parser, which removes only ASCII tab/newline/CR and trims C0 controls
+    # and spaces (up to U+0020); it does NOT strip U+00A0 or the BOM, so `new URL()` throws on these and Kilo
+    # would not fetch them. The entry therefore stays, named as a folder a run doesn't have. (If Kilo turns out
+    # to .trim() these first, this boundary is where that decision would be revisited.)
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": [entry]}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"skills": [entry]}
+    assert files_not_staged_reasons("kilo", tmp_path) == {
+        "kilo.jsonc: skills": "a run doesn't have the skills in the folders it lists; copy one to .kilo/skills/ to test it"
+    }
+
+
 @pytest.mark.parametrize("skills", [["./skills"], [".claude/skills", "skills"], [".kilo/skills-old"]])
 def test_a_folder_that_a_list_of_skills_names_and_a_run_doesnt_have_is_named(tmp_path, skills):
     _kilo_project(tmp_path, {})
