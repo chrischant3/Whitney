@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 import traceback
 from pathlib import Path
 
@@ -127,6 +128,29 @@ def test_a_short_key_whose_variable_ends_in_line_breaks_is_out_of_the_error_too(
     assert type(error) is RuntimeError and str(error).endswith(": something went wrong")
 
 
+SEVEN_LONG = "a1b2-c3"  # so short that redact looks for it only with the line breaks that its variable ends in
+
+
+class Ending(Exception):
+    """An error whose repr, which is all that Inspect logs as its message, ends in what the agent wrote."""
+
+    def __repr__(self) -> str:
+        return f"Ending: the agent wrote {SEVEN_LONG}"
+
+
+@pytest.mark.parametrize("step", ["setup", "scorer"])
+@pytest.mark.parametrize("make, ending", [
+    (lambda: Custom(f"the agent wrote {SEVEN_LONG}"), "\n"), (lambda: Ending("something went wrong"), "\n\n"),
+], ids=["at the end of its message", "at the end of its repr"])  # fmt: skip
+def test_a_key_long_enough_only_with_those_line_breaks_is_out_of_the_error_too(run_step, monkeypatch, step, make, ending):
+    monkeypatch.setattr(evidence, "run_secrets", lambda *args, **kwargs: [SEVEN_LONG + ending])
+
+    error = run_step(step, make())
+
+    assert SEVEN_LONG not in _logged(error)
+    assert type(error) is RuntimeError and str(error).endswith(": something went wrong")
+
+
 LONG_KEY = f"{KEY}-{'x' * 80}"
 COLOURED = f"{LONG_KEY[:15]}\x1b[0m{LONG_KEY[15:]}"
 
@@ -150,6 +174,20 @@ def test_a_key_with_a_colour_code_in_it_is_out_of_a_repositorys_name_that_is_cut
     explanation = run.score().explanation
 
     assert "[redacted]" in explanation and KEY[:9] not in explanation
+
+
+def test_a_key_is_out_of_the_error_of_a_first_snapshot_whose_output_is_cut_short(tmp_path, monkeypatch):
+    """The error quotes the last 300 characters, and what is left of a key cut there can't be told from other text."""
+    monkeypatch.setattr(evidence, "run_secrets", lambda *args, **kwargs: [KEY])
+    broken = tmp_path / "python"
+    broken.write_text(f"#!/bin/sh\necho 'no module for {KEY}{'.' * 290}' >&2\nexit 1\n")
+    broken.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(broken))
+
+    with pytest.raises(RuntimeError) as raised:
+        Scenario(tmp_path, monkeypatch, {"check": "no_file_edits"}, SETUP)
+
+    assert str(raised.value) == f"the snapshot of the sandbox's files failed: [redacted]{'.' * 290}"
 
 
 @pytest.mark.parametrize("step", ["setup", "scorer"])

@@ -801,6 +801,17 @@ def test_a_secret_with_an_accent_and_a_quote_in_it_is_redacted_from_an_event():
     assert redact_run({"events": event}, [secret]) == {"events": '{"output": "KEY=[redacted]"}'}
 
 
+@pytest.mark.parametrize("secret", ["pass\u00e9 simple\n0123-4567", "pass\u00e9\t0123-4567"], ids=["line break", "tab"])
+def test_a_secret_with_an_accent_and_a_line_break_or_tab_in_it_is_redacted_from_an_event(secret):
+    """As above, for a passphrase whose lines are too short to be looked for one by one."""
+    event = json.dumps({"output": f"KEY={secret}"}, ensure_ascii=False)
+    twice = json.dumps({"output": event}, ensure_ascii=False)
+
+    cleaned = redact_run({"events": f"{event}\n{twice}"}, [secret])
+
+    assert cleaned == {"events": '{"output": "KEY=[redacted]"}\n{"output": "{\\"output\\": \\"KEY=[redacted]\\"}"}'}
+
+
 @pytest.mark.parametrize("code", ["\x1b[0m", "\x1b[38;5;1m\x1b[1m", "\x9b31m", "\x1b(B"])
 def test_a_secret_with_a_colour_code_in_it_is_redacted_whole(code):
     """A report takes the codes out, and would show the key joined up. What cuts a text short after this can't leave half of it either."""
