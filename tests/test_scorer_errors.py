@@ -142,10 +142,13 @@ class Ending(Exception):
 @pytest.mark.parametrize("make, ending", [
     (lambda: Custom(f"the agent wrote {SEVEN_LONG}"), "\n"), (lambda: Ending("something went wrong"), "\n\n"),
 ], ids=["at the end of its message", "at the end of its repr"])  # fmt: skip
-def test_nor_is_a_key_that_is_long_enough_only_with_those_line_breaks(run_step, monkeypatch, step, make, ending):
+def test_a_key_long_enough_only_with_those_line_breaks_is_out_of_the_error_too(run_step, monkeypatch, step, make, ending):
     monkeypatch.setattr(evidence, "run_secrets", lambda *args, **kwargs: [SEVEN_LONG + ending])
 
-    assert SEVEN_LONG not in _logged(run_step(step, make()))
+    error = run_step(step, make())
+
+    assert SEVEN_LONG not in _logged(error)
+    assert type(error) is RuntimeError and str(error).endswith(": something went wrong")
 
 
 LONG_KEY = f"{KEY}-{'x' * 80}"

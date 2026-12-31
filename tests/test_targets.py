@@ -65,7 +65,8 @@ def test_the_warning_about_path_shows_the_line_that_asked_for_the_agent(monkeypa
     with pytest.warns(UserWarning, match=re.escape(RELATIVE_PATH)) as warned:
         agents_md(target="claude-code", model=CLAUDE_MODEL)
 
-    assert warned[0].filename != targets.__file__
+    [shown] = [warning for warning in warned if RELATIVE_PATH in str(warning.message)]
+    assert shown.filename != targets.__file__
 
 
 def test_claude_code_target_baseline_leaves_out_agents_md_too():

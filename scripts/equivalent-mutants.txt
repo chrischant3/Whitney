@@ -1,7 +1,7 @@
 # Known equivalent mutants (#161): survivors of the full mutation run on main at 25ef1c9
 # (Mutation (full), 2026-12-31) that no test has caught since, each with its function's hash from
 # mutmut's .meta. CONSTRAINTS.md explains each one: no test can kill it on the Python that CI runs, or
-# for a few, only one that checks another program's words.
+# for a few that aren't equivalent, none that is worth writing.
 #
 # `check.py task` leaves a listed mutant out of its rerun of the cached survivors while its function's
 # hash still matches, and warns about entries that no longer match. The weekly full run still runs them.

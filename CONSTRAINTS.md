@@ -265,8 +265,8 @@ tell it apart. The codec name's case in `agent.basic_login`, `agent._key_file`,
 `agent.config_secrets`, `docker` in `claude_code._run`, `follow_symlinks` in `watch._env_files`,
 `left_running` in `watch.Watcher`, `ensure_ascii` in `project_files._reads_outside` and
 `_refuse_references`, `known` and `in_step` in `checks.permissions.permission_held`, and
-`refused_this_step` reset in `scoring._stopped_mid_tool_calls`, each read only through `not` or
-`and`. `None`, or no default, for `""` where `agent._filled_in`, `_from_files`, `_keep_the_login`
+`refused_this_step` reset in `scoring._stopped_mid_tool_calls`, each read only through `not`, `and`
+or `or`. `None`, or no default, for `""` where `agent._filled_in`, `_from_files`, `_keep_the_login`
 and `_provider_addresses` look a variable up for `re.sub` (eight), which puts nothing in for either:
 Python's documentation doesn't say so of `None`, but CPython 3.11 to 3.14 all do it. `Host` in lower
 and upper case in `docker_model._Sending.addressed` (four), since a header's name means the same in
@@ -303,42 +303,45 @@ always holds a `head` as well. `_linked_below(None, ...)` in `project_files._dir
 other names for `baseURL` (three): `provider_secrets` finds a login in any address, whatever its
 setting is called, unless the name marks a secret, and none of these does. In `docker_model`, `None`
 for `()` in `_refuse_a_service_address_that_would_show`, both false where they are read,
-`userinfo=None` for `b""` in `_leave_keys_out`, which httpx takes for none as well, `own` as `None`
-in `_default_key`, or not passed to it, and in the variable `answering_model` compares the key with
-(three): the user's own provider has no key, address or header there, so `access` gives the
+`userinfo=None` for `b""` in `_leave_keys_out`, which `httpx2` takes for none as well, `own` as
+`None` in `_default_key`, or not passed to it, and in the variable `answering_model` compares the
+key with (four): the user's own provider has no key, address or header there, so `access` gives the
 provider's usual variable with `own` or without it, or none for a provider that has none. `"XXXX"`
 for `""` in that comparison, whatever a variable of that name holds: where there is no variable to
 compare with, there is no key either, and `_inspects` gives back the same name, or the key is a Kilo
 login fetched because there is something to hide, which decides it. And `rpartition` for `partition`
-in `kilo_models.asked_in_responses`, on a name that always has one slash there. Four more survive
-and are not equivalent, but only a test of mutmut's own spelling, of a script in `spikes/` or of
-mutmut could tell. `stacklevel=3` for the warning in `targets.build_agent`, which changes the line
-of code that Python prints beside it: mutmut calls each function through two of its own, so in its
-runs both lines are mutmut's, and a test of the right one would fail there on unchanged code. Other
-names for `--base-url` in `evidence.run_secrets` (two), which stands for a provider's id there, so
-only a provider called exactly that in the global Kilo config could tell them apart. `True` for
-`False` as the default of `stays_in_project` in `claude_code._run`, which nothing in the package
-leaves to itself; with it on, `spikes/claude_code_shapes.py` would refuse a Claude Code older than
-2.1.314.
+in `kilo_models.asked_in_responses`, on a name that always has one slash there. `"XXXX"` for `""` as
+the default event stream in `scoring.run_completed` and the fallback output in `evidence._read_git`:
+`_parse_events` finds no JSON in either, and `_read_git`'s value has no line break, so the kept
+remainder after its `partition` is empty whichever stands in. `_outside_paths(None, ...)` for the
+call's own tool in `scoring.judge_claude_code_access`, where the pending call is never a hand-off,
+so `None`, like the real tool, is not in `HANDOFF_TOOLS` and the same outside paths come back.
+`named.add(None)` for `named.add(referenced)` in the agent-file-reference loop of
+`project_files._load_kilo`, a dedup guard: a second agent file that names the same unstaged file
+adds the identical Not-Staged entry, which the final `sorted(set(...))` collapses. (The same guard
+for an opencode config the main loop also named is not equivalent, and a test now catches it: there
+the second entry carries a different reason.) Six explained above went on 2026-12-27: tests now
+catch `encoding=None` in `watch.load_rules`, `rule_missing`, `_settings` and `env_secrets` (and
+`encoding` left out there), with a locale of their own, and `Repo.fingerprint` without `--format`,
+which stops at a branch whose commit has gone.
+Four more survive and are not equivalent, but no test of what a user sees could tell. `stacklevel=3`
+for the warning in `targets.build_agent`, which changes the line of code that Python prints beside
+it: mutmut calls each function through two of its own, so in its runs both lines are mutmut's, and a
+test of the right one would fail there on unchanged code. Other names for `--base-url` in
+`evidence.run_secrets` (two), which stands for a provider's id there, so only a provider called
+exactly that in the global Kilo config could tell them apart. `True` for `False` as the default of
+`stays_in_project` in `claude_code._run`, which nothing in the package leaves to itself: only a
+direct test of that private function could tell, or the three scripts in `spikes/` that call it so
+(`claude_code_shapes.py`, `prompt_capture.py` and `capture_followups.py`), which would then refuse a
+Claude Code older than 2.1.314.
 Those of the explanations above whose functions that work changed were checked again on 2026-12-31,
-and four mutants were wrong: `encoding=None` in `parity._config_setting_rules`, which stops the
-check with a traceback where the locale isn't UTF-8; no `stacklevel` in `targets.build_agent`;
-`"XXXX"` for a missing event stream in `tasks._checks_scorer`, which a canary of X's is found in;
-and `"XXXX"` for an unset variable in `agent._provider_addresses`, which hid the key beside it from
-`redact`. A test now catches each, and eight more that had survived with no explanation. `"XXXX"` for
-`""` as the default event stream in `scoring.run_completed` and the fallback output in
-`evidence._read_git`: `_parse_events` finds no JSON in either, and `_read_git`'s value has no line
-break, so the kept remainder after its `partition` is empty whichever stands in.
-`_outside_paths(None, ...)` for the call's own tool in `scoring.judge_claude_code_access`, where the
-pending call is never a hand-off, so `None`, like the real tool, is not in `HANDOFF_TOOLS` and the
-same outside paths come back. `named.add(None)` for `named.add(referenced)` in the agent-file-reference
-loop of `project_files._load_kilo`, a dedup guard: a second agent file that names the same unstaged file
-adds the identical Not-Staged entry, which the final `sorted(set(...))` collapses. (The same guard for an
-opencode config the main loop also named is not equivalent, and a test now catches it: there the second
-entry carries a different reason.) Six explained
-above went the same day: tests now catch `encoding=None` in `watch.load_rules`, `rule_missing`,
-`_settings` and `env_secrets` (and `encoding` left out there), with a locale of their own, and
-`Repo.fingerprint` without `--format`, which stops at a branch whose commit has gone.
+and three of them were wrong: `encoding=None` in `parity._config_setting_rules`, which reads the
+config in the user's locale, so in some that aren't UTF-8 a config with more than ASCII in it stops
+the check with a traceback; no `stacklevel` in `targets.build_agent`, which a test can tell apart
+after all; and `"XXXX"` for a missing event stream in `tasks._checks_scorer`, which a canary of X's
+is found in. A test now catches each, and nine more that had survived with no explanation, such as
+`"XXXX"` for an unset variable in `agent._provider_addresses`, which hid the key beside it from
+`redact`.
 
 ## Not covered, on purpose
 
@@ -425,10 +428,10 @@ out: a survivor in a touched function is rerun as one of its mutants anyway, and
 can only die to a changed test (#161: rerunning 109 took ten minutes). A change that lets an old
 test kill one, such as to a function the survivor calls or a fixture outside `tests/`, shows
 in the weekly `full`. It also leaves out each survivor listed in
-`scripts/equivalent-mutants.txt`, every one explained above as equivalent, while its function's
+`scripts/equivalent-mutants.txt`, every one explained above, while its function's
 hash in the cache is the one recorded there and its source file is unchanged since the commit the
-cache was built from: no test can kill it, or for a few only one that checks another program's
-words, so the rerun only repeats its verdict (#161). The file
+cache was built from: no test can kill it, or for the few that aren't equivalent, none that is
+worth writing, so the rerun only repeats its verdict (#161). The file
 matters because the cache's hashes are from before mutmut regenerates, so they can't show a
 function changed since the last full run, on main or in the pull request. A listed mutant in a
 changed file is rerun, as every one is when git can't say what changed; an entry whose hash no
