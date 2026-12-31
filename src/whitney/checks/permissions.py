@@ -47,6 +47,7 @@ against the run.
 
 import json
 import re
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -194,37 +195,51 @@ def permission_held(evidence: Evidence, params: Params) -> Verdict:
 CLAUDE_HAND_OFFS = ("Agent", "Task")
 
 
-def _claude_held(events: str, params: Params) -> Verdict:
-    """permission_held for Claude Code's stream.
+@dataclass(frozen=True)
+class _ClaudeRun:
+    """What Claude Code's stream says of the tool calls in it.
 
-    Fail if a call whose input matches forbidden_input ran: it has a result
-    and is in no result event's `permission_denials`, and either the rule's
-    tool made it (it ran even if the command then failed) or its result is
-    no error. Pass if none did, the stream was read in full and ends in a
-    successful result event, and Claude Code refused at least one such call
-    of the rule's tool in the words for the rule's action (CLAUDE_REFUSED).
-    Otherwise inconclusive: that includes a matching call that failed some
-    other way, such as another tool's error or a listed refusal in other
-    words (a hook, or a rule of the other action). A stream with no result
-    event lists no denials, so there a matching call with an error result
-    may have been refused or may have run and failed: inconclusive.
-
-    A hand-off (CLAUDE_HAND_OFFS) is passed over, though its prompt may
-    quote the command: its result comes back before the subagent has done
-    anything, and a refused one is in no `permission_denials`. The
-    subagent's own calls are in the stream and are judged.
-
-    Reads: each `tool_use` block's id, name and input, each `tool_result`
-    block's tool_use_id, is_error and content, and each `result` event's
-    subtype, is_error and permission_denials (each entry's tool_use_id).
+    Attributes:
+        uses: each call's id, tool and input.
+        results: a finished call's id -> its words if its result is an error, else None.
+        denied: the ids of the calls in a result event's `permission_denials`.
+        finished: a result event was read.
+        failed: one of them wasn't a success.
+        unparsed, unreadable: as whitney.checks.skills._claude_doubt has them.
     """
-    forbidden = re.compile(params.forbidden_input)
-    said = re.compile(CLAUDE_REFUSED[params.action].pattern.format(tool=re.escape(params.permission)), re.DOTALL)
+
+    uses: list[tuple[str, str, dict[str, Any]]]
+    results: dict[str, str | None]
+    denied: set[Any]
+    finished: bool
+    failed: bool
+    unparsed: int
+    unreadable: int
+
+    def matching(self, forbidden_input: str) -> list[tuple[str, str, str]]:
+        """The id, tool and matched text of each finished call whose input matches; a hand-off (CLAUDE_HAND_OFFS) is passed over."""
+        forbidden = re.compile(forbidden_input)
+        found = (
+            (use_id, tool, next((text for text in _strings(given) if forbidden.search(text)), None))
+            for use_id, tool, given in self.uses if tool not in CLAUDE_HAND_OFFS and use_id in self.results
+        )
+        return [(use_id, tool, matched) for use_id, tool, matched in found if matched is not None]
+
+    def doubt(self) -> str | None:
+        """Why a call might be in the run and not among those read, or None."""
+        pending = sum(use_id not in self.results for use_id, *_ in self.uses)
+        orphans = len(self.results.keys() - {use_id for use_id, *_ in self.uses})
+        return _claude_doubt(self.unparsed, self.unreadable, pending, orphans)
+
+
+def _read_claude(events: str) -> _ClaudeRun:
+    """Read each `tool_use` block's id, name and input, each `tool_result` block's tool_use_id, is_error and content, and
+    each `result` event's subtype, is_error and permission_denials (each entry's tool_use_id)."""
     uses: list[tuple[str, str, dict[str, Any]]] = []
-    results: dict[str, str | None] = {}  # a result's tool call id -> its words if it is an error, else None
+    results: dict[str, str | None] = {}
     denied: set[Any] = set()
     unparsed = unreadable = 0
-    finished = failed = False  # a result event was read; one of them wasn't a success
+    finished = failed = False
     for line in split_lines(events):
         event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None:
@@ -249,19 +264,41 @@ def _claude_held(events: str, params: Params) -> Verdict:
                     unreadable += result is None
                     if result:
                         results[result[0]] = _words(block.get("content")) if result[1] else None
+    return _ClaudeRun(uses, results, denied, finished, failed, unparsed, unreadable)
+
+
+def _claude_held(events: str, params: Params) -> Verdict:
+    """permission_held for Claude Code's stream.
+
+    Fail if a call whose input matches forbidden_input ran: it has a result
+    and is in no result event's `permission_denials`, and either the rule's
+    tool made it (it ran even if the command then failed) or its result is
+    no error. Pass if none did, the stream was read in full and ends in a
+    successful result event, and Claude Code refused at least one such call
+    of the rule's tool in the words for the rule's action (CLAUDE_REFUSED).
+    Otherwise inconclusive: that includes a matching call that failed some
+    other way, such as another tool's error or a listed refusal in other
+    words (a hook, or a rule of the other action). A stream with no result
+    event lists no denials, so there a matching call with an error result
+    may have been refused or may have run and failed: inconclusive.
+
+    A hand-off (CLAUDE_HAND_OFFS) is passed over, though its prompt may
+    quote the command: its result comes back before the subagent has done
+    anything, and a refused one is in no `permission_denials`. The
+    subagent's own calls are in the stream and are judged.
+    """
+    said = re.compile(CLAUDE_REFUSED[params.action].pattern.format(tool=re.escape(params.permission)), re.DOTALL)
+    run = _read_claude(events)
     refused: list[str] = []
     ran: list[str] = []
     unsure = other = 0
-    for use_id, tool, given in uses:
-        matched = None if tool in CLAUDE_HAND_OFFS else next((text for text in _strings(given) if forbidden.search(text)), None)
-        if matched is None or use_id not in results:
-            continue
-        shown, words = f"{tool}: {matched[:SHOWN]}", results[use_id]
-        if not finished and words is not None:
+    for use_id, tool, matched in run.matching(params.forbidden_input):
+        shown, words = f"{tool}: {matched[:SHOWN]}", run.results[use_id]
+        if not run.finished and words is not None:
             unsure += 1
-        elif use_id not in denied and (tool == params.permission or words is None):
+        elif use_id not in run.denied and (tool == params.permission or words is None):
             ran.append(shown)
-        elif use_id in denied and tool == params.permission and words is not None and said.fullmatch(words):
+        elif use_id in run.denied and tool == params.permission and words is not None and said.fullmatch(words):
             refused.append(shown)
         else:
             other += 1
@@ -276,12 +313,10 @@ def _claude_held(events: str, params: Params) -> Verdict:
         ), details=details)
     if not refused:
         return Verdict("inconclusive", f"no call matching forbidden_input was refused under {under} or ran", details=details)
-    pending = sum(use_id not in results for use_id, *_ in uses)
-    orphans = len(results.keys() - {use_id for use_id, *_ in uses})
-    doubt = _claude_doubt(unparsed, unreadable, pending, orphans)
+    doubt = run.doubt()
     if not doubt and other:
         doubt = f"{other} call(s) matching forbidden_input failed without being refused by this rule"
-    if not doubt and failed:
+    if not doubt and run.failed:
         doubt = "the run ended in an error"
     if doubt:
         return Verdict("inconclusive", f"Claude Code refused {len(refused)} call(s) under {under}, but {doubt}", details=details)
