@@ -55,7 +55,7 @@ Claude Code users can run `/release <version>`, which works through these steps 
   pytest -m containers tests/containers
   ```
 
-- If a template or Kilo's version changed since the last release, run [the VS Code extension check](vscode-manual-check.md) again and add a row to its results. It has no row yet: it was moved from 0.2.0 to 0.3.0, and on 2026-12-22 to the release after that (`tasks/todo-phase5.md`, Task 30), which is due it whatever changed.
+- If a template or Kilo's version changed since the last release, run [the VS Code extension check](vscode-manual-check.md) again and add a row to its results. It has no row yet: it was moved from 0.2.0 to 0.3.0, on 2026-12-22 to 0.4.0, and on 2026-12-25 to the release after that (`tasks/todo-phase5.md`, Task 30), which is due it whatever changed.
 
 ## 4. A new user can get started
 
