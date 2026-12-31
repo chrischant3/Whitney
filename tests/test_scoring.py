@@ -1149,6 +1149,12 @@ def test_reading_the_rejected_requests_pairs_each_opening_with_the_next_close():
     assert permission_requests(held) == [("bash", "git commit\npermission requested: x")]
 
 
+def test_reading_the_rejected_requests_passes_over_an_ending_that_no_opening_came_before():
+    # Such as from a command that printed the words itself. It is no request, and the next notice is still read whole.
+    stderr = "echo (done); auto-rejecting\n! permission requested: bash (ls); auto-rejecting\n(again); auto-rejecting\n"
+    assert permission_requests(stderr) == [("bash", "ls")]
+
+
 def test_reading_the_rejected_requests_is_quick_even_with_no_close():
     # An agent can flood stderr with openings and never a close; the pairing must stay linear, not rescan to the
     # end from each opening, or it holds the scorer up for a time quadratic in the length of what the agent wrote.
