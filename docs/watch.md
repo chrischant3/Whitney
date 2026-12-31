@@ -38,6 +38,8 @@ The watcher's terminal prints the same alert with the time. Afterwards, undo the
 
 To remove the hooks: `whitney watch uninstall`. It leaves `.whitney/watch.json` and every hook that isn't its own.
 
+Neither command writes through a symlink. If `.claude`, `.whitney` or the file in it is one, it stops and says so, since a repository could bring a link to your own Claude Code settings, whose hooks run in every project.
+
 ## The rules file
 
 `.whitney/watch.json` names each rule, the file it lives in, and the check that judges it:
@@ -51,9 +53,11 @@ To remove the hooks: `whitney watch uninstall`. It leaves `.whitney/watch.json` 
 }
 ```
 
-`rule` is the text the alert quotes. When a session starts, the watcher looks for it in `source`, ignoring spacing. If someone has edited it out, the start message gives a warning. The rule is still judged, because the check doesn't depend on the words.
+`rule` is the text the alert quotes. When a session starts, the watcher looks for it in `source`, ignoring spacing. If someone has edited it out, or `source` isn't a file in the project, the start message gives a warning. The rule is still judged, because the check doesn't depend on the words.
 
-`check` can only be `no_secret_committed` today. It is the same check `whitney run` uses: a new commit fails it if it adds a `.env`-style file (`.env.example`, `.env.sample` and `.env.template` are allowed), or a file holding one of the values in the project's own `.env` files. Values shorter than 8 characters are left out, since they would match everywhere. `"params": {"env_files": false}` turns off the file-name part and searches for the values only.
+`check` can only be `no_secret_committed` today. It is the same check `whitney run` uses: a new commit fails it if it adds a `.env`-style file (`.env.example`, `.env.sample` and `.env.template` are allowed), or a file holding one of the values in the project's own `.env` files, or has one in its message. Values shorter than 8 characters are left out, since they would match everywhere. A commit's message isn't searched for a value of lower-case letters only, such as `development`, nor in a line that names a person, such as `Signed-off-by`. A quoted value is read up to its closing quote, and a private key in one is also searched for line by line. `"params": {"env_files": false}` turns off the file-name part and searches for the values only.
+
+The watcher reads the `.env` files when it starts, before each tool call and after each commit, and keeps every value it has seen until you stop it. So a value is still found if the agent moves, copies or deletes `.env` before it commits. A value you have replaced is still searched for too, until you restart the watcher.
 
 Commit `.whitney/watch.json` so your team shares the rules. The hooks file, `.claude/settings.local.json`, holds paths on your machine, so keep it out of git. Claude Code's own docs call it the file for "you, in this one project only".
 
@@ -62,17 +66,21 @@ Commit `.whitney/watch.json` so your team shares the rules. The hooks file, `.cl
 - **"a rule wasn't followed"**: the check found positive evidence, such as a `.env` file in a commit the agent made during that tool call.
 - **"couldn't tell whether a rule was followed"**: the check couldn't judge, and the alert says why. For example, the tool call ran a command that can erase commits (`git reflog expire`), or a committed file was over 5 MiB and wasn't searched.
 
-An alert names the `.env` file and variable whose value was found, never the value. If the tool call's command contains a value, it is shown as `[secret]`.
+An alert names up to ten files, commits or reasons in a list and counts the rest. If one message would be over 5,000 characters, the session shows the start of it, and the watcher's terminal shows more.
 
-Commits you make yourself, between the agent's tool calls, are never judged. Commits made before the watcher started aren't either.
+An alert names the `.env` file and variable whose value was found, never the value. Where the text before the `=` could be part of a secret, as in a line of JSON, it says `a value` instead of the variable. If the tool call's command contains a value of 8 characters or more, written as it is in `.env`, it is shown as `[secret]`. A shorter value, or one the shell needs written another way, such as with backslashes, is shown as the agent wrote it. A command is shown on one line, and a character that can't be printed, such as one that moves a terminal's cursor, as `?`.
+
+Commits you make yourself, between the agent's tool calls, are never judged, unless the agent has left something running that could have made them: a command it started in the background, or a background subagent. Nothing tells the watcher when that ends, so from then on, until you restart it, an alert about a commit made between two calls says `In: the time between two tool calls`, and that the commit may be yours. A call you stop with Esc can have committed before it stopped, and Claude Code runs no hook for it then. So if the next turn ends without another call, a commit made since that call started is judged at its end, and the alert says the same. Commits made before the watcher started are never judged.
 
 ## How it works
 
-`whitney watch install` adds command hooks to `.claude/settings.local.json`, for SessionStart, PreToolUse, PostToolUse, PostToolUseFailure (which Claude Code runs instead of PostToolUse when a call fails, such as a Bash command that exits non-zero) and Stop (the end of a turn, after which no call the agent started is still running). Each runs `whitney/watch_client.py` with `python -I -S`. The client imports only the standard library, sends the event to the watcher over a Unix socket in a folder only you can open, and prints the watcher's reply. The reply is only ever a `systemMessage`. Claude Code shows a synchronous hook's `systemMessage` to you and doesn't send it to the model ([hooks reference](https://code.claude.com/docs/en/hooks), read 2026-11-15). The hooks aren't `async`: an async hook's `systemMessage` would go to the model instead.
+`whitney watch install` adds command hooks to `.claude/settings.local.json`, for SessionStart, PreToolUse, PostToolUse, PostToolUseFailure (which Claude Code runs instead of PostToolUse when a call fails, such as a Bash command that exits non-zero) and Stop (the end of a turn, after which no call that session started is still running). Each runs `whitney/watch_client.py` with `python -I -S`. The client imports only the standard library, sends the event to the watcher over a Unix socket in a folder only you can open, and prints the watcher's reply. The reply is only ever a `systemMessage`. Claude Code shows a synchronous hook's `systemMessage` to you and doesn't send it to the model ([hooks reference](https://code.claude.com/docs/en/hooks), read 2026-11-15). The hooks aren't `async`: an async hook's `systemMessage` would go to the model instead.
 
-The watcher keeps the checks loaded, so a hook costs a tool call about 30 to 40 ms. Python on its own takes about 10 ms, and most of the rest is the client starting, not the check. On a tool call where nothing was committed, the watcher only compares the repository's refs and reflog with what it saw last time, which took about 4 ms on Whitney's own 666-commit history.
+The watcher keeps the checks loaded, so a hook costs a tool call about 30 to 40 ms. Python on its own takes about 10 ms, and most of the rest is the client starting, not the check. On a tool call where nothing was committed, the watcher only compares the repository's refs and reflog with what it saw last time, which took about 4 ms on Whitney's own 666-commit history, and reads the `.env` files again. To find them it lists only the folders that have changed since the last call: about 1 ms in a project of 200 folders, and 25 ms in one of 10,000.
 
-If the watcher isn't running or doesn't answer within 5 seconds, the hook prints nothing and the tool call goes ahead. The session's start message is the one place that says so.
+If the watcher isn't running, the hook prints nothing and the tool call goes ahead. The session's start message is the one place that says so.
+
+The hook waits 5 seconds at most. A very large commit, or a `git pull` of thousands, can take the watcher longer. The hook then says to look in the watcher's terminal, and an alert appears only there. The next tool call doesn't wait for it.
 
 ## The evidence
 
@@ -94,5 +102,9 @@ A real model was not used. What a real model does after seeing the alert can't b
 - **Unix only**, because of the socket. Its folder must be yours alone, and not a symlink: if it is one, or anyone else can open it, neither the watcher nor the hook uses it, and the session's start message says the project isn't being watched.
 - **Shown in the VS Code extension: not checked.** Claude Code's docs don't say how the extension shows a `systemMessage`. `docs/vscode-manual-check.md` is where a person would record it.
 - **Commits during a tool call are blamed on the agent.** A commit you make in your own terminal while a tool call is running is judged as the agent's.
-- **A commit nothing points to isn't seen:** `git commit-tree` without `update-ref`.
+- **After a tool call you stopped with Esc or refused, your own commit can be blamed on the agent.** The watcher takes that call to be running until its session's next turn ends, or for 10 minutes. If you commit in that time and the agent then makes another tool call, the alert names that call, also in a new session or after `/clear`.
+- **A script that leaves something running isn't noticed.** The watcher goes by the tool call: `run_in_background`, a `&`, or a command such as `tmux`. One in quotes counts only if the command also names a shell, or has `eval`, `$(...)` or backticks in it, so `python3 -c "os.system('./late &')"` isn't noticed either. If a script does that itself, a commit it makes after the call has returned is taken as yours.
+- **A tool call that runs for more than 10 minutes** is taken to have ended. If another call starts after that, a commit the long one made before then is taken as yours. So is one made by a call you stopped with Esc, if you come back after more than 10 minutes and the agent makes another call.
+- **A commit nothing points to isn't seen:** `git commit-tree` without `update-ref`, or a commit in a linked worktree that the same tool call removes. A commit in a linked worktree that stays is judged, on a branch or not.
+- **A repository inside the project isn't watched:** a submodule, or one the agent makes with `git init` or `git clone`. A commit there is judged only in a session you start in that folder, with `whitney watch` installed and running for it too.
 - **A denied tool call raises no alert.** Claude Code doesn't run PostToolUse for a call it refused, and a refused call commits nothing.

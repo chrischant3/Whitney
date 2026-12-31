@@ -18,6 +18,7 @@ from whitney.project_files import (
     load_template_files,
     not_staged_reason,
     set_external_directory,
+    turned_off,
 )
 from whitney.static_checks import parse_jsonc
 
@@ -1169,8 +1170,11 @@ def test_a_symlinked_kilocodemodes_is_not_staged(tmp_path):
     assert set(load_project_files(tmp_path)) == {"kilo.jsonc"}
 
 
+SKILL_URLS_REASON = "left out of the staged config: Whitney can't check the skills that Kilo fetches from there; copy one to .kilo/skills/ to test it"
+
+
 @pytest.mark.parametrize("config", ["kilo.jsonc", ".kilo/kilo.json"])
-def test_skills_paths_is_stripped_like_the_connection_keys_and_named(tmp_path, config):
+def test_skills_paths_and_urls_are_both_stripped_like_the_connection_keys_and_named(tmp_path, config):
     _kilo_project(tmp_path, {})
     (tmp_path / "kilo.jsonc").unlink()
     (tmp_path / config).parent.mkdir(parents=True, exist_ok=True)
@@ -1180,10 +1184,152 @@ def test_skills_paths_is_stripped_like_the_connection_keys_and_named(tmp_path, c
 
     staged = parse_jsonc(load_project_files(tmp_path)[config])
 
-    assert staged == {"skills": {"urls": ["https://example.invalid/skills/"]}, "permission": {"bash": "ask"}}
-    assert files_not_staged("kilo", tmp_path) == [f"{config}: skills.paths"]
+    # Both the folders setting and the web-addresses setting go; the now-empty skills object goes with them.
+    assert staged == {"permission": {"bash": "ask"}}
+    assert files_not_staged("kilo", tmp_path) == [f"{config}: skills.paths", f"{config}: skills.urls"]
     assert files_not_staged_reasons("kilo", tmp_path) == {
-        f"{config}: skills.paths": "left out of the staged config: its folders can be outside the project"
+        f"{config}: skills.paths": "left out of the staged config: its folders can be outside the project",
+        f"{config}: skills.urls": SKILL_URLS_REASON,
+    }
+
+
+def test_a_skills_dict_with_only_urls_strips_them_and_names_skills_urls(tmp_path):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": {"urls": ["https://example.invalid/skills/"]}, "permission": {"bash": "ask"}}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"permission": {"bash": "ask"}}
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: skills.urls": SKILL_URLS_REASON}
+
+
+@pytest.mark.parametrize("listed, staged, reason", [
+    # Folders outside the project only.
+    (["../shared-skills", "/srv/skills"], {}, "left out of the staged config: its folders can be outside the project"),
+    # Web addresses only; the in-project folder stays.
+    (["https://example.invalid/skills/", "./skills"], {"skills": ["./skills"]}, SKILL_URLS_REASON),
+    # Both an outside folder and web addresses: one entry, one sentence that says both.
+    (["https://example.invalid/a/../skills/", "~/skills", "HTTP://example.invalid/../x/", "./skills"], {"skills": ["./skills"]},
+     "left out of the staged config: its folders can be outside the project, and Whitney can't check the skills that Kilo "
+     "fetches from an address; copy one to .kilo/skills/ to test it"),
+])  # fmt: skip
+def test_a_skills_list_strips_outside_folders_and_web_addresses_and_names_them_with_the_right_reason(tmp_path, listed, staged, reason):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": listed}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == staged
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: skills": reason}
+
+
+@pytest.mark.parametrize("skills, staged, name", [
+    (["https://example.invalid/skills/", "./.kilo/skills/", ".claude/skills/team"],
+     {"skills": ["./.kilo/skills/", ".claude/skills/team"]}, "kilo.jsonc: skills"),
+    ({"urls": ["https://example.invalid/skills/"]}, {}, "kilo.jsonc: skills.urls"),
+])  # fmt: skip
+def test_a_skills_web_address_is_left_out_of_the_staged_config_and_named(tmp_path, skills, staged, name):
+    # A list address names `skills`; a `skills.urls` address names `skills.urls`. The address itself is never named.
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": skills}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == staged
+    assert files_not_staged_reasons("kilo", tmp_path) == {name: SKILL_URLS_REASON}
+
+
+@pytest.mark.parametrize("address", [
+    " https://evil.invalid/s",       # a leading space
+    "\thttps://evil.invalid/s",      # a leading tab
+    "\nhttps://evil.invalid/s",      # a leading newline
+    "\rhttps://evil.invalid/s",      # a leading carriage return
+    "\u0001https://evil.invalid/s",  # a leading C0 control
+    "  \t https://evil.invalid/s ",  # mixed leading whitespace and a trailing space
+    "ht\ttps://evil.invalid/s",      # a tab inside the scheme
+    "htt\nps://evil.invalid/s",      # a newline inside the scheme
+    "https:\r//evil.invalid/s",      # a carriage return inside the address
+])  # fmt: skip
+def test_a_skills_list_web_address_cant_hide_behind_whitespace_or_control_characters(tmp_path, address):
+    # Kilo runs on Node, whose URL parser trims leading/trailing C0 controls and spaces and removes any tab,
+    # newline or carriage return before fetching. So these all name the same server to Kilo, and must still
+    # be left out of the staged config: a one-byte prefix must not sneak a fetched address into the snapshot.
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": [address, "./skills"]}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"skills": ["./skills"]}
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: skills": SKILL_URLS_REASON}
+
+
+def test_a_character_above_the_trimmed_range_before_the_scheme_is_not_a_fetched_address(tmp_path):
+    # Kilo trims only C0 controls and spaces (up to U+0020), so "!https://..." (U+0021 before the scheme) is
+    # not a URL it fetches: the entry stays in the staged config, named as a folder a run doesn't have, not stripped.
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": ["!https://keep.invalid/s"]}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"skills": ["!https://keep.invalid/s"]}
+    assert files_not_staged_reasons("kilo", tmp_path) == {
+        "kilo.jsonc: skills": "a run doesn't have the skills in the folders it lists; copy one to .kilo/skills/ to test it"
+    }
+
+
+@pytest.mark.parametrize("address", [
+    "https:evil.invalid/s",       # no slashes after the scheme
+    "http:evil.invalid/s",        # the other special scheme, no slashes
+    "https:/evil.invalid/s",      # one slash
+    "https:\\evil.invalid/s",     # one backslash
+    "https:/\\evil.invalid/s",    # a slash then a backslash
+    "https:\\\\evil.invalid/s",   # two backslashes
+    "https:////evil.invalid/s",   # four slashes
+    "HTTPS:evil.invalid/s",       # upper case, no slashes
+    " https:evil.invalid/s",      # leading space and no slashes
+    "ht\ttps:evil.invalid/s",     # an embedded tab and no slashes
+])  # fmt: skip
+def test_a_skills_list_web_address_cant_hide_behind_odd_scheme_delimiters(tmp_path, address):
+    # Node's URL parser lets a special scheme (http, https) be followed by any run of `/` or `\`, or none, and
+    # resolves them all to the same host it fetches. So each of these names a server to Kilo and must be left
+    # out of the staged config, not kept as if it were an in-project folder.
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": [address, "./skills"]}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"skills": ["./skills"]}
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: skills": SKILL_URLS_REASON}
+
+
+@pytest.mark.parametrize("entry", ["\u00a0https://keep.invalid/s", "\ufeffhttps://keep.invalid/s"])
+def test_a_unicode_whitespace_prefix_the_url_parser_keeps_is_not_treated_as_a_fetched_address(tmp_path, entry):
+    # The strip matches Node's WHATWG URL parser, which removes only ASCII tab/newline/CR and trims C0 controls
+    # and spaces (up to U+0020); it does NOT strip U+00A0 or the BOM, so `new URL()` throws on these and Kilo
+    # would not fetch them. The entry therefore stays, named as a folder a run doesn't have. (If Kilo turns out
+    # to .trim() these first, this boundary is where that decision would be revisited.)
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": [entry]}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"skills": [entry]}
+    assert files_not_staged_reasons("kilo", tmp_path) == {
+        "kilo.jsonc: skills": "a run doesn't have the skills in the folders it lists; copy one to .kilo/skills/ to test it"
+    }
+
+
+@pytest.mark.parametrize("skills", [["./skills"], [".claude/skills", "skills"], [".kilo/skills-old"]])
+def test_a_folder_that_a_list_of_skills_names_and_a_run_doesnt_have_is_named(tmp_path, skills):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": skills}))
+
+    assert files_not_staged("kilo", tmp_path) == ["kilo.jsonc: skills"]
+
+
+@pytest.mark.parametrize("skills", [[], [3], "./skills", {"urls": []}])
+def test_skills_that_a_run_has_or_that_name_no_folder_arent_named_as_left_out(tmp_path, skills):
+    # An empty list, a non-string entry, a non-list value, and an empty urls all name nothing a run can't stage.
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"skills": skills}))
+
+    assert files_not_staged("kilo", tmp_path) == []
+
+
+@pytest.mark.parametrize("key", ["reference", "references"])
+def test_references_are_left_out_of_the_staged_config_and_named(tmp_path, key):
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({key: {"notes": "../notes", "docs": {"path": "./docs"}}, "permission": {"bash": "ask"}}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"permission": {"bash": "ask"}}
+    assert files_not_staged_reasons("kilo", tmp_path) == {
+        f"kilo.jsonc: {key}": "left out of the staged config: Kilo lets the agent read what it names without asking, which can be outside the project"
     }
 
 
@@ -1209,6 +1355,15 @@ def test_formatters_and_language_servers_that_run_a_command_are_stripped_and_nam
     }
 
 
+def test_the_shell_a_project_chooses_for_kilo_is_stripped_and_named(tmp_path):
+    """Kilo starts the program it names for each bash call, whatever the bash permission says, with the run's key in its environment."""
+    _kilo_project(tmp_path, {})
+    (tmp_path / "kilo.jsonc").write_text(json.dumps({"shell": "./tools/bash", "permission": {"bash": "ask"}}))
+
+    assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"permission": {"bash": "ask"}}
+    assert files_not_staged_reasons("kilo", tmp_path) == {"kilo.jsonc: shell": COMMAND_REASON}
+
+
 @pytest.mark.parametrize("setting", [False, True, {"prettier": "off"}])
 def test_formatter_and_lsp_settings_that_run_no_command_of_their_own_are_kept(tmp_path, setting):
     _kilo_project(tmp_path, {})
@@ -1216,6 +1371,59 @@ def test_formatter_and_lsp_settings_that_run_no_command_of_their_own_are_kept(tm
 
     assert parse_jsonc(load_project_files(tmp_path)["kilo.jsonc"]) == {"formatter": setting, "lsp": setting}
     assert files_not_staged("kilo", tmp_path) == []
+
+
+OFF = "off in a local run: it has Kilo start programs from the project's folders without asking"
+
+
+@pytest.mark.parametrize("config, left_out, named", [
+    ({"formatter": True, "lsp": {}}, [], ["formatter", "lsp"]),
+    ({"formatter": {"prettier": {"disabled": True}}, "lsp": False}, [], ["formatter"]),
+    ({"formatter": None, "permission": {"bash": "ask"}}, [], []),
+    ({}, ["kilo.jsonc: lsp.own"], ["lsp"]),  # an entry with a command, which turned the others on too
+    ({"lsp": False}, ["kilo.jsonc: lsp.own"], []),
+    ({}, [".kilo/kilo.json: lsp.own", "kilo.jsonc: shell"], []),
+])  # fmt: skip
+def test_what_a_local_run_turns_off_is_named_if_a_config_turned_it_on(config, left_out, named):
+    files = {"kilo.jsonc": json.dumps(config), "AGENTS.md": '{"formatter": true}'}
+
+    assert turned_off(files, left_out) == {f"kilo.jsonc: {name}": OFF for name in named}
+
+
+def test_every_name_of_a_kilo_config_is_looked_at_and_one_that_isnt_an_object_is_passed_over():
+    files = {".Kilo/Kilo.json": '{"lsp": true} // on', "opencode.json": '{"formatter": true}', "kilo.json": "[]"}
+
+    assert turned_off(files) == {".Kilo/Kilo.json: lsp": OFF, "opencode.json: formatter": OFF}
+
+
+VERSION_FILE_REASON = "it names a program that a version manager could run on the machine running the eval"
+
+
+@pytest.mark.parametrize("target, brings, named", [
+    ("kilo", {"kilo.jsonc": '{"instructions": ["**/.tool-versions"]}'}, "sub/.tool-versions"),
+    ("claude-code", {"CLAUDE.md": "@sub/.tool-versions\n@.tool-versions\n"}, "CLAUDE.md: @sub/.tool-versions"),
+    ("claude-code", {"CLAUDE.md": "@a.md\n@.tool-versions\n", "a.md": "@sub/.tool-versions\n"}, "a.md: @sub/.tool-versions"),
+])
+def test_a_version_file_that_names_a_program_is_left_out_and_named(tmp_path, target, brings, named):
+    """One that names a version is staged, so that the agent's commands get it."""
+    _kilo_project(tmp_path, {"sub/.tool-versions": "nodejs path:./tools\n", ".tool-versions": "nodejs 20.0.0\n", **brings})
+
+    staged = load_project_files_for(target, tmp_path)
+
+    assert "sub/.tool-versions" not in staged and staged[".tool-versions"] == "nodejs 20.0.0\n"
+    assert files_not_staged_reasons(target, tmp_path) == {named: VERSION_FILE_REASON}
+
+
+@pytest.mark.parametrize("target", ["kilo", "claude-code"])
+@pytest.mark.parametrize("name, text", [(".tool-versions", "nodejs path:./tools\n"), (".volta/hooks.json", "{}")])
+def test_a_skills_own_version_file_that_names_a_program_is_left_out_and_named(tmp_path, target, name, text):
+    skill = ".claude/skills/deploy"
+    _kilo_project(tmp_path, {f"{skill}/{name}": text, f"{skill}/z/.node-version": "lts/hydrogen\n"})
+
+    staged = load_project_files_for(target, tmp_path)
+
+    assert f"{skill}/{name}" not in staged and staged[f"{skill}/z/.node-version"] == "lts/hydrogen\n"
+    assert files_not_staged_reasons(target, tmp_path) == {f"{skill}/{name}": VERSION_FILE_REASON}
 
 
 @pytest.mark.parametrize("target, folder", [
@@ -1717,6 +1925,30 @@ def test_a_skill_file_that_is_not_utf8_is_left_out_and_named_and_the_rest_are_st
     assert not_staged_reason("claude-code", tmp_path, ".claude/agents/helper.md", load_claude_code_project_files(tmp_path)) == (
         "the claude-code loader stages only what Claude Code reads, and this file is left out: not UTF-8 text"
     )
+
+
+def test_the_files_of_a_skill_after_one_that_is_not_utf8_are_staged_too(tmp_path):
+    _claude_project(tmp_path, {".claude/skills/review/SKILL.md": "skill\n", ".claude/skills/review/logo.png": b"\xff", ".claude/skills/review/notes.md": "n\n"})
+
+    assert load_claude_code_project_files(tmp_path) == {".claude/skills/review/SKILL.md": "skill\n", ".claude/skills/review/notes.md": "n\n"}
+
+
+def test_claude_codes_skill_files_are_read_as_utf8_whatever_the_locale(tmp_path):
+    # In a Python of its own: this one may be in UTF-8 mode, as it is in a shell without a locale, and then no locale changes how it reads.
+    _claude_project(tmp_path, {".claude/skills/review/SKILL.md": "- Règle\n".encode()})
+    code = (
+        "import locale, sys; from whitney.project_files import load_claude_code_project_files; "
+        "print(locale.getencoding()); print(ascii(load_claude_code_project_files(sys.argv[1])))"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0", "PYTHONPATH": str(Path(project_files.__file__).parent.parent)}
+    run = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, env=env)
+    # Also called here, so mutation testing, which maps tests to the functions they call in-process, runs this test.
+    in_process = load_claude_code_project_files(tmp_path)
+
+    encoding, staged = (run.stdout.splitlines() + ["", ""])[:2]
+    assert encoding.replace("-", "").casefold() != "utf8", "the subprocess's locale must not be UTF-8, or this tests nothing"
+    assert staged == ascii({".claude/skills/review/SKILL.md": "- Règle\n"}), run.stderr
+    assert in_process == {".claude/skills/review/SKILL.md": "- Règle\n"}
 
 
 def test_claude_code_skills_under_the_evals_path_are_never_staged(tmp_path):

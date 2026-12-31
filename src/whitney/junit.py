@@ -23,11 +23,14 @@ against it). README, "JUnit XML for your CI system", lists the elements used:
 checks, and the machine's name stays out of a file that may be published.
 IFEvalCode and Harbor logs, and logs that aren't `success`, get no suite.
 A run that errored is a reason in a check's `<skipped>`, so `errors` is always 0.
+
+An explanation can quote the agent, so it is shown as text and no more: each
+character a terminal would obey, or that XML can't hold, is U+FFFD, and a line
+after its first is indented, so it can't read as a check's or the gate's own line.
 """
 
 from __future__ import annotations
 
-import re
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -45,14 +48,13 @@ from whitney.report import (
     records_from_log,
     summarise,
 )
+from whitney.report_text import UNPRINTABLE
 
 if TYPE_CHECKING:
     from inspect_ai.log import EvalLog
 
 GATE = "gate"
 WHITNEY_SUITE = "whitney"
-# XML 1.0 can't hold these at all, escaped or not; a harness's stderr tail in an explanation can carry them.
-NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 @dataclass
@@ -97,11 +99,11 @@ def junit_xml(
             output += _check_case(suite, eval_name, name, runs, minimum)
         own = check_thresholds({key: eval_summary}, min_conclusive=min_conclusive, min_rates=min_rates)
         gate = [problem.removeprefix(f"{eval_name}: ") for problem in own]
-        _case(suite, eval_name, GATE, ("failure", "; ".join(gate), "\n".join(gate)) if gate else None)
+        _case(suite, eval_name, GATE, ("failure", "; ".join(gate), _lines(gate)) if gate else None)
         output += [f"{GATE}: {problem}" for problem in gate]
         _finish(suite, output)
     suite = _suite(root, WHITNEY_SUITE, WHITNEY_SUITE, when)
-    _case(suite, WHITNEY_SUITE, GATE, ("failure", "; ".join(problems), "\n".join(problems)) if problems else None)
+    _case(suite, WHITNEY_SUITE, GATE, ("failure", "; ".join(problems), _lines(problems)) if problems else None)
     _finish(suite, [f"{GATE}: {problem}" for problem in problems])
     ET.indent(root)
     return ET.tostring(root, encoding="unicode", xml_declaration=True) + "\n"
@@ -160,12 +162,12 @@ def _check_case(suite: ET.Element, eval_name: str, name: str, runs: CheckRuns, m
     passed, failed, inconclusive = (runs.runs[outcome] for outcome in OUTCOMES)
     counted = f"{len(passed)} of {len(passed) + len(failed)} conclusive template runs passed"
     if runs.rate is None:
-        result = ("skipped", f"no conclusive template runs: {len(inconclusive)} inconclusive", "\n".join(inconclusive))
+        result = ("skipped", f"no conclusive template runs: {len(inconclusive)} inconclusive", _lines(inconclusive))
         line = f"{name}: no conclusive template runs; {len(inconclusive)} inconclusive"
     else:
         shown = f"{counted} ({runs.rate:.0%})"
         below = runs.rate < minimum
-        result = ("failure", f"{shown}, below the minimum {minimum:.0%}", "\n".join(failed)) if below else None
+        result = ("failure", f"{shown}, below the minimum {minimum:.0%}", _lines(failed)) if below else None
         line = f"{name}: {shown}, minimum {minimum:.0%}" + (f"; {len(inconclusive)} inconclusive" if inconclusive else "")
     _case(suite, eval_name, name, result)
     return [line, *(f"- fail: {run}" for run in failed), *(f"- inconclusive: {run}" for run in inconclusive)]
@@ -187,14 +189,14 @@ def _property(suite: ET.Element, name: str, value: str) -> None:
 
 
 def _case(suite: ET.Element, classname: str, name: str, result: tuple[str, str, str] | None) -> None:
-    """Add a testcase; `result` is (element, message, text) for a failure or a skip, or None for a pass."""
+    """Add a testcase; `result` is (element, message, text from _lines) for a failure or a skip, or None for a pass."""
     case = ET.SubElement(suite, "testcase", {"classname": _clean(classname), "name": _clean(name), "time": "0"})
     if result:
         kind, message, text = result
         attributes = {"message": _clean(message)}
         if kind == "failure":
             attributes["type"] = "below minimum" if name != GATE else GATE
-        ET.SubElement(case, kind, attributes).text = _clean(text)
+        ET.SubElement(case, kind, attributes).text = text
 
 
 def _finish(suite: ET.Element, output: list[str]) -> None:
@@ -204,10 +206,15 @@ def _finish(suite: ET.Element, output: list[str]) -> None:
     suite.set("failures", str(sum(case.find("failure") is not None for case in found)))
     suite.set("errors", "0")
     suite.set("skipped", str(sum(case.find("skipped") is not None for case in found)))
-    ET.SubElement(suite, "system-out").text = _clean("\n".join(output))
+    ET.SubElement(suite, "system-out").text = _lines(output)
     ET.SubElement(suite, "system-err")
 
 
+def _lines(entries: list[str]) -> str:
+    """The entries, one under another, with each later line of an entry indented under its first."""
+    return "\n".join(_clean(entry).replace("\n", "\n    ") for entry in entries)
+
+
 def _clean(text: str) -> str:
-    """`text` with each character XML can't hold replaced by U+FFFD."""
-    return NOT_XML.sub("\ufffd", text)
+    """`text` with U+FFFD for each character that XML can't hold or a terminal would obey (report_text.UNPRINTABLE)."""
+    return UNPRINTABLE.sub("\ufffd", text.replace("\r\n", "\n"))

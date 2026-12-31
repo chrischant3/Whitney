@@ -222,6 +222,12 @@ def test_thinking_without_capture_on_a_local_run_is_warned_about_at_the_start(ev
     assert "the level that reached the model won't be recorded" in err
 
 
+def test_thinking_in_docker_isnt_warned_about_since_inspects_log_has_the_level(evals, ran, capsys):
+    whitney_run(evals, "--thinking", "--execution", "docker", "--model", "anthropic/claude-haiku-4-5")
+
+    assert "warning: --thinking" not in capsys.readouterr().err
+
+
 def test_thinking_on_the_kilo_gateway_is_warned_about_even_with_capture(evals, ran, capsys):
     whitney_run(evals, "--thinking", "--capture-prompt")
 

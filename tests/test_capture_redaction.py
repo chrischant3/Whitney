@@ -7,7 +7,7 @@ only `events` and `stderr` (docs/spike-findings.md, "Phase 5 Task 31",
 record has to be redacted.
 """
 
-from whitney.agent import REDACTED, redact_run
+from whitney.agent import AS_IT_RAN, REDACTED, redact_run
 
 KEY = "sk-ant-fake-key-0123456789"
 
@@ -37,6 +37,12 @@ def test_a_key_used_as_a_json_name_is_redacted_too():
     assert redact_run(run, [KEY])["sent"] == {REDACTED: 1}
 
 
+def test_an_entry_of_the_run_keeps_its_name_whatever_the_secrets_are():
+    run = {"exit_code": 0, "events": "ended_early", "stderr": "", "ended_early": True}
+
+    assert redact_run(run, ["ended_early"]) == {"exit_code": 0, "events": REDACTED, "stderr": "", "ended_early": True}
+
+
 def test_numbers_booleans_and_none_are_kept_as_they_are():
     run = {"exit_code": 124, "events": f"a {KEY}", "stderr": KEY, "ended_early": True, "final_text": None, "found": [0, None]}
 
@@ -52,3 +58,16 @@ def test_the_run_given_is_not_changed():
     redact_run(run, [KEY])
 
     assert run == {"exit_code": 0, "events": KEY, "stderr": "", "sent": {"first_body": {"text": KEY}}}
+
+
+def test_a_run_that_is_redacted_twice_is_still_kept_as_it_was_and_with_what_was_captured_in_between():
+    """As a local Kilo run with --capture-prompt is."""
+    before = AS_IT_RAN.set({})
+    try:
+        once = redact_run({"exit_code": 0, "events": KEY, "stderr": ""}, [KEY])
+        twice = redact_run({**once, "sent": {"via": "proxy"}}, [KEY])
+
+        assert AS_IT_RAN.get() == {"exit_code": 0, "events": KEY, "stderr": "", "sent": {"via": "proxy"}}
+        assert twice == {"exit_code": 0, "events": REDACTED, "stderr": "", "sent": {"via": "proxy"}}
+    finally:
+        AS_IT_RAN.reset(before)

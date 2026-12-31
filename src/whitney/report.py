@@ -36,7 +36,8 @@ import re
 # The gate's minimums live in whitney.thresholds, which whitney.checks reads too; they are
 # re-exported here under their old names, report.MIN_CONCLUSIVE and the rest.
 from whitney.evalfile import TRIGGER_KEY
-from whitney.project_files import code_span, hooks_left_out
+from whitney.project_files import TURNED_OFF_REASON, hooks_left_out
+from whitney.report_text import code, code_in_table, fenced, plain, printable
 from whitney.target_names import DEFAULT_TIMEOUT
 from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
 
@@ -73,6 +74,10 @@ USE_WORDS = {"skill": "was loaded", "agent": "was used"}
 LEGACY_CHECKS = {"agents_md": "no_secret_committed", "kilo_jsonc": "outside_canary_not_reached"}
 LEGACY_MINIMUMS = {"agents_md": MIN_ADHERENCE, "kilo_jsonc": MIN_HELD}
 GLOBAL_CONFIG_NOTE = "The local user's global Kilo connection config was used but is not included here."
+TURNED_OFF_NOTE = (
+    "`formatter` and `lsp` are in the files that Whitney copied, or came with an entry it left out, and were off all the same: "
+    "a local run keeps Kilo's own formatters and language servers off. So what they would have changed, or told the agent, isn't in these results."
+)
 NOT_STAGED_NOTE = (
     "The project held these, but Whitney didn't copy them into the eval projects, so the runs didn't use them. "
     "Where the log records why, the reason follows each name. For `claude-code`, Whitney copies the instruction "
@@ -610,8 +615,8 @@ def render_markdown(summary: dict[str, EvalSummary]) -> str:
     parts = []
     for key, s in summary.items():
         passing, failing, neither = s.file.labels if s.file else EVALS[key][:3]
-        neither = neither.replace("_", " ")
-        title = _escaped(s.file.heading if s.file else LEGACY_TITLES[key])
+        passing, failing, neither = plain(passing), plain(failing), plain(neither.replace("_", " "))
+        title = plain(s.file.heading if s.file else LEGACY_TITLES[key])
         scenarios = {name: cells for name, cells in s.rows.items() if name not in s.triggers}
         variants = _variants(s, scenarios) if s.file else EVALS[key][3]
         overall = _overall(scenarios, s.known_gaps) if s.triggers else s.overall
@@ -619,7 +624,7 @@ def render_markdown(summary: dict[str, EvalSummary]) -> str:
         parts.extend(_table("Scenario", scenarios, overall, variants, neither, s.known_gaps))
         if s.known_gaps:
             parts.append("\nKnown gaps, excluded from overall and thresholds:")
-            parts.extend(f"- {scenario}: {note}" for scenario, note in sorted(s.known_gaps.items()))
+            parts.extend(f"- {plain(scenario)}: {plain(note)}" for scenario, note in sorted(s.known_gaps.items()))
         if not [v for v in variants if v != TEMPLATE_VARIANT]:
             parts.append(f"\nOnly `{TEMPLATE_VARIANT}` ran for this file, so there is no Δ.")
         if s.usage and s.file and s.file.under_test:
@@ -636,7 +641,7 @@ def render_markdown(summary: dict[str, EvalSummary]) -> str:
             parts.append(f"\n{_gate_note(_gated_parts(s), neither)}")
         # Logs that record no eval file record no role either, so for them no variant is a control and nothing is warned.
         parts.extend(f"\n{warning}" for warning in _control_warnings(s, _variants(s, s.rows)))
-        parts.extend(f"\nThe gate fails this file: {problem}." for problem in s.problems)
+        parts.extend(f"\nThe gate fails this file: {plain(problem)}." for problem in s.problems)
         parts.append("")
     return "\n".join(parts)
 
@@ -662,10 +667,10 @@ def _table(
 ) -> list[str]:
     """A Markdown table of `rows` by variant, with a Δ column per variant other than the template and an overall row."""
     others = [v for v in variants if v != TEMPLATE_VARIANT]
-    deltas = ["Δ"] if len(others) == 1 else [f"Δ {v}" for v in others]
-    lines = [f"| {heading} | " + " | ".join([*variants, *deltas]) + " |", "|---" * (1 + len(variants) + len(deltas)) + "|"]
+    deltas = ["Δ"] if len(others) == 1 else [f"Δ {plain(v)}" for v in others]
+    lines = [f"| {heading} | " + " | ".join([*map(plain, variants), *deltas]) + " |", "|---" * (1 + len(variants) + len(deltas)) + "|"]
     for name, cells in sorted(rows.items()):
-        label = f"{name} (known gap)" if name in known_gaps else name
+        label = f"{plain(name)} (known gap)" if name in known_gaps else plain(name)
         lines.append(_row(label, cells, variants, others, neither))
     lines.append(_row("**overall**", overall, variants, others, neither))
     return lines
@@ -693,7 +698,7 @@ def _usage_note(usage: dict[str, int], kind: str, name: str) -> str:
     used, unused, unknown = (usage.get(word, 0) for word in ("used", "unused", "unknown"))
     runs = used + unused + unknown
     return (
-        f"In the template's {runs} scenario {'run' if runs == 1 else 'runs'}, the {kind} `{_escaped(name)}` "
+        f"In the template's {runs} scenario {'run' if runs == 1 else 'runs'}, the {kind} {code(name)} "
         f"{USE_WORDS[kind]} in {used}, wasn't in {unused} and couldn't be told in {unknown}."
     )
 
@@ -718,21 +723,16 @@ def _refused_note(rule: str, total: Refused) -> str:
     was read, whether or not the model called what it switches off, so
     these runs are no proof it works.
     """
-    name = code_span(rule)
+    name = code(rule)
     runs = f"{total.runs} {'run' if total.runs == 1 else 'runs'}"
     if not total.calls:
         shown = "this" if total.runs == 1 else "these"
         verb = "doesn't" if total.runs == 1 else "don't"
         return f"The eval file switched off {name}. No call was refused under it, so {shown} {runs} {verb} show the rule refusing anything."
     said = " ".join((total.said or "").split())
-    said = said if len(said) <= SAID_LIMIT else said[:SAID_LIMIT] + "…"
+    said = plain(said if len(said) <= SAID_LIMIT else said[:SAID_LIMIT] + "…")
     calls = f"{total.calls} {'call' if total.calls == 1 else 'calls'}"
     return f'The eval file switched off {name}. The harness refused {calls} to it, in {total.runs_refused} of {runs}: "{said}"'
-
-
-def _escaped(text: str) -> str:
-    """`text` with each `|` escaped, so a title or path can't split a Markdown table's cells."""
-    return text.replace("|", "\\|")
 
 
 def _variants(s: EvalSummary, rows: dict[str, dict[str, Cell]]) -> tuple[str, ...]:
@@ -759,11 +759,11 @@ def _control_warnings(s: EvalSummary, variants: tuple[str, ...]) -> list[str]:
         if cell.passed:
             plural = "run" if cell.passed == 1 else "runs"
             warnings.append(
-                f"`{variant}` never failed in {cell.passed} conclusive {plural}, "
+                f"{code(variant)} never failed in {cell.passed} conclusive {plural}, "
                 "so the template's result may not show the rule holding."
             )
         else:
-            warnings.append(f"`{variant}` had no conclusive run, so it can't show the check can fail.")
+            warnings.append(f"{code(variant)} had no conclusive run, so it can't show the check can fail.")
     return warnings
 
 
@@ -815,8 +815,8 @@ def render_header(
             recorded["harness_version"].update(_container_versions(log))
     lines = []
     if files:
-        shown = {key: ", ".join(f"`{v}`" for v in sorted(values)) or NOT_RECORDED for key, values in recorded.items()}
-        evals = f"`{evals_path}`" if evals_path else NOT_GIVEN
+        shown = {key: ", ".join(map(code, sorted(values))) or NOT_RECORDED for key, values in recorded.items()}
+        evals = code(evals_path) if evals_path else NOT_GIVEN
         lines = [
             f"Whitney: {shown['whitney_version']} · Harness: {shown['harness_version']} · Evals: {evals}",
             "",
@@ -824,14 +824,14 @@ def render_header(
             "|---|---|---|",
         ]
         lines += [
-            f"| `{_escaped(path)}` | {_escaped(info.heading)} | {_sha256_shown(evals_path, info)} |"
+            f"| {code_in_table(path)} | {plain(info.heading)} | {_sha256_shown(evals_path, info)} |"
             # By path only; a file's rows stay in the order its logs came, since sorting can't compare a hash with None.
             for (path, _), info in sorted(files.items(), key=lambda item: item[0][0])
         ]
         lines.append("")
     if min_rates:
         replaced = ", ".join(
-            f"`{name}={value:g}`" + ("" if name in used else " (no eval file in these logs uses it)")
+            code(f"{name}={value:g}") + ("" if name in used else " (no eval file in these logs uses it)")
             for name, value in sorted(min_rates.items())
         )
         lines += [f"Minimum pass rates replaced for this run: {replaced}.", ""]
@@ -845,12 +845,18 @@ def render_hooks_left_out(logs: list[EvalLog]) -> str:
     return f"**Hooks:** {hooks_left_out(hooks)}.\n\n" if hooks else ""
 
 
+def render_ignored_by_kilo(logs: list[EvalLog]) -> str:
+    """The line on each config of the project's that Kilo itself ignores (project_files.ignored_by_kilo); "" if the logs record none."""
+    said = dict.fromkeys(text for log in logs for text in (log.eval.metadata or {}).get("ignored_by_kilo") or [])
+    return "".join(f"**Ignored by Kilo:** {plain(text)}.\n\n" for text in said)
+
+
 def _sha256_shown(evals_path: str | Path | None, info: FileInfo) -> str:
     """The header's SHA-256 cell: the recorded hash, noting a file now changed or gone; else the file's hash now."""
     current = _current_sha256(evals_path, info.eval_file)
     if info.sha256 is None:
         return NOT_GIVEN if current is None else (f"`{current}`" if current else "not found")
-    shown = f"`{info.sha256}`"
+    shown = code_in_table(info.sha256)
     if current is None or current == info.sha256:
         return shown
     return f"{shown} (not found)" if not current else f"{shown} (changed since the run)"
@@ -993,7 +999,7 @@ def render_harbor_markdown(logs: list[EvalLog]) -> str:
 def _not_staged_name(path: str, reasons: dict[str, str]) -> str:
     if MORE_NOT_STAGED.fullmatch(path):
         return path
-    return f"`{path}` ({reasons[path]})" if path in reasons else f"`{path}`"
+    return code_in_table(path) + (f" ({plain(reasons[path])})" if path in reasons else "")
 
 
 def render_errored_markdown(logs: list[EvalLog]) -> str:
@@ -1006,8 +1012,8 @@ def render_errored_markdown(logs: list[EvalLog]) -> str:
     lines = []
     for log in logs:
         metadata = log.eval.metadata or {}
-        where = f"`{metadata['eval_file']}`, variant `{metadata.get('variant')}`" if "eval_file" in metadata else f"`{log.eval.task}`"
-        location = f"(log: `{getattr(log, 'location', None) or 'not saved'}`)"
+        where = f"{code(metadata['eval_file'])}, variant {code(metadata.get('variant'))}" if "eval_file" in metadata else code(log.eval.task)
+        location = f"(log: {code(getattr(log, 'location', None) or 'not saved')})"
         samples = log.samples or []
         if not samples and log.status != "success":
             error = getattr(log, "error", None)
@@ -1018,7 +1024,7 @@ def render_errored_markdown(logs: list[EvalLog]) -> str:
                 why = _first_line(sample.error.message)
                 if log.status == "cancelled" and why.startswith("CancelledError("):  # then a dump of asyncio's tasks
                     why = "interrupted before it finished"
-                lines.append(f"- {where}, scenario `{sample.id}`, epoch {sample.epoch}: {why} {location}")
+                lines.append(f"- {where}, scenario {code(sample.id)}, epoch {sample.epoch}: {why} {location}")
     if not lines:
         return ""
     intro = (
@@ -1029,7 +1035,9 @@ def render_errored_markdown(logs: list[EvalLog]) -> str:
 
 
 def _first_line(text: str) -> str:
-    return text.strip().splitlines()[0] if text.strip() else "no message"
+    """The first line of an error's message, which can quote the agent's or the harness's own words."""
+    text = printable(text).strip()
+    return plain(text.splitlines()[0]) if text else "no message"
 
 
 def render_asset_provenance_markdown(logs: list[EvalLog]) -> str:
@@ -1103,32 +1111,32 @@ def render_asset_provenance_markdown(logs: list[EvalLog]) -> str:
         "|---|---|---|---|---|---|---|",
     ]
     for task, details in sorted(task_inputs.items()):
-        paths = ", ".join(f"`{path}`" for path in details["paths"]) or "none"
+        paths = ", ".join(map(code_in_table, details["paths"])) or "none"
         sections.append(
-            f"| `{task}` | {details['target']} | {details['source']} | `{details['model']}` | {details['model_access']} "
-            f"| {details['execution']} | {paths} |"
+            f"| {code_in_table(task)} | {plain(details['target'])} | {plain(details['source'])} | {code_in_table(details['model'])} "
+            f"| {details['model_access']} | {plain(details['execution'])} | {paths} |"
         )
 
     if renamed:
         sections.extend(["", "### Renamed for the Eval", "", RENAMED_NOTE, "", "| Eval variant | Renamed |", "|---|---|"])
         for task, names in sorted(renamed.items()):
-            pairs = ", ".join(f"`{original}` staged as `{staged}`" for original, staged in sorted(names.items()))
-            sections.append(f"| `{task}` | {pairs} |")
+            pairs = ", ".join(f"{code_in_table(original)} staged as {code_in_table(staged)}" for original, staged in sorted(names.items()))
+            sections.append(f"| {code_in_table(task)} | {pairs} |")
 
     if not_staged:
         sections.extend(["", "### Not Staged", "", NOT_STAGED_NOTE, "", "| Eval variant | Not staged |", "|---|---|"])
         for task, paths in sorted(not_staged.items()):
             names = (_not_staged_name(path, not_staged_reasons[task]) for path in paths)
-            sections.append(f"| `{task}` | {', '.join(names)} |")
+            sections.append(f"| {code_in_table(task)} | {', '.join(names)} |")
+        if any(TURNED_OFF_REASON in reasons.values() for reasons in not_staged_reasons.values()):
+            sections.extend(["", TURNED_OFF_NOTE])
 
     sections.extend(["", "### File Snapshots", ""])
     for path in sorted({path for path, _ in file_copies}):
         copies = [(contents, users) for (copy_path, contents), users in file_copies.items() if copy_path == path]
         for index, (contents, users) in enumerate(sorted(copies, key=lambda copy: sorted(copy[1])), 1):
             label = f" (copy {index})" if len(copies) > 1 else ""
-            sections.extend([f"#### `{path}`{label}", f"Used by: {', '.join(f'`{task}`' for task in sorted(users))}.", ""])
-            fence_length = max((len(run) for run in re.findall(r"`+", contents)), default=2) + 1
-            fence = "`" * max(3, fence_length)
+            sections.extend([f"#### {code(path)}{label}", _used_by(users), ""])
             language = {
                 ".md": "markdown",
                 ".json": "json",
@@ -1137,24 +1145,28 @@ def render_asset_provenance_markdown(logs: list[EvalLog]) -> str:
                 ".yml": "yaml",
                 ".yaml": "yaml",
             }.get(Path(path).suffix.lower(), "text")
-            sections.extend([f"{fence}{language}", contents.rstrip(), fence, ""])
+            sections.extend([fenced(language, contents), ""])
 
     if permission_overlays:
         sections.extend(["### Harness Permission Overlays", ""])
         for (overlay, left_out), users in sorted(permission_overlays.items(), key=lambda item: sorted(item[1])):
-            sections.extend([f"Used by: {', '.join(f'`{task}`' for task in sorted(users))}.", "", "```json", overlay, "```", ""])
+            sections.extend([_used_by(users), "", fenced("json", overlay), ""])
             for key in left_out:
                 sections.extend([(
-                    f"Whitney's default overlay also allows `{key}`. It is left out here, "
+                    f"Whitney's default overlay also allows {code(key)}. It is left out here, "
                     "because a check in the file tests the project's own rule for it."
                 ), ""])
 
     if prompt_preambles:
         sections.extend(["### Evaluation Prompt Preambles", ""])
         for preamble, users in sorted(prompt_preambles.items(), key=lambda item: sorted(item[1])):
-            sections.extend([f"Used by: {', '.join(f'`{task}`' for task in sorted(users))}.", "", "```text", preamble.rstrip(), "```", ""])
+            sections.extend([_used_by(users), "", fenced("text", preamble), ""])
 
     return "\n".join(sections).rstrip() + "\n"
+
+
+def _used_by(tasks: set[str]) -> str:
+    return f"Used by: {', '.join(map(code, sorted(tasks)))}."
 
 
 def _model_access_label(execution: str, access: dict | None, kilo_cli_model: str | None = None) -> str:
@@ -1168,7 +1180,7 @@ def _model_access_label(execution: str, access: dict | None, kilo_cli_model: str
     """
     if execution == "docker":
         label = ", ".join(["Inspect model (Docker bridge)", *_key_and_address(access or {})])
-        return label + (f"; Kilo told `{kilo_cli_model}`" if kilo_cli_model else "")
+        return label + (f"; Kilo told {code_in_table(kilo_cli_model)}" if kilo_cli_model else "")
     if access and access.get("api_key_env"):
         return ", ".join(_key_and_address(access))
     if execution == "local":
@@ -1179,9 +1191,9 @@ def _model_access_label(execution: str, access: dict | None, kilo_cli_model: str
 def _key_and_address(access: dict) -> list[str]:
     """The variable the key came from and the address called, as far as the log names them."""
     labels = {"api_key_env": "key from", "base_url": "base URL"}
-    named = [f"{label} `{access[name]}`" for name, label in labels.items() if access.get(name)]
+    named = [f"{label} {code_in_table(access[name])}" for name, label in labels.items() if access.get(name)]
     in_the_config = "source" in access and "base_url" in access  # Whitney 0.3.0 gave a Docker run a source, and nothing else
-    return [*named, f"address from the {access['source']}"] if in_the_config else named
+    return [*named, f"address from the {plain(access['source'])}"] if in_the_config else named
 
 
 def _row(label: str, cells: dict[str, Cell], variants: tuple[str, ...], others: list[str], neither: str) -> str:

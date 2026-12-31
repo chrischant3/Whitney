@@ -298,3 +298,53 @@ def test_a_reply_that_isnt_an_object_says_so(runtime, tmp_path):
         watch_client.ask(path, b"{}\n")
     fake.close()
     assert str(error.value) == "the watcher's reply wasn't a JSON object"
+
+
+@pytest.mark.parametrize("result, sent", [
+    ({"stdout": "z", "backgroundTaskId": "b1"}, {"backgroundTaskId": "b1"}),
+    ({"prompt": "z", "status": "async_launched"}, {"status": "async_launched"}),
+    ({"status": "x" * 20_000}, {"status": "x" * watch_client.MAX_STRING}),
+    ({"stdout": "z"}, None),
+    ("text", None),
+])  # fmt: skip
+def test_only_what_says_a_call_goes_on_in_the_background_is_sent_of_its_result(result, sent):
+    line = json.loads(watch_client.request({"hook_event_name": "PostToolUse", "tool_response": result}))
+
+    assert line == {"hook_event_name": "PostToolUse"} | ({"tool_response": sent} if sent else {})
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PostToolUseFailure", "PreToolUse", "Stop"])
+def test_a_check_that_outlasts_the_hook_says_where_its_answer_will_be(runtime, tmp_path, monkeypatch, event):
+    monkeypatch.setattr(watch_client.ask, "__defaults__", (0.3,))
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(watch_client.socket_path(str(tmp_path)))
+    listener.listen(1)
+
+    code, out = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": event}))
+    listener.close()
+
+    assert (code, json.loads(out)) == (0, {"systemMessage": watch_client.NOT_SHOWN})
+
+
+@pytest.mark.parametrize("reply", [b"", b'{"systemMessage": "' + b"m" * (watch_client.MAX_REPLY * 4) + b'"}\n'], ids=["none", "too long"])
+def test_an_answer_that_cant_be_shown_says_where_to_look(runtime, tmp_path, reply):
+    fake = FakeWatcher(watch_client.socket_path(str(tmp_path)), reply)
+    code, out = run_main(["--project", str(tmp_path)], json.dumps({"hook_event_name": "PostToolUse"}))
+    fake.close()
+    assert (code, json.loads(out)) == (0, {"systemMessage": watch_client.NOT_SHOWN})
+
+
+@pytest.mark.parametrize("spare, kept", [(0, True), (-1, False)])
+def test_a_tools_input_is_left_out_only_when_the_watcher_would_not_read_it_all(monkeypatch, spare, kept):
+    hook = {"hook_event_name": "PostToolUse", "tool_use_id": "t1", "tool_input": {"texts": ["x"] * 50}, "tool_response": {"status": "async_launched"}}
+    monkeypatch.setattr(watch_client, "MAX_REQUEST", len(json.dumps(hook)) + 1 + spare, raising=False)
+
+    line = watch_client.request(hook)
+
+    assert json.loads(line) == (hook if kept else {name: value for name, value in hook.items() if name != "tool_input"})
+    assert len(line) <= watch_client.MAX_REQUEST
+
+
+def test_a_request_still_too_long_without_the_tools_input_is_sent_as_it_is(monkeypatch):
+    monkeypatch.setattr(watch_client, "MAX_REQUEST", 10, raising=False)
+    assert json.loads(watch_client.request({"hook_event_name": "Stop", "tool_input": {}})) == {"hook_event_name": "Stop"}

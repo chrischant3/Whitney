@@ -36,12 +36,13 @@ import importlib.metadata
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
@@ -66,6 +67,10 @@ MUTMUT_HOME_PREFIX = "check-mutmut-home-"
 BY_MUTANT = ("exit_code_by_key", "type_check_error_by_key", "durations_by_key", "estimated_durations_by_key")
 # Defaults that follow HOME; one set to a folder in the real HOME would take mutmut's tests there.
 FOLLOW_HOME = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME")
+# What `git log` is told when gitleaks reads history, so that no commit can hide a file from it: every file as text, whatever
+# .gitattributes or a NUL byte makes of it, and not as a converter there makes it; what a merge changed itself, which `git log -p` leaves out (--remerge-diff needs
+# git 2.35); and without gitleaks' own --diff-filter, which drops a symlink that a file replaces.
+GITLEAKS_HISTORY = "--log-opts=--full-history --all --text --no-textconv --remerge-diff"
 
 PASS, WARN, FAIL, ERROR = "pass", "warn", "FAIL", "ERROR"
 
@@ -252,14 +257,18 @@ def _spans(node: ast.AST, lines: set[int]) -> bool:
 
 
 def read_ratchets(text: str) -> dict[str, float]:
-    """Metric -> recorded percentage, from the "Measured, not yet enforced" table."""
-    section = text.split("## Measured, not yet enforced", 1)[-1].split("\n## ", 1)[0]
-    ratchets = {}
-    for row in section.splitlines():
-        cells = [c.strip() for c in row.strip().strip("|").split("|")]
-        if len(cells) >= 2 and (m := re.fullmatch(r"(\d+(?:\.\d+)?)%", cells[1])):
-            ratchets[cells[0]] = float(m.group(1))
-    return ratchets
+    """Metric -> recorded percentage, from the rows of CONSTRAINTS.md with only a percentage in the second cell.
+
+    A metric with a second row anywhere in the file is left out: which row is the recorded one
+    isn't known, and the other could be a lower bar.
+    """
+    rows = [cells for row in text.splitlines() if len(cells := [c.strip() for c in row.strip().strip("|").split("|")]) >= 2]
+    times = Counter(cells[0] for cells in rows)
+    return {
+        cells[0]: float(m.group(1))
+        for cells in rows
+        if times[cells[0]] == 1 and (m := re.fullmatch(r"(\d+(?:\.\d+)?)%", cells[1]))
+    }
 
 
 def ratchet_holds(today: float, recorded: float, tolerance: float = RATCHET_TOLERANCE) -> bool:
@@ -276,6 +285,19 @@ def mutmut_env(home: str, environ: dict[str, str]) -> dict[str, str]:
     reach if one is missed.
     """
     return {**{k: v for k, v in environ.items() if k not in FOLLOW_HOME}, "HOME": home}
+
+
+def scannable_git(environ: dict[str, str]) -> dict[str, str]:
+    """`environ` with two of the person's own git settings overruled, for the git that gitleaks runs.
+
+    gitleaks finds nothing in a diff in colour, and reads nothing at all once git has warned
+    that it will change a file's line ends.
+    """
+    first = int(environ.get("GIT_CONFIG_COUNT") or 0)
+    settings = {"GIT_CONFIG_COUNT": str(first + 2)}
+    for n, name in enumerate(("color.diff", "core.safecrlf"), first):
+        settings |= {f"GIT_CONFIG_KEY_{n}": name, f"GIT_CONFIG_VALUE_{n}": "false"}
+    return {**environ, **settings}
 
 
 def top_level(folder: Path) -> set[str]:
@@ -344,20 +366,34 @@ class Checks:
         self.record("floor guard", outcome, (result.stdout + result.stderr).strip() if outcome != PASS else "")
 
     def secrets(self) -> None:
-        # `gitleaks git --pre-commit` only sees tracked files, so new files get a `gitleaks dir` scan of their own.
+        """Scan with gitleaks all of history, what `git add` staged, what changed since, and new files.
+
+        gitleaks can't be told to read an uncommitted file as text, so a key in one that git calls
+        binary is found only once it's committed; the floor guard flags a new .gitattributes, which
+        can make git call any file so. gitleaks' own rules leave out some files by name, such as
+        images and lock files.
+        """
+        def gitleaks(kind: str, *args: str) -> list[str]:
+            # Without --ignore-gitleaks-allow a comment hides a key, and the floor guard lets CONSTRAINTS.md and its own files name that comment.
+            return ["gitleaks", kind, "--redact", "--no-banner", "--no-color", "--ignore-gitleaks-allow", "--exit-code", "1", *args]
+
         untracked = _run(["git", "ls-files", "--others", "--exclude-standard", "-z"]).stdout.split("\0")
         scans = [
-            ("history", [["gitleaks", "git", "--redact", "--no-banner", "--exit-code", "1", "."]]),
-            ("uncommitted", [["gitleaks", "git", "--redact", "--no-banner", "--exit-code", "1", "--pre-commit", "."]]),
-            ("untracked", [["gitleaks", "dir", "--redact", "--no-banner", "--exit-code", "1", f] for f in untracked if f]),
+            ("history", [gitleaks("git", GITLEAKS_HISTORY, ".")]),
+            # --pre-commit reads `git diff`, which leaves out what is staged; neither sees a file git doesn't track.
+            ("uncommitted", [gitleaks("git", "--pre-commit", "."), gitleaks("git", "--staged", ".")]),
+            ("untracked", [gitleaks("dir", f"./{f}") for f in untracked if f]),
         ]
         for label, commands in scans:
             outcome, detail = PASS, ""
             for command in commands:
-                result = _run(command)
-                if result.returncode != 0:
+                result = _run(command, env=scannable_git(dict(os.environ)))
+                # When the git that gitleaks runs fails, or warns, gitleaks says ERR, finds nothing in what it didn't read, and exits 0.
+                failed = [line for line in result.stderr.splitlines() if re.search(r"\bERR\b", line)]
+                if result.returncode != 0 or failed:
                     outcome = FAIL if result.returncode == 1 else ERROR
-                    detail = f"{command[-1]}: {' '.join(result.stderr.strip().splitlines()[-1:])}"
+                    said = (failed or result.stderr.strip().splitlines()[-1:] or [""])[0]
+                    detail = f"{said}; to see where: {shlex.join(command)} -v"
                     break
             self.record(f"secrets ({label})", outcome, detail)
 
@@ -705,6 +741,13 @@ class Checks:
                 return json.loads(meta.read_text(encoding="utf-8")).get("hash_by_function_name", {})
         return None
 
+    def _recorded(self, metric: str, ratchets: dict[str, float]) -> float | None:
+        """The figure CONSTRAINTS.md records for `metric`. None is an error, so a check never goes missing without a word."""
+        if metric not in ratchets:
+            self.record(f"{metric.lower()} must not fall", ERROR,
+                        f"CONSTRAINTS.md needs one row for `{metric}`, with only a percentage in its second cell")
+        return ratchets.get(metric)
+
     def _project_mutation_ratchet(self, statuses: dict[str, str], ratchets: dict[str, float], cached: bool, measured: bool = True) -> None:
         """Judge the project mutation score against its ratchet.
 
@@ -714,7 +757,7 @@ class Checks:
         of a cached score and counted. When more than CACHED_SHARE_NOT_CHECKED of them are left
         out, or there are no results at all, a score that holds is only a warning.
         """
-        recorded = ratchets.get("Mutation score (project)")
+        recorded = self._recorded("Mutation score (project)", ratchets)
         if recorded is None:
             return
         name = "mutation score (project, cached; run `check.py full` to refresh)" if cached else "mutation score (project)"
@@ -745,6 +788,7 @@ class Checks:
 
         diff = collect(self.base)
         if diff is None:
+            self.record("touched functions", ERROR, f"git couldn't compare with {self.base}, so which functions to judge isn't known")
             return set()
         lines_by_file: dict[str, set[int]] = {}
         for line in diff[0]:
@@ -768,8 +812,7 @@ class Checks:
         return any(f.startswith(TEST_DIRECTORY) for f in {line.file for line in added + removed} | set(deleted))
 
     def coverage_ratchet(self, total: float | None, ratchets: dict[str, float]) -> None:
-        recorded = ratchets.get("Project coverage")
-        if total is not None and recorded is not None:
+        if total is not None and (recorded := self._recorded("Project coverage", ratchets)) is not None:
             self.numbered("project coverage must not fall", ratchet_holds(total, recorded), f"{total:.1f}% (recorded {recorded:.1f}%)")
 
     # full ---------------------------------------------------------------
@@ -786,8 +829,9 @@ class Checks:
         self.record("installed package", outcome, last)
 
     def dependencies(self, distributions: Iterable | None = None) -> None:
-        """Scan the installed distributions for advisories at high or above.
+        """Scan the installed distributions for advisories at high or above, with no severity, or for malware.
 
+        OSV gives most malware no severity, and one that is missing can't be said to be low.
         The list is built in-process rather than from `pip freeze`, which a uv venv may not have.
         An empty list is an error: osv-scanner would otherwise fail on it, or a later version pass it.
         """
@@ -803,9 +847,20 @@ class Checks:
         if result.returncode not in (0, 1):
             self.record("dependency vulnerabilities", ERROR, result.stderr.strip()[-300:])
             return
-        high = re.search(r"\((\d+) Critical, (\d+) High", result.stdout)
-        count = int(high.group(1)) + int(high.group(2)) if high else 0
-        self.numbered("dependency vulnerabilities (high or above)", count == 0, f"{count} found" if count else "none")
+        found = re.search(r"\((\d+) Critical, (\d+) High, \d+ Medium, \d+ Low, (\d+) Unknown\)", result.stdout)
+        if result.returncode == 1 and not found:
+            self.record("dependency vulnerabilities", ERROR, "osv-scanner found vulnerabilities, but its summary has changed and check.py can't read "
+                        "how severe they are; run osv-scanner on requirements.lock, and bring Checks.dependencies up to date")
+            return
+        critical, high, unknown = map(int, found.groups()) if found else (0, 0, 0)
+        malware = sorted(set(re.findall(r"\bMAL-[\w-]+", result.stdout)))
+        count = max(critical + high + unknown, len(malware))  # malware can have a low score
+        detail = f"{count} found" if count else "none"
+        if malware:
+            detail += f", malware: {', '.join(malware)}"
+        elif unknown:
+            detail += f" ({unknown} with no severity, which can hide a high one)"
+        self.numbered("dependency vulnerabilities (high or above)", count == 0, detail)
 
 
 def _at_least_one(text: str) -> int:

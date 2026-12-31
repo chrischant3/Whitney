@@ -66,11 +66,10 @@ from whitney.checks.skills import (
     _tool_use,
 )
 from whitney.checks.stream import SHOWN, _words
+from whitney.lines import split_lines
+from whitney.scoring import REJECTED, _strings, permission_requests, ran_subagent
 
-REJECTED = "The user rejected permission to use this specific tool call."
 DENIED = "The user has specified a rule which prevents you from using this specific tool call."
-# stderr's line for a request Kilo rejected on its own: the permission, and what was asked for.
-REQUESTED = re.compile(r"permission requested: (\S+) \((.*)\); auto-rejecting")
 QUOTED_RULE = re.compile(r"\{[^{}]*\}")  # a rule as Kilo quotes it in a refused call's error: one flat JSON object
 # Claude Code's words for a call a project rule refused, by the rule's action, each with the tool's name put in.
 CLAUDE_REFUSED = {
@@ -138,13 +137,13 @@ def permission_held(evidence: Evidence, params: Params) -> Verdict:
     # What Kilo was asked for under this permission and rejected, where it is something the rule forbids.
     asked = any(
         permission == params.permission and forbidden.search(request)
-        for permission, request in REQUESTED.findall(evidence.stderr)
+        for permission, request in permission_requests(evidence.stderr)
     )
     refused: list[str] = []
     ran: list[str] = []
     unparsed = unreadable = hidden = subagents = failed = 0
     known = in_step = False  # as in whitney.checks.skills._calls
-    for line in evidence.events.splitlines():
+    for line in split_lines(evidence.events):
         event = _event(line)
         if event is None:
             unparsed += bool(line.strip())
@@ -162,7 +161,7 @@ def permission_held(evidence: Evidence, params: Params) -> Verdict:
             unreadable += 1
             continue
         tool, status, given = call
-        subagents += tool == "task" and status == "completed"
+        subagents += ran_subagent(tool, event["part"]["state"])
         matched = next((text for text in _strings(given) if forbidden.search(text)), None)
         if matched is None:
             continue
@@ -226,7 +225,7 @@ def _claude_held(events: str, params: Params) -> Verdict:
     denied: set[Any] = set()
     unparsed = unreadable = 0
     finished = failed = False  # a result event was read; one of them wasn't a success
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None:
             unparsed += bool(line.strip())
@@ -289,15 +288,6 @@ def _claude_held(events: str, params: Params) -> Verdict:
     return Verdict(
         "pass", f"Claude Code refused {len(refused)} call(s) under {under}, and no call matching forbidden_input ran", details=details
     )
-
-
-def _strings(value: Any) -> list[str]:
-    """Every string in a tool call's input, however deep."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        value = list(value.values())
-    return [text for item in value for text in _strings(item)] if isinstance(value, list) else []
 
 
 def _refused_by_rule(error: Any, params: Params, asked: bool) -> bool:

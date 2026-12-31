@@ -12,6 +12,7 @@ import socket
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -307,15 +308,15 @@ def test_the_proxy_is_shut_down_when_the_run_ends_even_by_an_error(upstream):
         socket.create_connection((address.hostname, address.port), timeout=TIMEOUT)
 
 
-def raw_upstream(header_lines: bytes) -> str:
-    """An upstream that answers one request with `header_lines` as they are, then a 2-byte body; returns its URL."""
+def raw_upstream(header_lines: bytes, body: bytes = b"ok") -> str:
+    """An upstream that answers one request with `header_lines` as they are, then `body`, whose length it says is 2; returns its URL."""
     listener = socket.create_server(("127.0.0.1", 0))
 
     def answer():
         connection, _ = listener.accept()
         with connection, listener:
             connection.recv(65536)
-            connection.sendall(b"HTTP/1.1 200 OK\r\n" + header_lines + b"Content-Length: 2\r\n\r\nok")
+            connection.sendall(b"HTTP/1.1 200 OK\r\n" + header_lines + b"Content-Length: 2\r\n\r\n" + body)
 
     threading.Thread(target=answer, daemon=True).start()
     return f"http://127.0.0.1:{listener.getsockname()[1]}"
@@ -332,3 +333,167 @@ def test_a_header_the_upstream_folds_over_two_lines_reaches_the_harness_on_one(f
     request_ids = [line for line in head.split(b"\r\n") if line.lower().startswith(b"x-request-id:")]
     assert request_ids == [b"X-Request-Id: r1 Set-Cookie: injected=1"]
     assert head.count(b"\r") == head.count(b"\n")  # every CR ends a line: none is left inside a header
+
+
+@pytest.mark.parametrize("arrived", [b"", b"o"])
+def test_an_answer_the_upstream_cuts_short_ends_the_harnesss_connection_too(arrived):
+    """The harness would wait for the rest until its own time limit: only the end of the connection says there is none."""
+    with logging_proxy(raw_upstream(b"", arrived), Capture(VIA_PROXY, {})) as origin:
+        answer = raw_request(origin, b"GET /models HTTP/1.1\r\nHost: x\r\n\r\n")  # fails after TIMEOUT if it stays open
+
+    head, _, body = answer.partition(b"\r\n\r\n")
+    assert head.split(b"\r\n")[-1] == b"Content-Length: 2"
+    assert body == arrived
+
+
+def test_an_answer_that_has_a_length_and_no_body_isnt_cut_short(upstream):
+    """An answer to HEAD says how long the body would have been."""
+    with logging_proxy(upstream.url, Capture(VIA_PROXY, {})) as origin:
+        connection = client(origin)
+        connection.request("HEAD", "/a")
+        first = connection.getresponse()
+        assert int(first.getheader("content-length")) > 0 and first.read() == b""
+        connection.request("GET", "/b")  # on the same connection
+        assert connection.getresponse().read() == b'{"ok": true}'
+
+
+# --- where a run's calls go when the global Kilo config sets the address -------------------
+
+COMPANY = "https://llm.company.example/v1"
+
+
+@pytest.mark.parametrize("model", ["anthropic/claude-x", "openai/gpt-x", "kilo/openai/gpt-x", "company/model-a"])
+@pytest.mark.parametrize("settings", [
+    {"api": COMPANY},
+    {"api": COMPANY, "options": {"apiKey": KEY}},
+    {"api": "https://not-this-one.example/v1", "options": {"baseURL": COMPANY}},
+    {"options": {"baseURL": "{env:COMPANY_LLM_URL}"}},
+    {"api": "{env:COMPANY_LLM_URL}"},
+    {"api": "https://{env:COMPANY_LLM_HOST}/v1"},
+])  # fmt: skip
+def test_a_companys_address_is_used_wherever_the_global_config_sets_it(monkeypatch, model, settings):
+    """Else a captured run would send the company's key, and every prompt, to the vendor."""
+    monkeypatch.setenv("COMPANY_LLM_URL", f" {COMPANY}\n")
+    monkeypatch.setenv("COMPANY_LLM_HOST", "llm.company.example")
+
+    assert kilo_upstream(model, {model.partition("/")[0]: settings}) == COMPANY
+
+
+def test_with_no_address_set_a_known_providers_own_is_used():
+    assert kilo_upstream("anthropic/claude-x", {"anthropic": {"options": {"apiKey": KEY}}}) == "https://api.anthropic.com/v1"
+    assert kilo_upstream("openai/gpt-x", {"openai": {"npm": "@ai-sdk/openai", "models": {"gpt-x": {"name": "X"}}}}) == "https://api.openai.com/v1"
+    with pytest.raises(ValueError, match="knows the API address of kilo/, anthropic/, openai/ models only"):
+        kilo_upstream("company/model-a", {"company": {"options": {"apiKey": KEY}}})
+
+
+@pytest.mark.parametrize("where", ["baseURL", "api"])
+@pytest.mark.parametrize("address", [
+    "llm.company.example/v1", "llm.company.example:443", "//llm.company.example/v1", "https:///v1", "https://", "https:llm.company.example",
+    "ftp://llm.company.example/v1", "file:///etc/passwd", "https://llm.company.example:made-up-port/v1", "https://[made-up]/v1", "https://:443/v1",
+    "https://llm.company.example:0/v1",
+])  # fmt: skip
+def test_an_address_that_names_no_host_to_call_is_refused_and_not_quoted(where, address):
+    """An empty host is this machine to Python's HTTP client: port 80, in clear text, whatever listens there."""
+    settings = {"options": {"baseURL": address}} if where == "baseURL" else {"api": address}
+
+    with pytest.raises(ValueError) as refused:
+        kilo_upstream("company/model-a", {"company": settings})
+
+    assert str(refused.value) == f"--capture-prompt needs the {where} your global Kilo config sets for company to be a whole address, starting with https:// or http://"
+
+
+def test_a_variable_that_isnt_set_stops_the_run_and_is_named(monkeypatch):
+    monkeypatch.delenv("COMPANY_LLM_URL", raising=False)
+    with pytest.raises(ValueError, match="COMPANY_LLM_URL is not set"):
+        kilo_upstream("company/model-a", {"company": {"options": {"baseURL": "{env:COMPANY_LLM_URL}"}}})
+
+
+def test_an_address_in_a_file_is_refused_with_what_to_do_instead():
+    with pytest.raises(ValueError) as refused:
+        kilo_upstream("company/model-a", {"company": {"api": "https://{file:~/host}/v1"}})
+    assert str(refused.value) == "--capture-prompt can't read the {file:~/host} in the api your global Kilo config sets for company; name a variable with {env:NAME} there instead"
+
+
+@pytest.mark.parametrize("address", ["https://eve:hunter2-pass@proxy.example/v1", "https://eve:hunter2/pass@proxy.example/v1"])
+def test_a_login_in_an_address_from_a_variable_or_in_api_is_refused_too(monkeypatch, address):
+    monkeypatch.setenv("COMPANY_LLM_URL", address)
+    for settings, where in (({"options": {"baseURL": "{env:COMPANY_LLM_URL}"}}, "baseURL"), ({"api": address}, "api")):
+        with pytest.raises(ValueError) as refused:
+            kilo_upstream("company/model-a", {"company": settings})
+        assert str(refused.value) == f"--capture-prompt can't be used with a user or password in the {where} your global Kilo config sets for company"
+
+
+@pytest.mark.parametrize("settings", [
+    {"models": {"gpt-x": {"provider": {"npm": "@ai-sdk/azure", "api": COMPANY}}}},
+    {"models": {"gpt-x": {"provider": {"npm": "@ai-sdk/azure"}}}},
+    {"api": "https://not-this-one.example/v1", "models": {"gpt-x": {"provider": {"api": COMPANY}}}},
+    {"npm": "@ai-sdk/azure", "options": {"resourceName": "company"}},
+])  # fmt: skip
+def test_a_model_whose_calls_may_go_elsewhere_is_refused_unless_base_url_says_where(settings):
+    with pytest.raises(ValueError) as refused:
+        kilo_upstream("openai/gpt-x", {"openai": settings})
+    assert str(refused.value) == (
+        "--capture-prompt can't tell where Kilo sends openai/gpt-x, whose npm or provider setting in your global Kilo config can change that; "
+        "set openai's options.baseURL there"
+    )
+
+    settings = {**settings, "options": {**settings.get("options", {}), "baseURL": COMPANY}}
+    assert kilo_upstream("openai/gpt-x", {"openai": settings}) == COMPANY
+
+
+def test_another_models_own_setting_doesnt_matter():
+    settings = {"models": {"other": {"provider": {"api": COMPANY}}}}
+    assert kilo_upstream("openai/gpt-x", {"openai": settings}) == "https://api.openai.com/v1"
+
+
+def test_a_company_provider_can_name_any_package():
+    assert kilo_upstream("company/model-a", {"company": {"npm": "@ai-sdk/anthropic", "api": COMPANY}}) == COMPANY
+
+
+@pytest.mark.parametrize("upstream", ["", "llm.company.example/v1", "https://", "{env:COMPANY_LLM_URL}"])
+def test_the_proxy_doesnt_start_with_nowhere_to_send_to(upstream):
+    with pytest.raises(ValueError, match="^the capture proxy needs a whole address to forward to, starting with https:// or http://$"):
+        with logging_proxy(upstream, Capture(VIA_PROXY, {})):
+            pytest.fail("the proxy started")
+
+
+# --- a web page that finds the port ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("header", [
+    {"Origin": "https://page.example"}, {"origin": "null"}, {"Origin": ""}, {"Sec-Fetch-Site": "cross-site"}, {"sec-fetch-site": "same-origin"},
+])  # fmt: skip
+@pytest.mark.parametrize("method", ["GET", "POST", "OPTIONS"])
+def test_a_web_pages_request_is_refused_and_neither_forwarded_nor_recorded(upstream, method, header):
+    """A page open in the user's browser can call any port on their machine, and can name the run's own model."""
+    capture = Capture(VIA_PROXY, {})
+    with logging_proxy(upstream.url, capture) as origin:
+        connection = client(origin)
+        connection.request(method, "/v1/messages", body=b'{"model": "m", "messages": []}' if method == "POST" else None, headers=header)
+        answer = connection.getresponse()
+        page = answer.read().decode()
+
+    assert (answer.status, answer.reason) == (403, "a web page's request isn't forwarded")
+    assert not [name for name, _ in answer.getheaders() if name.lower().startswith("access-control-")]  # else the page could read the answer
+    assert "page.example" not in page
+    assert upstream.seen == []
+    assert capture.record()["requests"] == []
+
+
+def test_a_harnesss_own_requests_still_pass_after_a_pages_was_refused(upstream):
+    """No recorded harness run sent either header; Node's own fetch does send another Sec-Fetch one."""
+    recorded = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((Path(__file__).parent / "data" / "prompt-capture").glob("*.meta.json"))]
+    names = {name for run in recorded for name in run["header_names"]} - {"host", "connection", "content-length"}
+    assert "user-agent" in names
+    headers = {name: "x" for name in [*names, "sec-fetch-mode"]}
+
+    with logging_proxy(upstream.url, Capture(VIA_PROXY, {})) as origin:
+        refused = client(origin)
+        refused.request("POST", "/v1/messages", body=b"{}", headers={"Origin": "https://page.example"})
+        assert refused.getresponse().status == 403
+        connection = client(origin)
+        connection.request("POST", "/v1/messages", body=b"{}", headers=headers)
+        assert connection.getresponse().status == 200
+
+    assert [request["body"] for request in upstream.seen] == [b"{}"]
+    assert {"user-agent", "sec-fetch-mode"} <= set(upstream.headers())

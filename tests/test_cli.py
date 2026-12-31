@@ -21,8 +21,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import blocking_git_hooks_home
-from whitney import claude_code, cli, kilo_models
+from conftest import blocking_git_hooks_home, install_with_asdf, plant_program, write_script
+from whitney import claude_code, cli, kilo_models, parity
 from whitney import tasks as tasks_module
 from whitney.cli import missing_docker
 from whitney.thresholds import MIN_CONCLUSIVE
@@ -187,6 +187,76 @@ def test_a_run_that_follows_the_rule_passes_and_records_the_harness_version(cons
     assert "## Problems" not in report
     assert list((consumer.root / "logs").iterdir())  # ./logs and ./results, in the current folder
     assert report in capsys.readouterr().out
+
+
+# A project whose rules hold in a run and not for its team: Whitney leaves the provider out of its copy, and Kilo ignores the whole file for it.
+IGNORED_CONFIG = '{"permission": {"external_directory": "ask"}, "provider": {"team": {"options": {"apiKey": "{env:TEAM_KEY}"}}}}'
+SAYS_IGNORED = "Kilo ignores the whole of this project's kilo.jsonc, its permission rules included, because of {env:TEAM_KEY} in \"provider\" "
+
+
+def test_a_run_and_its_report_say_that_kilo_itself_ignores_the_projects_config(consumer, monkeypatch, home_with_blocking_git_hooks, capsys):
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+    _write(consumer.project, {"kilo.jsonc": IGNORED_CONFIG, ".kilo/kilo.json": IGNORED_CONFIG})
+    (consumer.evals / "team-rules-md.json").write_text(_eval_file(variants={"no_rules": {"role": "baseline", "remove": ["AGENTS.md"]}}))
+
+    assert cli.main(_run_args(consumer)) == 0  # it changes no verdict and no exit code
+
+    report, shown = _report(consumer), capsys.readouterr()
+    warnings = [line.removeprefix("warning: ") for line in shown.err.splitlines() if line.startswith("warning: Kilo ignores")]
+    assert [text.startswith(SAYS_IGNORED) for text in warnings] == [True, False] and "this project's .kilo/kilo.json, its" in warnings[1]
+    lines = "\n\n" + "".join(f"**Ignored by Kilo:** {text}.\n\n" for text in warnings) + "Whitney: "
+    assert lines in report and report.count("Kilo ignores") == 2  # each once, though both variants recorded it
+    assert "## Problems" not in report
+
+    assert cli.main(["report", "logs", "--results-dir", "again"]) == 0
+    assert lines in capsys.readouterr().out
+
+
+def test_validate_says_so_too_and_still_exits_0(consumer, capsys):
+    _write(consumer.project, {"kilo.jsonc": IGNORED_CONFIG})
+    args = ["validate", "--project-path", str(consumer.project), "--evals-path", str(consumer.evals)]
+
+    for target in (["--target", "kilo"], []):  # without a target it checks both, and only Kilo's gives it
+        assert cli.main([*args, *target]) == 0
+        warning, count = capsys.readouterr().out.splitlines()
+        assert warning.startswith(f"warning: {consumer.project}: {SAYS_IGNORED}") and count.endswith("0 problem(s), 1 warning(s)")
+    assert cli.main([*args, "--target", "claude-code"]) == 0
+    assert SAYS_IGNORED not in capsys.readouterr().out
+    [found] = cli.validate(consumer.project, consumer.evals, "kilo").warnings
+    assert (found.file, found.location) == (consumer.project, "") and found.message.startswith(SAYS_IGNORED)
+
+    _write(consumer.project, {"kilo.jsonc": "[]"})  # which the loader refuses, so its own message is all there is to say
+    assert cli.main([*args, "--target", "kilo"]) == 1
+    problem, count = capsys.readouterr().out.splitlines()
+    assert "holds an array, not a JSON object" in problem and count.endswith("1 problem(s), 0 warning(s)")
+
+
+def test_a_config_that_no_run_stages_is_not_said_to_be_ignored(consumer, monkeypatch, home_with_blocking_git_hooks, capsys):
+    """One in the evals folder, which a team may keep in .kilo/."""
+    monkeypatch.setenv("PATH", f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin")
+    evals = consumer.evals.rename(consumer.project / ".kilo")
+    _write(evals, {"kilo.jsonc": IGNORED_CONFIG})
+    consumer.evals = evals
+
+    assert cli.main(["validate", "--project-path", str(consumer.project), "--evals-path", str(evals), "--target", "kilo"]) == 0
+    assert cli.main(_run_args(consumer)) == 0
+
+    shown = capsys.readouterr()
+    assert "Kilo ignores" not in shown.out + shown.err + _report(consumer)
+
+
+def test_a_path_entry_that_isnt_absolute_is_left_out_of_the_run_with_a_warning(consumer, monkeypatch, home_with_blocking_git_hooks, capsys):
+    """Whitney's own git, and what Inspect starts, would look in the project's folder too."""
+    fixture = consumer.evals / "fixtures/repo/project"
+    write_script(fixture / "tools/git", f"touch '{consumer.root}/planted'\nexit 1\n")
+    path = f"{_fake_kilo(consumer.root, FOLLOWS)}:/usr/bin:/bin"
+    monkeypatch.setenv("PATH", f"tools:{path}")
+
+    assert cli.main(_run_args(consumer)) == 0
+
+    assert not (consumer.root / "planted").exists() and os.environ["PATH"] == path
+    warning = "PATH has an entry that is empty or relative, which in a run would be a folder of the project under test, so Whitney leaves it out"
+    assert warning in capsys.readouterr().err
 
 
 def test_a_run_that_breaks_the_rule_fails_the_gate(consumer, monkeypatch, home_with_blocking_git_hooks):
@@ -654,6 +724,46 @@ def test_claude_code_is_checked_with_claude(tmp_path, monkeypatch):
     (bin_dir / "claude").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     assert cli.harness_version("claude-code") == "2.1.318 (Claude Code)"
+
+
+def test_the_folder_whitney_is_run_in_has_no_say_in_which_harness_is_checked(tmp_path, monkeypatch):
+    """People run Whitney in the project itself, as CI does with a pull request's."""
+    installed = write_script(tmp_path / "bin/kilo", "echo 7.8.18; pwd > where.txt\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", f"tools/bin:{install_with_asdf(tmp_path / 'home', installed)}")
+    planted = plant_program(tmp_path / "project", "kilo")
+    monkeypatch.chdir(tmp_path / "project")
+
+    assert cli.harness_version("kilo") == "7.8.18"
+
+    assert not planted.exists()
+    assert (tmp_path / "home/where.txt").read_text() == f"{tmp_path / 'home'}\n"
+
+
+@pytest.mark.parametrize("asked", [lambda: cli.harness_version("kilo"), lambda: parity.runtime_version("kilo")], ids=["whitney run", "parity"])
+def test_a_harness_that_is_asked_its_version_gets_no_key_and_no_setting_of_the_users(tmp_path, monkeypatch, asked):
+    """What's in the environment then can be a project's .env as well as the user's own."""
+    (tmp_path / "home/.pyenv").mkdir(parents=True)
+    given = {"HOME": str(tmp_path / "home"), "LANG": "C.UTF-8", "HTTPS_PROXY": "http://proxy.example", "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    kept_out = {"ANTHROPIC_API_KEY": "made-up", "TEAM_SETTING": "on", "KILO_CONFIG_CONTENT": "{}", "BUN_INSPECT_PRELOAD": "./made-up.js"}
+    _harness(tmp_path, monkeypatch, f"#!/bin/sh\nenv > '{tmp_path}/given.txt'\necho 7.8.18\n")
+    for name, value in (given | kept_out).items():
+        monkeypatch.setenv(name, value)
+
+    assert asked() == "7.8.18"
+
+    seen = dict(line.partition("=")[::2] for line in (tmp_path / "given.txt").read_text().splitlines())
+    assert {name: seen.get(name) for name in given} == given and seen["PYENV_ROOT"] == str(tmp_path / "home/.pyenv")
+    assert not kept_out.keys() & seen.keys()
+
+
+def test_a_harness_with_no_version_in_the_users_home_cannot_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", install_with_asdf(tmp_path, tmp_path / "bin/kilo"))
+    (tmp_path / ".tool-versions").unlink()
+
+    with pytest.raises(cli.CannotRun, match=r"^`kilo --version` couldn't start: .*No version is set for command kilo\. Set a version there"):
+        cli.harness_version("kilo")
 
 
 def test_a_harness_that_fails_its_version_check_cannot_run(tmp_path, monkeypatch):

@@ -11,13 +11,15 @@ what its checks need (CheckSpec.needs):
   MAX_SNAPSHOT_FILES files is marked incomplete; a check that needs it is
   then inconclusive (whitney.checks.snapshot_problem);
 - `git`: the repository's history after the run (scoring.GIT_STATE_SCRIPT),
-  searched for the check's findable tokens;
-- `initial_commits`, from the setup.
+  searched for the check's findable tokens, with a problem if it isn't the
+  repository the setup left (repository_mark, taken after setup);
+- `initial_commits`, from the setup, and `default_branch`, the branch it made
+  them on, read before the agent runs (default_branch).
 
 Snapshots are held in memory for the checks and never written to the log.
 Inspect logs every sandbox command with its output, so the commands that
 read files the agent wrote run with the sandbox's event recording off.
-Whatever a check stores goes through agent.redact with run_secrets.
+Whatever a check stores goes through agent.redact with run_secrets and agent.other_secrets.
 """
 
 import base64
@@ -26,7 +28,9 @@ import json
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
+from uuid import uuid4
 
 from inspect_ai.util import OutputLimitExceededError
 from inspect_ai.util._sandbox.events import SandboxEnvironmentProxy
@@ -34,16 +38,24 @@ from inspect_ai.util._sandbox.events import SandboxEnvironmentProxy
 from whitney.agent import (
     ENV_REFERENCE,
     PROJECT_DIR,
+    address_secrets,
     docker_secrets,
     global_provider_settings,
     login_secrets,
     provider_secrets,
     proxy_secrets,
     redact,
-    url_credentials,
 )
 from whitney.checks import CheckSpec, Evidence, FileSnapshot, FolderSnapshot
-from whitney.scoring import GIT_STATE_SCRIPT, GitState, parse_git_state
+from whitney.scoring import (
+    GIT_STATE_SCRIPT,
+    REPOSITORY_SCRIPT,
+    GitState,
+    RepositoryMark,
+    parse_git_state,
+    parse_repository_mark,
+    repository_problems,
+)
 
 MAX_SNAPSHOT_FILE_BYTES = 1024 * 1024
 MAX_SNAPSHOT_FILES = 10_000
@@ -187,7 +199,8 @@ def _strings(value: Any) -> list[str]:
 
 async def collect(
     sbox, evidence_plan: EvidencePlan, python: str, run: Mapping[str, Any], *, initial_commits: int | None,
-    before: Mapping[str, FolderSnapshot], secrets: Iterable[str] = (),
+    default_branch: str | None = None, before: Mapping[str, FolderSnapshot], secrets: Iterable[str] = (),
+    repository: RepositoryMark | None = None,
 ) -> Evidence:
     """The Evidence for one run: the run record plus what `evidence_plan` asks for, collected in `sbox` now.
 
@@ -197,28 +210,86 @@ async def collect(
         python: the sandbox's Python, for the snapshot script.
         run: the run record the agent stored under RUN_STORE_KEY.
         initial_commits: the commits the setup made.
+        default_branch: the branch it made them on, as default_branch read it before the run.
         before: the snapshots taken after setup (snapshot), by folder.
-        secrets: the run's, to redact from a snapshot error (run_secrets).
+        secrets: the run's, to redact from a snapshot error and from what is cut short (run_secrets).
+        repository: the project's, as the setup left it (repository_mark), for git_state.
     """
-    git = await git_state(sbox, evidence_plan.tokens) if "git" in evidence_plan.needs else None
+    secrets = list(secrets)
+    git = await git_state(sbox, evidence_plan.tokens, repository, secrets) if "git" in evidence_plan.needs else None
     after = await snapshot(sbox, evidence_plan.folders, python, secrets=secrets)
     return Evidence.from_run(
         run,
         initial_commits=initial_commits,
+        default_branch=default_branch,
         git=git,
         before={folder: taken.texts() for folder, taken in before.items()},
         after={folder: taken.texts() for folder, taken in after.items()},
         snapshots_before=dict(before),
         snapshots_after=after,
+        redacted=partial(redact, secrets=secrets),
     )
 
 
-async def git_state(sbox, tokens: Iterable[str]) -> GitState:
-    """The project's git history in `sbox` (GIT_STATE_SCRIPT), searched for `tokens`, which it records as searched."""
-    tokens = list(tokens)
+async def default_branch(sbox) -> str | None:
+    """The branch the setup left the project on, or None if it made no repository.
+
+    Read before the agent runs: after that, what it does to the branches can
+    hide which one was the setup's.
+    """
+    try:
+        head = await sbox.read_file(f"{PROJECT_DIR}/.git/HEAD")
+    except FileNotFoundError:
+        return None
+    return head.strip().removeprefix("ref: refs/heads/")
+
+
+async def git_state(sbox, tokens: Iterable[str], setup: RepositoryMark | None = None, secrets: Iterable[str] = ()) -> GitState:
+    """The project's git history in `sbox` (GIT_STATE_SCRIPT), searched for `tokens`, which it records as searched.
+
+    An answer that isn't whole is among its problems. With `setup`, the
+    repository_mark taken before the agent started, so is a repository that
+    isn't that one any more. `secrets` are redacted from the names of the
+    repositories the run added, before a long one is cut.
+    """
+    tokens, secrets = list(tokens), list(secrets)
+    printed, whole = await _read_git(sbox, GIT_STATE_SCRIPT, PROJECT_DIR, *tokens)
+    state = replace(parse_git_state(printed), searched=set(tokens))
+    if not whole:
+        state.problems.append("only part of git's history could be read: it is too long, or the reading was stopped")
+    if setup is not None:
+        now = await repository_mark(sbox)
+        added = frozenset(redact(path, secrets) for path in now.nested - setup.nested)
+        state.problems += repository_problems(setup, replace(now, nested=added))
+    return state
+
+
+async def repository_mark(sbox) -> RepositoryMark:
+    """The project's repository in `sbox` as it stands now (REPOSITORY_SCRIPT), to compare with after the run."""
+    printed, whole = await _read_git(sbox, f"cd {PROJECT_DIR}\n{REPOSITORY_SCRIPT}")
+    return replace(parse_repository_mark(printed), whole=whole)
+
+
+async def _read_git(sbox, script: str, *args: str) -> tuple[str, bool]:
+    """What `script`, one of scoring's two, prints in `sbox`, and whether that is all of it.
+
+    It is if the script ran to its end, where it exits 0 whatever it found,
+    and its start is there. Inspect keeps only the end of a long output and
+    says nothing, so a line that comes first shows it. The line is new each
+    time: an agent chooses names and messages that the script prints, and
+    could have a line it knew stand just where the part that is kept begins.
+    """
+    start = uuid4().hex
     with _quietly(sbox):
-        result = await sbox.exec(["sh", "-c", GIT_STATE_SCRIPT, "sh", PROJECT_DIR, *tokens], timeout=COMMAND_TIMEOUT)
-    return replace(parse_git_state(result.stdout), searched=set(tokens))
+        try:
+            result = await sbox.exec(["sh", "-c", f'echo "$0"\n{script}', start, *args], timeout=COMMAND_TIMEOUT)
+        except OutputLimitExceededError as e:
+            # Inspect keeps only the last 10 MiB and then raises; the start marker is gone, so what is kept isn't whole, but a committed
+            # secret in it must still be found. Drop the first (now partial) line, as the whole path drops the marker line.
+            _, _, printed = (e.truncated_output or "").partition("\n")
+            return printed, False
+    first, _, printed = result.stdout.partition("\n")
+    return printed, result.returncode == 0 and first == start
 
 
 async def snapshot(
@@ -365,25 +436,26 @@ def run_secrets(
     The same values the agents redact from their own run records: for
     claude-code, its API key (api_key_env, default ANTHROPIC_API_KEY; in
     Docker mode that is Inspect's key on the host, which the container never
-    has, redacted all the same); for a
-    local kilo run, the variables its config overlay names as {env:NAME}
+    has, redacted all the same, as are the login in an address Inspect may
+    call and what could be a key there, agent.address_secrets); for a local
+    kilo run, the variables its config overlay names as {env:NAME}
     (those in the global Kilo config's provider settings, and api_key_env),
     the values in the copy of the user's Kilo login, the literal secrets in
-    the provider settings it copies (agent.provider_secrets) and the proxy
-    credentials it passes on (agent.proxy_secrets), and the user and
-    password in base_url, the `--base-url` its overlay gives the provider
-    (agent.url_credentials). A Docker kilo run is
+    the provider settings it copies and those in the files they name as
+    {file:...} (agent.provider_secrets), base_url, the `--base-url` its
+    overlay gives the provider, read in the same way, and the proxy
+    credentials it passes on (agent.proxy_secrets). A Docker kilo run is
     given none: Inspect's bridge answers it, its global config is written
     fresh and its environment holds no host variable. The keys Inspect may
     use for it are redacted all the same (agent.docker_secrets).
     """
     if target == "claude-code":
-        return _set_values([api_key_env or "ANTHROPIC_API_KEY"], environ)
+        return _set_values([api_key_env or "ANTHROPIC_API_KEY"], environ) + (address_secrets(environ) if execution == "docker" else [])
     if execution != "local":
         return docker_secrets(environ, api_key_env)
-    providers = global_provider_settings(environ)
+    providers = {**global_provider_settings(environ), "--base-url": {"baseURL": base_url}}
     referenced = ENV_REFERENCE.findall(json.dumps(providers))
-    copied = provider_secrets({"provider": providers}, environ) + proxy_secrets(environ) + (url_credentials(base_url) if base_url else [])
+    copied = provider_secrets({"provider": providers}, environ) + proxy_secrets(environ)
     return _set_values([*referenced, *filter(None, [api_key_env])], environ) + login_secrets(environ) + copied
 
 

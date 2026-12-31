@@ -2,8 +2,13 @@
 .env.*
 !.env.example
 .venv/
-/logs/
-/results/
+# What `whitney run` writes to the folder it is started from, whichever that is: its logs hold full
+# transcripts. docs/results/ is the evidence this project commits.
+logs/
+results/
+!/docs/results/
+*.eval
+whitney-junit.xml
 __pycache__/
 .pytest_cache/
 *.egg-info/

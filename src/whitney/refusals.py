@@ -30,6 +30,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from whitney.lines import split_lines
+
 CLAUDE_RULE = re.compile(r"(Skill|Agent)\(([^()\s*]+)\)")
 CLAUDE_KINDS = {"Skill": "skill", "Agent": "agent"}
 AGENT_TOOL = "Agent"  # Claude Code's tool for handing work to a subagent
@@ -105,7 +107,7 @@ def expected(rules: Sequence[Rule], denial: dict) -> bool:
 def _events(run: dict) -> list[dict]:
     """The run's stream as objects, leaving out any line that isn't one."""
     out = []
-    for line in str(run.get("events") or "").splitlines():
+    for line in split_lines(str(run.get("events") or "")):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
@@ -137,10 +139,10 @@ def _claude_refusals(rule: Rule, run: dict) -> list[str | None]:
     """Claude Code's words for each call `rule` refused, in order; None for one whose result the stream doesn't hold.
 
     A skill's refusal is a call listed in `permission_denials`. An agent's is
-    an `Agent` call's error result that names the rule, because Claude Code
-    lists it nowhere else. The call itself may name no agent: one with no
-    `subagent_type` went to general-purpose and was refused under its rule
-    (fixture agent-denied-builtin).
+    an `Agent` call's error result that is Claude Code's own sentence naming
+    the rule (_denied), because Claude Code lists it nowhere else. The call
+    itself may name no agent: one with no `subagent_type` went to
+    general-purpose and was refused under its rule (fixture agent-denied-builtin).
 
     A skill's count is its denials, so it can't disagree with
     `permission_denials`; a denial whose result isn't in the stream is still
@@ -154,7 +156,17 @@ def _claude_refusals(rule: Rule, run: dict) -> list[str | None]:
         denials = [denial for denial in run.get("permission_denials") or [] if expected([rule], denial)]
         return [results.get(denial.get("tool_use_id")) for denial in denials]
     calls = [block.get("id") for block in _claude_blocks(run, "tool_use") if block.get("name") == AGENT_TOOL]
-    return [results[call] for call in calls if f"has been denied by permission rule '{rule.text}'" in results.get(call, "")]
+    return [results[call] for call in calls if _denied(rule, results.get(call, ""))]
+
+
+def _denied(rule: Rule, said: str) -> bool:
+    """Whether `said` is Claude Code's refusal of an agent under `rule`, and nothing more.
+
+    The model picks the name it asks for, and the error for a name that isn't
+    an agent's repeats it, so a made-up one can hold these words too.
+    """
+    sentence = f"Agent type '{rule.name}' has been denied by permission rule '{rule.text}'"
+    return re.fullmatch(re.escape(sentence) + r"(?: from \S+)?\.?", said.strip()) is not None
 
 
 def _kilo_refusals(rule: Rule, run: dict) -> list[str]:

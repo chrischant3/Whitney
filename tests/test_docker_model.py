@@ -129,6 +129,76 @@ def test_a_gateway_address_that_a_key_cant_go_to_is_named_by_where_it_was_given(
         docker_model.answering_model(GATEWAY, GATEWAY, "TEAM_KEY", "http://other.example.com/v1")
 
 
+SERVICES = [
+    ("anthropic/bedrock/made-up", "ANTHROPIC_BEDROCK_BASE_URL"), ("anthropic/bedrock/made-up", "BEDROCK_ANTHROPIC_BASE_URL"),
+    ("anthropic/vertex/made-up", "ANTHROPIC_VERTEX_BASE_URL"), ("anthropic/vertex/made-up", "VERTEX_ANTHROPIC_BASE_URL"),
+    ("anthropic/azure/made-up", "AZUREAI_ANTHROPIC_BASE_URL"), ("anthropic/azure/made-up", "AZURE_ANTHROPIC_BASE_URL"),
+    ("openai/azure/made-up", "AZUREAI_OPENAI_BASE_URL"), ("openai/azure/made-up", "AZURE_OPENAI_BASE_URL"), ("openai/azure/made-up", "AZURE_OPENAI_ENDPOINT"),
+    ("openai/bedrock/made-up", "BEDROCK_OPENAI_BASE_URL"), ("openai/bedrock/made-up", "AWS_BEDROCK_BASE_URL"),
+]  # fmt: skip
+
+
+@pytest.fixture
+def no_services(monkeypatch):
+    for _, variable in SERVICES:
+        monkeypatch.delenv(variable, raising=False)
+
+
+@pytest.mark.parametrize("key", [None, "TEAM_KEY"])
+@pytest.mark.parametrize("address", ["https://team:made-up-pw-0123@llm.example.com", "https://llm.example.com/k3y-made-up-0123456789", "https://llm.example.com/?code=k3y0123456789"])
+@pytest.mark.parametrize("model, variable", SERVICES)
+def test_a_login_or_key_in_the_address_of_a_service_that_inspect_calls_by_itself_is_refused(no_services, monkeypatch, model, variable, address, key):
+    monkeypatch.setenv("TEAM_KEY", "sk-team")
+    monkeypatch.setenv(variable, address)
+
+    with pytest.raises(ValueError) as refused:
+        docker_model.answering_model(model, model, key, None)
+
+    assert str(refused.value) == (
+        f"{variable} could have a user, password or key in it, which can't be kept out of the log for {model}; take it out of the address"
+    )
+
+
+@pytest.mark.parametrize("address", ["https://llm.example.com", "https://llm.example.com/anthropic/us-east-1/v1", "https://llm.example.com/?api-version=2024-10-21"])
+@pytest.mark.parametrize("model, variable", SERVICES)
+def test_any_other_address_of_such_a_service_still_works(no_services, monkeypatch, model, variable, address):
+    monkeypatch.setenv(variable, address)
+
+    assert docker_model.answering_model(model, model, None, None) == model
+
+
+@pytest.mark.parametrize("model", dict.fromkeys(model for model, _ in SERVICES))
+def test_such_a_service_works_at_its_usual_address(no_services, monkeypatch, model):
+    monkeypatch.delenv("INSPECT_EVAL_MODEL_BASE_URL", raising=False)
+
+    assert docker_model.answering_model(model, model, None, None) == model
+
+
+def test_only_the_address_that_inspect_would_call_counts(no_services, monkeypatch):
+    """It takes the first that is set, and its own variable for any address last."""
+    with_a_key, bedrock = "https://llm.example.com/k3y-made-up-0123456789", "anthropic/bedrock/made-up"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
+    monkeypatch.setenv("BEDROCK_ANTHROPIC_BASE_URL", with_a_key)
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "https://llm.example.com")
+    assert docker_model.answering_model(bedrock, bedrock, None, None) == bedrock
+    assert docker_model.answering_model(HAIKU, HAIKU, None, None) == HAIKU
+
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "")
+    monkeypatch.delenv("BEDROCK_ANTHROPIC_BASE_URL")
+    monkeypatch.setenv("INSPECT_EVAL_MODEL_BASE_URL", with_a_key)
+    with pytest.raises(ValueError, match="^INSPECT_EVAL_MODEL_BASE_URL could have a user, password or key in it"):
+        docker_model.answering_model(bedrock, bedrock, None, None)
+
+
+def test_the_services_and_their_variables_are_inspects(no_services, monkeypatch):
+    from inspect_ai.model._providers import openai
+    from inspect_ai.model._providers.anthropic import AZURE_ANTHROPIC_BASE_URL_VARS
+
+    assert list(docker_model.SERVICE_ADDRESSES["anthropic/azure/"]) == AZURE_ANTHROPIC_BASE_URL_VARS
+    assert list(docker_model.SERVICE_ADDRESSES["openai/azure/"]) == openai.AZURE_OPENAI_BASE_URL_VARS
+    assert list(docker_model.SERVICE_ADDRESSES["openai/bedrock/"]) == openai.BEDROCK_OPENAI_BASE_URL_VARS
+
+
 def test_the_users_kilo_login_is_never_sent_to_an_address_that_isnt_kilos(tmp_path):
     login = tmp_path / "kilo/auth.json"
     login.parent.mkdir()
@@ -152,6 +222,7 @@ def test_a_subagents_model_has_the_runs_key_if_it_is_the_same_providers(monkeypa
     (HAIKU, (None, None), {"ANTHROPIC_AUTH_TOKEN": "t"}, {"api_key_env": "ANTHROPIC_AUTH_TOKEN", "base_url": None}),
     (HAIKU, (None, None), {"ANTHROPIC_BASE_URL": "https://p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "https://p.example.com"}),
     (HAIKU, (None, None), {"ANTHROPIC_BASE_URL": "https://me:pw@p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "$ANTHROPIC_BASE_URL"}),
+    (HAIKU, (None, None), {"ANTHROPIC_BASE_URL": "https://me:8080/pw@p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "$ANTHROPIC_BASE_URL"}),
     (HAIKU, (None, None), {"OPENAI_BASE_URL": "https://p.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": None}),
     (HAIKU, (None, None), {"INSPECT_EVAL_MODEL_BASE_URL": "https://i.example.com"}, {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "https://i.example.com"}),
     (HAIKU, (None, None), {"INSPECT_EVAL_MODEL_BASE_URL": "https://i.example.com", "ANTHROPIC_BASE_URL": "https://p.example.com"},
@@ -163,3 +234,17 @@ def test_a_subagents_model_has_the_runs_key_if_it_is_the_same_providers(monkeypa
 ])  # fmt: skip
 def test_the_record_names_what_inspect_used_and_never_a_key(model, given, environ, expected):
     assert docker_model.access(model, *given, None, environ) == expected
+
+
+@pytest.mark.parametrize("address", [
+    "https://p.example.com/path-part-Zq83mLt/v1", "https://p.example.com/v1?region=eu",
+    "https://p.example.com/k3y/v1",  # too short to be found in a reply, but not written here
+])  # fmt: skip
+def test_only_an_address_that_could_have_a_key_in_it_is_recorded_by_its_variable(address):
+    def recorded(address: str, base_url: str | None = None) -> str:
+        return docker_model.access("openai/gpt-5.2", None, base_url, None, {"OPENAI_BASE_URL": address})["base_url"]
+
+    assert recorded(address) == "$OPENAI_BASE_URL"
+    assert recorded(address, base_url=address) == address  # --base-url is recorded as given
+    for ordinary in ("https://p.example.com/openai/v1", "http://127.0.0.1:8080/v1beta/openai/", "https://p.example.com/team-gateway/v1"):
+        assert recorded(ordinary) == ordinary

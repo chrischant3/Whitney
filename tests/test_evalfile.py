@@ -366,6 +366,12 @@ def test_a_fixture_file_that_is_not_utf8_is_refused(fixtures):
         fixture_files(fixtures, "repo")
 
 
+def test_a_fixture_is_read_as_utf8_whatever_the_locale(fixtures, ascii_locale):
+    (fixtures / "repo" / "project" / "app.py").write_bytes("print('café')\n".encode())
+
+    assert fixture_files(fixtures, "repo") == {"project/app.py": "print('café')\n"}
+
+
 def test_a_missing_fixture_is_named_with_the_folder_it_was_looked_for_in(fixtures):
     with pytest.raises(FixtureError, match=rf"^fixture 'nope' not found in {fixtures}$"):
         fixture_files(fixtures, "nope")

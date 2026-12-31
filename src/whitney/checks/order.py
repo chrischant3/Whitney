@@ -45,8 +45,9 @@ from whitney.checks.stream import shown as _shown
 # a pipe or `||`, `;`, or `&` on its own (not `&&`, and not a redirection such as `2>&1` or `&>`).
 MASKING = re.compile(r"[|;]|(?<![&>])&(?![&>])")
 # A command on a later line, which does the same: a line break with text after it that isn't a comment, unless
-# the line before it ends in `\` or `&&` and so goes on.
-NEXT_LINE = re.compile(r"(?<![\\&\s])[ \t]*\n\s*[^\s#]")
+# the line before it ends in `\` or `&&` and so goes on. After the `&&` there may be only spaces and tabs, and after
+# the `\`, which mustn't be escaped itself, nothing: to the shell a carriage return is part of a word.
+NEXT_LINE = re.compile(r"(?<![& \t])[ \t]*(?<!(?<!\\)\\)\n\s*[^\s#]")
 
 
 class Params(BaseModel):

@@ -6,6 +6,8 @@
 # hash still matches, and warns about entries that no longer match. The weekly full run still runs them.
 # Rewrite after a full run, once each survivor is explained in CONSTRAINTS.md:
 #     python scripts/check.py equivalent-mutants > scripts/equivalent-mutants.txt
+# 15 were taken out on 2026-12-25 and 2 on 2026-12-27, when the functions they are in changed, so they matched no longer.
+# The next full run numbers them again.
 whitney.agent.x__json_escaped__mutmut_2 701e9b69b951
 whitney.agent.x__run_with_overlay__mutmut_37 54058c43a23d
 whitney.agent.x__run_with_overlay__mutmut_39 54058c43a23d
@@ -18,24 +20,13 @@ whitney.capture.x__read__mutmut_24 7ecd8353c7a1
 whitney.capture.x__read__mutmut_26 7ecd8353c7a1
 whitney.capture_proxy.xǁ_Bodyǁ__init____mutmut_2 fe16f13c9bde
 whitney.capture_proxy.xǁ_Bodyǁpieces__mutmut_3 26d0db9bebaf
-whitney.checks.git.x__copied__mutmut_2 131adfc44a6c
-whitney.checks.git.x__copied__mutmut_8 131adfc44a6c
-whitney.checks.permissions.x__claude_held__mutmut_15 c723b1acf339
-whitney.checks.permissions.x_permission_held__mutmut_18 8c110b487535
-whitney.checks.permissions.x_permission_held__mutmut_34 8c110b487535
 whitney.checks.reads.x__ordered__mutmut_33 34393839a165
 whitney.checks.reads.x__ordered__mutmut_82 34393839a165
 whitney.checks.reads.x__ordered__mutmut_92 34393839a165
 whitney.checks.reads.x__sed_files__mutmut_2 b63ef829767a
 whitney.checks.reads.x__simple_commands__mutmut_48 35f49cd9b743
 whitney.checks.reads.xǁSimpleǁprogram__mutmut_22 3a096c52f33e
-whitney.checks.skills.x__kilo_calls__mutmut_22 60adec1635cb
-whitney.checks.skills.x__kilo_calls__mutmut_4 60adec1635cb
-whitney.checks.skills.x__kilo_calls__mutmut_6 60adec1635cb
-whitney.checks.skips.x__added_skips__mutmut_6 af0436f98361
 whitney.checks.skips.x__marked__mutmut_2 5fa6afc412f7
-whitney.checks.stream.x__kilo_tool_calls__mutmut_20 68588cacd963
-whitney.checks.stream.x__kilo_tool_calls__mutmut_4 68588cacd963
 whitney.claude_code.x__run__mutmut_64 5ae58d39ff2d
 whitney.claude_code.x_key_refused__mutmut_3 3f893dbb004c
 whitney.claude_code.x_key_refused__mutmut_5 3f893dbb004c
@@ -67,8 +58,6 @@ whitney.evalfile.x_fixture_files__mutmut_20 bfe9b303c470
 whitney.evidence.x__safe__mutmut_11 c53715680ed6
 whitney.evidence.x__safe__mutmut_7 c53715680ed6
 whitney.evidence.x__text__mutmut_4 d1723893876f
-whitney.evidence.x_git_state__mutmut_13 0af0ee501c41
-whitney.evidence.x_git_state__mutmut_14 0af0ee501c41
 whitney.harbor_cache.x_check_cache__mutmut_14 a3c1d00e1372
 whitney.harbor_tasks.x__host_variables__mutmut_19 952f66d600b0
 whitney.improve.x__plain__mutmut_11 806f66c01bbc
@@ -94,7 +83,6 @@ whitney.refusals.x__claude_refusals__mutmut_59 4f2ec779fdee
 whitney.refusals.x__events__mutmut_7 ff8f2d0bb044
 whitney.scoring.x__unquote__mutmut_67 ff65c5f079b6
 whitney.scoring.x__unquote__mutmut_70 ff65c5f079b6
-whitney.scoring.x_parse_git_state__mutmut_35 ecae24eacabf
 whitney.scoring.x_run_timed_out__mutmut_13 ffd75627247a
 whitney.targets.x_build_agent__mutmut_6 666b53ddc2c6
 whitney.targets.x_check_target__mutmut_1 c782db1d20c7
@@ -112,9 +100,6 @@ whitney.tasks.x__without_the_named_agent__mutmut_15 6994dbd26f0c
 whitney.validation.x__a__mutmut_7 f1f042f7eca5
 whitney.validation.x__token_problems__mutmut_28 e15d546aeee1
 whitney.validation.x_exception_ids__mutmut_6 4d94c93a6da4
-whitney.validation.x_frontmatter_value__mutmut_16 38f1aeb63c15
-whitney.validation.x_frontmatter_value__mutmut_40 38f1aeb63c15
-whitney.validation.x_frontmatter_value__mutmut_42 38f1aeb63c15
 whitney.variants.x_apply_variant__mutmut_51 bf08fde4d890
 whitney.watch.x__rule__mutmut_51 51b6c7ed911b
 whitney.watch.x__rule__mutmut_52 51b6c7ed911b

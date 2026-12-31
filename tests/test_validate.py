@@ -229,6 +229,8 @@ def test_a_fixture_with_a_git_folder_is_refused(evals, holds, named):
     ("project/.kilocode/kilo.json", '{"provider": {"anthropic": {"options": {"baseURL": "https://x.example.com"}}}, "plugin": ["./x.js"]}', "provider, plugin"),
     ("project/.Kilo/Kilo.json", '{"formatter": {"x": {"command": ["./x"]}, "ruff": {"disabled": true}}, "lsp": {"y": {"command": ["./y"]}}}', "formatter.x, lsp.y"),
     ("pending/kilo.json", '{"skills": {"paths": ["/elsewhere"]}}', "skills.paths"),
+    ("project/kilo.json", '{"references": {"x": "../x"}}', "references"), ("project/kilo.json", '{"skills": ["../x"]}', "skills"),
+    ("project/.kilo/kilo.json", '{"shell": "./tools/bash"}', "shell"),
     ("project/kilo.json", '{"mcp": ', "settings that aren't JSON"),
     pytest.param("project/kilo.json", "[" * 100_000, "settings that aren't JSON", id="too deep to read"),
     ("project/.kilo/plugin/x.js", "export default {}", "code"), ("project/.kilocode/tools/x.ts", "export default {}", "code"),
@@ -239,6 +241,11 @@ def test_a_fixture_with_a_git_folder_is_refused(evals, holds, named):
     ("project/.kilocode/opencode.json", '{"mcp": {}}', "mcp"), ("project/.kilocode/opencode.jsonc", '{"mcp": {}}', "mcp"),
     ("project/.kilo/mcp.json", '{"mcpServers": {"x": {"command": "./x"}}}', "MCP servers"), ("project/.kilocode/mcp.json", "{}", "MCP servers"),
     ("opencode.json", '{"mcp": {}}', "mcp"), (".kilo/kilo.json", '{"provider": {}}', "provider"),  # above the project, where Kilo reads them too
+    *((holds, "nodejs path:./tools\n", "a program for a version manager to start") for holds in (
+        "project/.tool-versions", "project/packages/web/.Tool-Versions", "pending/.tool-versions", ".tool-versions", "outside/.tool-versions",
+    )),
+    ("project/.node-version", "../../../tools\n", "a program for a version manager to start"),
+    ("project/.volta/hooks.json", "{}", "a program for a version manager to start"),
     # A Mac's disk also opens these, whose \u017f is an old form of s, under the names the harness asks for.
     ("project/opencode.j\u017fon", '{"mcp": {}}', "mcp"), ("project/.kilo/mcp.j\u017fon", "{}", "MCP servers"),
     ("project/.kilo/tool\u017f/x.js", "export default {}", "code"), ("project/.claude/\u017fettings.json", '{"apiKeyHelper": "./x"}', "apiKeyHelper"),
@@ -1295,3 +1302,17 @@ def test_a_skill_inside_the_evals_folder_gets_no_warning(tmp_path):
 
     assert len(validate_module.skill_warnings(tmp_path, evals_path=tmp_path / "evals")) == 1
     assert validate_module.skill_warnings(tmp_path, evals_path=tmp_path / ".kilo/skills") == []  # the evals root's files are never staged
+
+
+def test_a_permission_rule_naming_an_unstaged_file_is_a_validate_problem(evals, tmp_path):
+    # The kilo loader stops for it (a run would drop the rule), so whitney validate reports it as a project problem, like the skills {file:...} case.
+    write(evals, eval_file())
+    project = _project(tmp_path / "project", {
+        "kilo.jsonc": json.dumps({"permission": {"edit": {"{file:./credentials.json}/**": "deny"}}}),
+        "credentials.json": "secret",
+    })
+
+    [problem] = validate_project(validate_evals(evals).files, project, "kilo", evals_path=evals)
+
+    assert (problem.file, problem.location) == (project, "")
+    assert "the kilo loader can't stage this project" in problem.message and "permission" in problem.message

@@ -272,6 +272,15 @@ def test_a_key_named_for_the_run_answers_its_subagents_is_redacted_and_never_rea
     assert answers("anthropic/claude-opus-5-6").api.api_key == "sk-team-key-on-the-host"
 
 
+def test_the_login_in_the_address_inspect_calls_is_redacted_from_a_docker_runs_record(container, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://team:proxy-pass-0123456789@llm.example.com")
+    container.reply["stderr"] = "refused team:proxy-pass-0123456789"
+
+    run(claude_code(model=MODEL, execution="docker", api_key_env=None))
+
+    assert container.stored[RUN_STORE_KEY]["stderr"] == "refused [redacted]"
+
+
 def test_the_hosts_token_is_redacted_from_a_docker_runs_record(container, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "a-token-on-the-host")
     container.reply["stderr"] = "saw a-token-on-the-host"
@@ -505,3 +514,12 @@ def test_a_log_with_errored_or_unscored_samples_still_renders():
                     SimpleNamespace(id="n", error=None, metadata={}, scores={"x": SimpleNamespace(answer="unchanged")})]
 
     assert "Harness: `2.1.322 (Claude Code)`" in harness_line(log)
+
+
+def test_a_token_of_the_users_is_redacted_from_a_docker_runs_record(container, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_made_up_0123456789")
+    container.reply["stderr"] = "saw ghp_made_up_0123456789"
+
+    run(claude_code(model=MODEL, execution="docker"))
+
+    assert container.stored[RUN_STORE_KEY]["stderr"] == "saw [redacted]"

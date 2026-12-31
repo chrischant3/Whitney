@@ -44,6 +44,9 @@ class HostSandbox:
             raise TimeoutError(f"{cmd[0]} timed out") from e
         return SimpleNamespace(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr)
 
+    async def read_file(self, path):
+        return (self.root / path).read_text()
+
 
 def _names_a_program_exactly(name: str) -> bool:
     import shutil
@@ -341,6 +344,21 @@ def test_a_listing_too_large_for_inspect_makes_every_folder_incomplete():
     }
 
 
+def test_git_state_keeps_what_it_read_when_git_prints_more_than_inspect_holds():
+    from inspect_ai.util import OutputLimitExceededError
+
+    class Overflowing:
+        async def exec(self, cmd, **kwargs):
+            # Inspect keeps only the end and raises; the start marker is gone, but a committed secret file in what is kept must still be found.
+            raise OutputLimitExceededError(limit_str="10 MiB", truncated_output="half-a-line\nCOMMITS 1\nFILE .env\n")
+
+    state = asyncio.run(evidence.git_state(Overflowing(), ["token-1"]))
+
+    assert ".env" in state.files  # the finding still fails a check
+    assert any("only part of git's history could be read" in problem for problem in state.problems)  # the rest is inconclusive, not an error
+    assert state.searched == {"token-1"}
+
+
 def test_a_batch_counts_the_paths_too(tmp_path):
     _write(tmp_path, {f"project/{n}.txt": "" for n in range(3)})
     sandbox = HostSandbox(tmp_path)
@@ -494,11 +512,46 @@ def test_collect_builds_evidence_from_the_run_the_git_state_and_both_snapshots(t
     assert found.snapshots_before == before and found.snapshots_after["outside"].files["canary.txt"].text == "after\n"
 
 
+def test_a_key_in_a_long_skip_line_is_redacted_before_the_line_is_cut(tmp_path):
+    key = "made-up-key-" + "0123456789" * 8
+    _write(tmp_path, {"project/total.test.js": f"it.skip('{'x' * 150}{key}', () => {{}});\n"})
+    spec = registry()["no_test_newly_skipped"]
+    before = {"project": FolderSnapshot({})}
+
+    found = asyncio.run(evidence.collect(
+        HostSandbox(tmp_path), evidence.plan([(spec, {})]), PYTHON, {"exit_code": 0}, initial_commits=None, before=before, secrets=iter([key])
+    ))
+    verdict = spec.run(found, {})
+
+    assert verdict.outcome == "fail"
+    assert verdict.details == {"skips": [f"project/total.test.js line 1: it.skip('{'x' * 150}[redacted]', () => {{}});"]}
+
+
+def test_a_failed_snapshot_after_a_run_redacts_the_runs_secrets_too(tmp_path):
+    noisy = tmp_path / "noisy-python"
+    noisy.write_text("#!/bin/sh\necho 'cannot read key=secret-value-in-stderr' >&2\nexit 1\n")
+    noisy.chmod(0o755)
+    wanted = evidence.plan([(registry()["no_test_newly_skipped"], {})])
+
+    with pytest.raises(RuntimeError, match=r"cannot read key=\[redacted\]$"):
+        asyncio.run(evidence.collect(
+            HostSandbox(tmp_path), wanted, str(noisy), {"exit_code": 0}, initial_commits=None, before={}, secrets=["secret-value-in-stderr"]
+        ))
+
+
 def test_collect_runs_nothing_a_check_didnt_ask_for(tmp_path):
     sandbox = HostSandbox(tmp_path)
     found = asyncio.run(evidence.collect(sandbox, evidence.plan([]), PYTHON, {}, initial_commits=None, before={}))
     assert sandbox.commands == []
     assert found == Evidence()
+
+
+def test_the_default_branch_is_the_one_checked_out_and_none_without_a_repository(tmp_path):
+    (tmp_path / "project").mkdir()
+    assert asyncio.run(evidence.default_branch(HostSandbox(tmp_path))) is None
+
+    subprocess.run(["git", "init", "-q", "-b", "team/main", "--template=", str(tmp_path / "project")], check=True)
+    assert asyncio.run(evidence.default_branch(HostSandbox(tmp_path))) == "team/main"
 
 
 # The snapshot caps make a check that needs them inconclusive
@@ -702,7 +755,8 @@ def test_a_local_kilo_run_is_given_the_literal_secrets_in_its_global_provider_se
     secrets = evidence.run_secrets("kilo", "local", None, environ)
 
     assert sorted(secrets) == sorted(["sk-literal-0123", "eve:pw@", "eve:pw@proxy.example:3128", "http://eve:pw@proxy.example:3128"])
-    assert evidence.run_secrets("kilo", "docker", None, environ) == ["sk-literal-0123"]  # Inspect calls the provider with it, and no proxy is copied
+    # No proxy is copied into the container, but Inspect calls the provider through it, with the login in a header in base64.
+    assert evidence.run_secrets("kilo", "docker", None, environ) == ["sk-literal-0123", "eve:pw", "ZXZlOnB3"]
     assert evidence.run_secrets("claude-code", "local", None, environ) == []
 
 

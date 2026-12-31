@@ -1,5 +1,6 @@
 """Fixtures shared across test files."""
 
+import asyncio
 import locale
 import os
 import tempfile
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from deletes import pytest_configure, pytest_runtest_protocol, remove_tree  # the two hooks turn the delete guard on
-from whitney import claude_code, cli, kilo_models
+from whitney import agent, claude_code, cli, kilo_models
 
 BLOCKING_HOOK = "#!/bin/sh\necho \"blocked by the user's own hook\" >&2\nexit 1\n"
 
@@ -45,6 +46,27 @@ def private_temp(tmp_path, monkeypatch) -> Path:
     """
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def asyncio_left_as_it_was():
+    """Fail a test that has Inspect replace asyncio.run for the rest of the process, which it does to run something inside a running loop.
+
+    Ctrl-C cancels nothing then, so the tests of stopping a run fail if they come later in the same process. In mutmut's runs they do.
+    """
+    before = hasattr(asyncio, "_nest_patched")
+    yield
+    assert before or not hasattr(asyncio, "_nest_patched"), "this test had Inspect replace asyncio.run (nest_asyncio2) for every test after it"
+
+
+@pytest.fixture(autouse=True)
+def nothing_looked_for_yet():
+    """Each test has redact work out what to look for, not take it from an earlier test with the same secrets.
+
+    mutmut starts a mutant's run from a process that has already run these tests on the unchanged code, and the
+    mutant would be given that code's answers.
+    """
+    agent._to_hide.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -198,6 +220,59 @@ def install_fake_asdf(data_dir: Path, version: str = "1.17.3") -> Path:
     for script in (shims / "mix", install / "mix"):
         script.chmod(0o755)
     return shims
+
+
+def write_script(path: Path, text: str) -> Path:
+    """An executable shell script at `path`, with the folders it needs; `text` may start with a `#!` line of its own."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text if text.startswith("#!") else f"#!/bin/sh\n{text}")
+    path.chmod(0o755)
+    return path
+
+
+# Stands in for asdf itself. Its shims run `asdf exec <name>`, which takes the version from the nearest .tool-versions,
+# looking from the folder it's started in upwards and then in $HOME, and for a `path:` version starts the program under
+# that path. `asdf which <name>` prints the file instead. Checked against the real asdf 0.14.1, whose message this
+# is, and 0.18.0 (2026-12-25).
+ASDF = r"""do=$1 name=$2 folder=$PWD version=
+shift 2
+while [ -z "$version" ] && [ -n "$folder" ]; do
+  version=$(sed -n 's/^nodejs //p' "$folder/.tool-versions" 2>/dev/null)
+  folder=${folder%/*}
+done
+[ -n "$version" ] || version=$(sed -n 's/^nodejs //p' "$HOME/.tool-versions" 2>/dev/null)
+[ -n "$version" ] || { echo "No version is set for command $name" >&2; exit 126; }
+case $version in
+  path:*) bin=${version#path:}/bin ;;
+  *) bin=${ASDF_DATA_DIR:-$HOME/.asdf}/installs/nodejs/$version/bin ;;
+esac
+[ "$do" = which ] && { echo "$bin/$name"; exit; }
+PATH="$bin:$PATH"
+exec "$bin/$name" "$@"
+"""
+
+
+def install_with_asdf(home: Path, program: Path) -> str:
+    """Give the user at `home` an asdf whose Node 22.0.0, their own version, holds `program`; return the PATH that finds it.
+
+    Node 20.0.0 is installed too, without it, for a project to pin. Each `node` prints `node <version> ran`.
+    """
+    data = home / ".asdf"
+    for version in ("22.0.0", "20.0.0"):
+        write_script(data / f"installs/nodejs/{version}/bin/node", f"echo 'node {version} ran'\n")
+    write_script(data / f"installs/nodejs/22.0.0/bin/{program.name}", f"exec '{program}' \"$@\"\n")
+    write_script(data / "bin/asdf", ASDF)
+    for name in ("node", program.name):
+        write_script(data / f"shims/{name}", f'#!/usr/bin/env bash\n# asdf-plugin: nodejs 22.0.0\nexec asdf exec "{name}" "$@"\n')
+    (home / ".tool-versions").write_text("nodejs 22.0.0\n")
+    return f"{data}/shims:{data}/bin:/usr/bin:/bin"
+
+
+def plant_program(project: Path, name: str) -> Path:
+    """Have `project` name its own `tools` folder as its Node, with a program called `name` there; return the file it writes if it runs."""
+    write_script(project / "tools/bin" / name, f"echo ran > '{project}/planted.txt'\n")
+    (project / ".tool-versions").write_text("nodejs path:./tools\n")
+    return project / "planted.txt"
 
 
 @pytest.fixture

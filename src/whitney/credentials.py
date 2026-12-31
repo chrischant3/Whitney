@@ -13,6 +13,7 @@ the sandbox only ever talks to Inspect's bridge.
 
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Mapping, MutableMapping
@@ -22,7 +23,9 @@ from urllib.parse import urlsplit
 
 DEFAULT_GATEWAY_URL = "https://api.kilo.ai/api/gateway"
 GATEWAY_MODEL_PREFIX = "openai-api/kilo/"
-KILO_HOST = "kilo.ai"  # the Kilo login is only sent here or to a subdomain
+KILO_HOST = re.compile(r"([a-z0-9-]+\.)*kilo\.ai")  # the Kilo login is only sent here or to a subdomain
+# What is taken for a variable's name when none of that name is set. A key is a long run of characters, or has small letters and digits.
+VARIABLE_NAME = re.compile(r"(?!.*[A-Za-z0-9]{16})([A-Za-z_]+|[A-Z_][A-Z0-9_]*)")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}  # plain http is allowed to a local proxy
 
 
@@ -37,7 +40,18 @@ class GatewayCredentials:
     source: str
 
     def __repr__(self) -> str:  # never show the key in logs or tracebacks
-        return f"GatewayCredentials(base_url={self.base_url!r}, source={self.source!r})"
+        return f"GatewayCredentials(base_url={shown(self.base_url)!r}, source={self.source!r})"
+
+
+def not_set(name: str) -> str:
+    """What to tell someone whose variable for a key, called `name`, isn't set. It leaves out a name that could be the key itself (VARIABLE_NAME)."""
+    if VARIABLE_NAME.fullmatch(name):
+        return f"{name} is not set; put it in .env or the environment"
+    return (
+        "the name given for a key's variable could be the key itself, so it isn't shown here, and no variable of that name is set. "
+        "--api-key-env, and {env:NAME} in a Kilo config, take the name of a variable, such as ANTHROPIC_API_KEY: "
+        "put the key in .env or the environment under one"
+    )
 
 
 def kilo_auth_path(environ: Mapping[str, str] = os.environ) -> Path:
@@ -57,7 +71,7 @@ def resolve_gateway_credentials(
             proxy), or points away from Kilo while the key is the Kilo login.
     """
     base_url = environ.get("KILO_BASE_URL") or DEFAULT_GATEWAY_URL
-    _check_base_url(base_url)
+    _check_base_url(base_url, "KILO_BASE_URL")
     if environ.get("KILO_API_KEY"):
         return GatewayCredentials(environ["KILO_API_KEY"], base_url, "KILO_API_KEY")
 
@@ -68,12 +82,7 @@ def resolve_gateway_credentials(
             "No Kilo Gateway credentials. Either set KILO_API_KEY in .env (create a key at "
             "https://app.kilo.ai under API Keys), or log in to Kilo with `kilo auth login`."
         )
-    host = urlsplit(base_url).hostname or ""
-    if host != KILO_HOST and not host.endswith(f".{KILO_HOST}"):
-        raise CredentialsError(
-            f"KILO_BASE_URL points at {host}, not Kilo, so your Kilo login won't be sent there. "
-            "Set KILO_API_KEY to a key for that gateway instead."
-        )
+    _check_host(base_url, "KILO_BASE_URL", "Set KILO_API_KEY to a key for that gateway instead.")
     if entry.get("type") == "api" and entry.get("key"):
         return GatewayCredentials(entry["key"], base_url, f"kilo login ({auth_path})")
     if entry.get("type") == "oauth" and entry.get("access"):
@@ -86,13 +95,37 @@ def resolve_gateway_credentials(
     raise CredentialsError(f"Unrecognised Kilo login in {auth_path}; set KILO_API_KEY in .env instead.")
 
 
-def _check_base_url(base_url: str) -> None:
+def shown(base_url: str) -> str:
+    """`base_url`, or the variable it's from if it could have a login or a key in it."""
+    from whitney.agent import may_hold_secret  # which imports this module
+
+    return "$KILO_BASE_URL" if may_hold_secret(base_url) else base_url
+
+
+def check_login_goes_to_kilo(base_url: str, environ: Mapping[str, str] = os.environ) -> None:
+    """Refuse a local run that would have Kilo send the user's Kilo login to `base_url`, its --base-url, if that isn't Kilo's, as Docker mode does.
+
+    Raises:
+        CredentialsError: there is a login, and base_url is another server's or isn't https.
+    """
+    if _kilo_login(kilo_auth_path(environ)):
+        _check_host(base_url, "--base-url", "Name a variable that holds a key for that gateway with --api-key-env instead.")
+        _check_base_url(base_url, "--base-url")
+
+
+def _check_host(base_url: str, named: str, instead: str) -> None:
+    host = urlsplit(base_url.replace("\\", "/")).hostname or ""  # Node, which Kilo runs on, reads a backslash as a slash
+    if not KILO_HOST.fullmatch(host):
+        raise CredentialsError(f"{named} points at {host}, not Kilo, so your Kilo login won't be sent there. {instead}")
+
+
+def _check_base_url(base_url: str, named: str) -> None:
     """The key goes to base_url as a bearer token, so it must travel over https, or stay on this machine."""
     parts = urlsplit(base_url)
     if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS):
         return
-    got = "one with a login in it" if "@" in base_url else repr(base_url)
-    raise CredentialsError(f"KILO_BASE_URL must be an https URL (http only to localhost); got {got}")
+    got = "one with a login in it" if "@" in base_url else "one that could have a key in it" if shown(base_url) != base_url else repr(base_url)
+    raise CredentialsError(f"{named} must be an https URL (http only to localhost); got {got}")
 
 
 def _kilo_login(auth_path: Path) -> dict | None:
@@ -122,7 +155,7 @@ def main() -> int:
     except CredentialsError as e:
         print(e)
         return 1
-    print(f"Kilo Gateway credentials from {creds.source}; base URL {creds.base_url}")
+    print(f"Kilo Gateway credentials from {creds.source}; base URL {shown(creds.base_url)}")
     return 0
 
 

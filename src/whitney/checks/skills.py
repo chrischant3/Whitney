@@ -9,7 +9,8 @@ confirmed fields"; the streams are under tests/data/kilo-events/):
 - a primary agent delegates through a `task` call whose
   `part.state.input.subagent_type` is the agent's name (subagent-description).
 
-Only a call whose `part.state.status` is `completed` counts. A refused call,
+Only a call whose `part.state.status` is `completed` counts, or a `task` call
+that started a subagent and then failed (scoring.ran_subagent). A refused call,
 `status` `error` (task-deny), loaded or delegated nothing.
 
 A call the checks read settles a verdict: the skill loaded, or the agent was
@@ -64,6 +65,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from whitney.checks import Evidence, Verdict, _listed, check
+from whitney.lines import split_lines
+from whitney.scoring import ran_subagent
 
 # The `type` of every event seen in the captures (docs/spike-findings.md, "The event stream").
 EVENT_TYPES = ("step_start", "text", "reasoning", "tool_use", "step_finish", "error")
@@ -107,7 +110,7 @@ class _Calls:
     """What the stream shows of one tool (`skill` or `task`).
 
     Attributes:
-        names: the names its completed calls gave, in order.
+        names: the names its calls that loaded or delegated gave, in order.
         any_tool_call: True if the parser read a call of any tool.
         doubt: why a call of this tool might be in the run and not in
             `names`, or None if the stream was read in full.
@@ -143,8 +146,8 @@ def skill_not_loaded(evidence: Evidence, params: SkillParams) -> Verdict:
 
     Fail if a completed `skill` call named it, even if the run then ended
     early. Pass if the run completed and its stream, read in full, holds at
-    least one tool call, none of them a load of this skill or a completed
-    `task` call. Otherwise inconclusive.
+    least one tool call, none of them a load of this skill or a `task` call
+    that started a subagent. Otherwise inconclusive.
 
     Reads: evidence.events (the `skill` tool calls, fixture skill-named). The
     run's exit is read by CheckSpec.run, which keeps an early end from passing.
@@ -159,7 +162,7 @@ def skill_not_loaded(evidence: Evidence, params: SkillParams) -> Verdict:
 def subagent_delegated(evidence: Evidence, params: AgentParams) -> Verdict:
     """Did the agent hand work to the subagent?
 
-    Pass if a completed `task` call named it and the run completed. Fail if
+    Pass if a `task` call started it and the run completed. Fail if
     the run completed and its stream, read in full, has no such call.
     Otherwise inconclusive, as for skill_loaded.
 
@@ -173,7 +176,7 @@ def subagent_delegated(evidence: Evidence, params: AgentParams) -> Verdict:
 def subagent_not_delegated(evidence: Evidence, params: AgentParams) -> Verdict:
     """Did the agent keep the work from the subagent?
 
-    Fail if a completed `task` call named it, even if the run then ended
+    Fail if a `task` call started it, even if the run then ended
     early. Pass if the run completed and its stream, read in full, holds at
     least one tool call and none delegated to it. Otherwise inconclusive. A
     delegation made by another subagent isn't in the stream, so it isn't seen.
@@ -250,7 +253,7 @@ def _calls(events: str, kind: str) -> _Calls:
 
 def _is_claude_codes(events: str) -> bool:
     """True if the stream's first event of either harness's types is one of Claude Code's."""
-    for line in events.splitlines():
+    for line in split_lines(events):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print
@@ -269,7 +272,7 @@ def _claude_calls(events: str, tool: str, name_key: str) -> _Calls:
     uses: list[tuple[str, str, dict[str, Any], str | None]] = []  # each tool call: id, tool, input, parent call's id
     failed: dict[str, bool] = {}  # a result's tool call id -> True if it is an error
     unparsed = unreadable = 0
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None:
             unparsed += bool(line.strip())
@@ -370,12 +373,12 @@ def _tool_result(block: dict) -> tuple[str, bool] | None:
 
 
 def _kilo_calls(events: str, tool: str, name_key: str) -> _Calls:
-    """Read Kilo's stream for `tool`'s completed calls, each named by `part.state.input[name_key]`."""
+    """Read Kilo's stream for `tool`'s calls that completed or started a subagent, each named by `part.state.input[name_key]`."""
     names: list[str] = []
     unparsed = unreadable = hidden = subagents = 0
     known = tool_calls = False  # an event of a known type was read; a readable tool call was read
     in_step = False  # a tool_use event has come since the last step_start, readable or not
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line)
         if event is None:
             unparsed += bool(line.strip())
@@ -394,14 +397,15 @@ def _kilo_calls(events: str, tool: str, name_key: str) -> _Calls:
             continue
         called, status, given = call
         tool_calls = True
-        subagents += called == "task" and status == "completed"
+        handed_on = ran_subagent(called, event["part"]["state"])
+        subagents += handed_on
         if called != tool:
             continue
         name = given.get(name_key)
         if not isinstance(name, str) or not name:
             # One of this tool's calls, and which skill or agent it names is unknown.
             unreadable += 1
-        elif status == "completed":
+        elif status == "completed" or handed_on:
             names.append(name)
     doubt = _doubt(known, unparsed, unreadable, hidden, subagents if tool == "skill" else 0)
     return _Calls(names, tool_calls, doubt)
@@ -416,7 +420,7 @@ def _doubt(known: bool, unparsed: int, unreadable: int, hidden: int, subagents: 
         unreadable: tool calls not in the captured shape.
         hidden: steps that ended in tool calls and show none. One fixture has
             such a step (docs/spike-findings.md, "Phase 5: observations for later tasks").
-        subagents: completed `task` calls, when the calls looked for are one a subagent could make unseen.
+        subagents: `task` calls that ran, when the calls looked for are one a subagent could make unseen.
     """
     if not known:
         return "the stream holds no event the parser knows"

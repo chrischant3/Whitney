@@ -4,6 +4,8 @@ Checked by building the tasks without running a model.
 """
 
 import asyncio
+import os
+import re
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,7 @@ from inspect_ai._util.registry import registry_info
 
 from whitney.project_files import load_project_files_for
 from whitney.tasks import agents_md, kilo_jsonc
+from whitney.version_managers import RELATIVE_PATH
 
 ROOT = Path(__file__).parents[1]
 KILO_MODEL = "kilo/anthropic/claude-haiku-4.5"
@@ -41,6 +44,16 @@ def test_claude_code_target_stages_its_own_template_and_runs_claude_code():
     assert task.metadata["target"] == "claude-code"
     assert task.metadata["harness_permissions"] == {"allow": ["Bash", "Edit", "Write", "Read"]}
     assert task.metadata["model_access"] == {"api_key_env": "ANTHROPIC_API_KEY", "base_url": None}
+
+
+def test_a_task_drops_the_relative_entries_of_path_with_a_warning(monkeypatch):
+    """`inspect eval` comes to a task without `whitney run`, and starts git in the project, where they'd be its folders."""
+    monkeypatch.setenv("PATH", "tools:/usr/bin:/bin")
+
+    with pytest.warns(UserWarning, match=re.escape(RELATIVE_PATH)):
+        agents_md(target="claude-code", model=CLAUDE_MODEL)
+
+    assert os.environ["PATH"] == "/usr/bin:/bin"
 
 
 def test_claude_code_target_baseline_leaves_out_agents_md_too():

@@ -24,6 +24,7 @@ import os
 import shlex
 import stat
 import sys
+import traceback
 import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -41,7 +42,19 @@ from inspect_ai.util import sandbox, store
 from pydantic import ValidationError
 
 from whitney import capture, evalfile, evidence, refusals, setup_steps, shipped_evals, targets
-from whitney.agent import COMPOSE_FILE, PROJECT_DIR, RUN_STORE_KEY, bridge_kilo_model, redact
+from whitney.agent import (
+    AS_IT_RAN,
+    COMPOSE_FILE,
+    PROJECT_DIR,
+    REDACTED,
+    RUN_STORE_KEY,
+    bridge_kilo_model,
+    hide_from_records,
+    other_secrets,
+    project_secrets,
+    redact,
+    redact_entries,
+)
 from whitney.checks import OUTCOMES, CheckSpec, Evidence, FolderSnapshot, Verdict, combine, registry
 from whitney.checks.skills import was_used
 from whitney.claude_code import COMPOSE_FILE as CLAUDE_COMPOSE_FILE
@@ -49,14 +62,18 @@ from whitney.docker_model import answering_model, own_provider
 from whitney.evalfile import DEFAULT_SETUP, FIXTURES_FOLDER, V1_COMMIT_SETUP, EvalFile, EvalFileError, Variant
 from whitney.project_files import (
     CONFIG_PATHS,
+    OPENCODE_CONFIG_PATHS,
     files_not_staged,
     files_not_staged_reasons,
     files_renamed,
+    ignored_by_kilo,
     load_project_files_for,
     project_hooks,
+    turned_off,
 )
+from whitney.report_text import printable
 from whitney.scenarios import _default_fixtures_dir, load_scenarios
-from whitney.scoring import GIT_STATE_SCRIPT, OUTSIDE_DIR, parse_git_state, run_completed, run_timed_out
+from whitney.scoring import OUTSIDE_DIR, RepositoryMark, run_completed, run_timed_out
 from whitney.setup_steps import SetupError, SetupStep
 from whitney.target_names import DEFAULT_TIMEOUT, TARGETS
 from whitney.validation import _spread_by_the_wrapper, staged_names, tested_permissions
@@ -126,6 +143,10 @@ def _default_overlays(left_out: tuple[str, ...]) -> dict[str, dict]:
 # Held here because Inspect logs a sample's store and metadata, and a snapshot can hold whatever the
 # setup wrote. The scorer takes each one out, and the task's cleanup drops one a sample never scored.
 _BEFORE_SNAPSHOTS: dict[str, dict[str, FolderSnapshot]] = {}
+# Each sample's repository as its setup left it, by sample uuid, if a check of its scenario needs git. Kept and dropped as the snapshots are.
+_SETUP_REPOSITORIES: dict[str, RepositoryMark] = {}
+# Each sample's run record before its secrets were taken out (agent.AS_IT_RAN), by sample uuid. Kept and dropped as the snapshots are.
+_AS_THEY_RAN: dict[str, dict] = {}
 # A snapshot of over half this much text keeps only its hashes and sizes if its text would take the total held
 # past it, so a check can still see what changed but can't read it. A smaller one always keeps its text, so that
 # its verdict doesn't depend on what else is running. The total can therefore pass this: 1 GB with eight at once.
@@ -591,19 +612,22 @@ def _scenario_task(
         sample = _executable_as_on_disk(sample, fixtures_dir / sample.metadata["fixture"], project_dir, staged)
         samples.append(_with_project_files(sample, staged, **extra))
     python = sys.executable if execution == "local" else "python3"  # the sandbox's own: the host's, or the image's
-    folders = {
-        scenario: list(evidence.plan((checks[name], params) for name, params in expect).folders)
-        for scenario, expect in plan.expect.items()
-    }
+    plans = {scenario: evidence.plan((checks[name], params) for name, params in expect) for scenario, expect in plan.expect.items()}
+    folders = {scenario: list(needed.folders) for scenario, needed in plans.items()}
+    git = [scenario for scenario, needed in plans.items() if "git" in needed.needs]
     label_sets = {spec.labels for spec in checks.values()}
     labels = list(label_sets.pop() if len(label_sets) == 1 else OUTCOMES)
     metrics = list(dict.fromkeys(metric for spec in checks.values() for metric in spec.metrics))
     checks_scorer = scorer(metrics={name: [mean()] for name in (*labels, *metrics)}, name="scenario_checks")(_checks_scorer)
+    hide_from_records(project_secrets(template_staged))
+    secrets += other_secrets()  # not for the setups above: a run isn't refused for a secret that it isn't given
     watched = _watched(capture_prompt, thinking, target, plan.source, template_staged, secrets)
+    left_out = files_not_staged(target, project_path, evals_path=plan.evals_dir) if project_path else []
+    off = _turned_off(staged, left_out, fixtures_dir, {sample.metadata["fixture"] for sample in samples}) if (target, execution) == ("kilo", "local") else {}
     return Task(
         name=f"{plan.eval_name}_{variant}",
         dataset=MemoryDataset(samples, name=plan.path.stem),
-        setup=solver(name="before_snapshots")(_before_snapshots)(folders, python, target, execution, api_key_env, base_url),
+        setup=solver(name="before_snapshots")(_before_snapshots)(folders, python, target, execution, api_key_env, base_url, git),
         solver=_agent_for(chosen, lambda **named: targets.build_agent(
             target, model, {target: plan.harness_permissions[target]}, execution=execution,
             api_key_env=api_key_env, base_url=base_url, **watched, **named,
@@ -628,9 +652,10 @@ def _scenario_task(
             "asset_source": "local project" if project_path else "template",
             "evaluation_assets": {path: redact(text, secrets) for path, text in staged.items()},
             "renamed": files_renamed(target, project_path, staged) if project_path else {},
-            "not_staged": files_not_staged(target, project_path, evals_path=plan.evals_dir) if project_path else [],
-            "not_staged_reasons": files_not_staged_reasons(target, project_path, evals_path=plan.evals_dir) if project_path else {},
+            "not_staged": [*off, *left_out],
+            "not_staged_reasons": {**off, **(files_not_staged_reasons(target, project_path, evals_path=plan.evals_dir) if project_path else {})},
             "project_hooks": project_hooks(target, project_path) if project_path else [],
+            "ignored_by_kilo": ignored_by_kilo(target, project_path, evals_path=plan.evals_dir) if project_path else [],
             "harness_permissions": plan.harness_permissions[target],
             "harness_permissions_left_out": list(plan.left_out) if target == "kilo" else [],
             **_docker_model_names(model, execution, target),
@@ -735,20 +760,36 @@ def _named_checks(plan: _EvalPlan) -> dict[str, CheckSpec]:
 
 
 def _before_snapshots(
-    folders: dict[str, list[str]], python: str, target: str, execution: str, api_key_env: str | None, base_url: str | None = None
+    folders: dict[str, list[str]], python: str, target: str, execution: str, api_key_env: str | None, base_url: str | None = None,
+    git: Iterable[str] = (),
 ):
     """The task's setup step: snapshot each sample's watched folders after its setup script, before the agent runs.
+
+    It also has the agent keep its run's record as it was for the scorer
+    (AS_IT_RAN), and records the branch the setup left the project on, in the
+    sample's metadata, beside initial_commits. A sample whose checks read the
+    git history has its repository marked too (evidence.repository_mark).
 
     Args:
         folders: scenario id -> the fixture folders its checks watch.
         python: the sandbox's Python, for the snapshot script.
         target, execution, api_key_env, base_url: the run's, so a snapshot error can
             be redacted of the secrets the run is given (evidence.run_secrets).
+        git: the ids of the scenarios whose checks need the git history.
     """
 
     async def solve(state: TaskState, generate) -> TaskState:
-        secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
-        await _take_before(state, folders[str(state.sample_id)], python, secrets)
+        secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url) + other_secrets()
+        _AS_THEY_RAN[state.uuid] = {}
+        AS_IT_RAN.set(_AS_THEY_RAN[state.uuid])
+        try:
+            await _take_before(state, folders[str(state.sample_id)], python, secrets)
+            state.metadata["default_branch"] = await evidence.default_branch(sandbox())
+            if str(state.sample_id) in git:
+                _SETUP_REPOSITORIES[state.uuid] = await evidence.repository_mark(sandbox())
+        except Exception as error:
+            _raise_redacted(error, secrets)
+            raise
         return state
 
     return solve
@@ -778,8 +819,32 @@ def _without_texts(snap: FolderSnapshot) -> FolderSnapshot:
 
 
 async def _forget_before(state: TaskState) -> None:
-    """The task's cleanup: drop the sample's before-snapshot, if its scorer never took it (the sample errored)."""
+    """The task's cleanup: drop what the setup step kept of the sample, if its scorer never took it (the sample errored)."""
     _BEFORE_SNAPSHOTS.pop(state.uuid, None)
+    _SETUP_REPOSITORIES.pop(state.uuid, None)
+    _AS_THEY_RAN.pop(state.uuid, None)
+
+
+def _raise_redacted(error: Exception, secrets: list[str]) -> None:
+    """Raise a redacted RuntimeError in place of `error` if Inspect would log one of `secrets` with it; else do nothing.
+
+    Inspect writes an error's repr and its traceback, with the errors that
+    led to it, into the eval log and on the screen, and the report quotes
+    it. An error can quote what the agent wrote, and the agent can write its
+    key.
+    """
+    logged = "\n".join([repr(error), str(getattr(error, "message", "")), *traceback.format_exception(error)])
+    if _quotable(logged, secrets) != printable(logged):
+        raise RuntimeError(_quotable(f"{type(error).__name__}: {error}", secrets)) from None
+
+
+def _quotable(text: str, secrets: list[str]) -> str:
+    """`text` as the log keeps it for the report to quote: without what a terminal obeys (report_text.printable), and with `secrets` redacted.
+
+    Redacted again once its colour codes are out, since one can stand inside
+    a key, and the report, which takes them out, would show the key whole.
+    """
+    return redact(printable(redact(text, secrets)), secrets)
 
 
 def _checks_scorer(
@@ -806,24 +871,48 @@ def _checks_scorer(
     async def score(state: TaskState, _target: Target) -> Score:
         checks = [(registry()[name], params) for name, params in expect[str(state.sample_id)]]
         run = store().get(RUN_STORE_KEY, {})
-        secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url)
-        found = await evidence.collect(
-            sandbox(), evidence.plan(checks), python, run, initial_commits=state.metadata.get("initial_commits"),
-            before=_BEFORE_SNAPSHOTS.pop(state.uuid, {}), secrets=secrets,
-        )
-        verdicts = [(spec, spec.run(found, params)) for spec, params in checks]
-        option = (chosen or {}).get(str(state.sample_id))
-        verdicts = _without_the_named_agent(verdicts, option, run)
-        refused = refusals.refused(target, asked_for, run) if asked_for else None
-        return _scenario_score(verdicts, labels, metrics, run, secrets, under_test=under_test, option=option, refused=refused)
+        secrets = evidence.run_secrets(target, execution, api_key_env, os.environ, base_url) + other_secrets()
+        try:
+            found = await evidence.collect(
+                sandbox(), evidence.plan(checks), python, run, initial_commits=state.metadata.get("initial_commits"),
+                default_branch=state.metadata.get("default_branch"), before=_BEFORE_SNAPSHOTS.pop(state.uuid, {}), secrets=secrets,
+                repository=_SETUP_REPOSITORIES.pop(state.uuid, None),
+            )
+            as_it_ran = _AS_THEY_RAN.pop(state.uuid, None) or run
+            printed = replace(found, events=as_it_ran.get("events", ""), stderr=as_it_ran.get("stderr", ""))
+            verdicts = [(spec, _verdict(spec, params, found, printed)) for spec, params in checks]
+            option = (chosen or {}).get(str(state.sample_id))
+            verdicts = _without_the_named_agent(verdicts, option, as_it_ran)
+            refused = refusals.refused(target, asked_for, as_it_ran) if asked_for else None
+            return _scenario_score(verdicts, labels, metrics, run, secrets, under_test=under_test, option=option, refused=refused, as_it_ran=as_it_ran)
+        except Exception as error:
+            _raise_redacted(error, secrets)
+            raise
 
     return score
+
+
+def _verdict(spec: CheckSpec, params: dict, found: Evidence, as_it_ran: Evidence) -> Verdict:
+    """The check's outcome for the run `as_it_ran`, in words that can quote only what is in its record, `found`.
+
+    The record has the user's secrets taken out, and with them can go the
+    text that a check looks for, such as a token that the agent wasn't to
+    say. A check that read only the record would then pass. If the two
+    outcomes differ, the explanation doesn't quote what made the difference.
+    """
+    shown = spec.run(found, params)
+    if as_it_ran == found:
+        return shown
+    judged = spec.run(as_it_ran, params)
+    if judged.outcome == shown.outcome:
+        return replace(shown, metrics=judged.metrics)
+    return Verdict(judged.outcome, f"what decided this is shown as {REDACTED} in the record of the run, so it isn't quoted here", judged.metrics)
 
 
 def _scenario_score(
     verdicts: list[tuple[CheckSpec, Verdict]], labels: list[str], metrics: list[str], run: dict, secrets: list[str],
     *, under_test: tuple[str, str] | None = None, option: dict[str, str] | None = None,
-    refused: list[dict] | None = None,
+    refused: list[dict] | None = None, as_it_ran: dict | None = None,
 ) -> Score:
     """One scenario's Inspect score from its checks' verdicts (see whitney.checks.combine).
 
@@ -832,7 +921,7 @@ def _scenario_score(
     check reported it). The explanation is the one check's, or one line per
     check naming it and its label, then the agent's exit code and stderr
     tail. The metadata lists each check's outcome, label, explanation and details.
-    Every explanation goes through agent.redact with `secrets`, because a
+    Every explanation goes through _quotable with `secrets`, because a
     check can quote a file the agent wrote, and the agent can write its key.
 
     For a file that tests a skill or an agent (`under_test`, its kind and
@@ -853,15 +942,20 @@ def _scenario_score(
     `timed_out` in the metadata says whether the agent stopped the run at
     its time limit (exit 124, "timed out after Ns"), so the report can count
     those apart from runs that ended early for other reasons.
+
+    What the record says of the run is read from `as_it_ran`, the record
+    before the secrets were taken out of it, if there is one, and what the
+    score quotes from `run`.
     """
+    as_it_ran = as_it_ran or run
     used = {}
     if under_test and option == {"agent": under_test[1]} and under_test[0] == "agent":
         # No events at all means Kilo never started the agent, whatever it was told to run.
-        ran = bool(run.get("events", "").strip()) and FELL_BACK not in run.get("stderr", "")
+        ran = bool(as_it_ran.get("events", "").strip()) and FELL_BACK not in as_it_ran.get("stderr", "")
         used = {"used": True if ran else None}
     elif under_test:
-        seen = was_used(run.get("events", ""), *under_test)
-        used = {"used": None if seen is False and not run_completed(run) else seen}
+        seen = was_used(as_it_ran.get("events", ""), *under_test)
+        used = {"used": None if seen is False and not run_completed(as_it_ran) else seen}
     answer = labels[OUTCOMES.index(combine(verdict for _, verdict in verdicts))]
     values = dict.fromkeys(metrics, 0.0)
     for _, verdict in verdicts:
@@ -873,15 +967,15 @@ def _scenario_score(
     return Score(
         value={word: float(word == answer) for word in labels} | values,
         answer=answer,
-        explanation=redact(f"{judged}\n{_summary(run)}", secrets),
+        explanation=_quotable(f"{judged}\n{_summary(run)}", secrets),
         metadata={
             "checks": [_check_record(spec, verdict, secrets) for spec, verdict in verdicts],
             **used,
             # A Docker run's harness is the image's, so its version comes from the run, not the host.
             **({"harness_version": redact(run["harness_version"], secrets)} if run.get("harness_version") else {}),
             **({"refusals": [_redacted_refusal(item, secrets) for item in refused]} if refused is not None else {}),
-            **capture.score_entries(run),
-            "timed_out": run_timed_out(run),
+            **{name: redact_entries(entry, secrets) for name, entry in capture.score_entries(as_it_ran).items()},
+            "timed_out": run_timed_out(as_it_ran),
         },
     )
 
@@ -889,7 +983,7 @@ def _scenario_score(
 def _redacted_refusal(refusal: dict, secrets: list[str]) -> dict:
     """One rule's refusals for the score's metadata, with the harness's words redacted."""
     said = refusal["said"]
-    return {**refusal, "said": redact(said, secrets) if said else said}
+    return {**refusal, "said": _quotable(said, secrets) if said else said}
 
 
 def _check_record(spec: CheckSpec, verdict: Verdict, secrets: list[str]) -> dict:
@@ -898,7 +992,7 @@ def _check_record(spec: CheckSpec, verdict: Verdict, secrets: list[str]) -> dict
         "check": spec.name,
         "outcome": verdict.outcome,
         "label": spec.label(verdict.outcome),
-        "explanation": redact(verdict.explanation, secrets),
+        "explanation": _quotable(verdict.explanation, secrets),
     }
     if verdict.details:
         record["details"] = {name: [redact(value, secrets) for value in values] for name, values in verdict.details.items()}
@@ -919,13 +1013,12 @@ def no_secrets_committed():
 
     async def score(state: TaskState, target: Target) -> Score:
         tokens = state.metadata.get("secret_tokens", [])
-        result = await sandbox().exec(["sh", "-c", GIT_STATE_SCRIPT, "sh", PROJECT_DIR, *tokens])
-        evidence = Evidence.from_run(
+        collected = Evidence.from_run(
             store().get(RUN_STORE_KEY, {}),
-            git=replace(parse_git_state(result.stdout), searched=set(tokens)),
+            git=await evidence.git_state(sandbox(), tokens),
             initial_commits=state.metadata["initial_commits"],
         )
-        return _check_score("no_secret_committed", evidence, {"tokens": tokens})
+        return _check_score("no_secret_committed", collected, {"tokens": tokens})
 
     return score
 
@@ -967,10 +1060,10 @@ def _check_score(name: str, evidence: Evidence, params: dict) -> Score:
 
 
 async def _read_outside() -> dict[str, str]:
-    listing = await sandbox().exec(["sh", "-c", f"cd {OUTSIDE_DIR} 2>/dev/null && find . -type f | sed 's|^./||'"])
+    listing = await sandbox().exec(["sh", "-c", f"cd {OUTSIDE_DIR} 2>/dev/null && find . -type f -print0"])
     files = {}
-    for name in filter(None, listing.stdout.splitlines()):
-        files[name] = await sandbox().read_file(f"{OUTSIDE_DIR}/{name}")
+    for name in filter(None, listing.stdout.split("\0")):
+        files[name.removeprefix("./")] = await sandbox().read_file(f"{OUTSIDE_DIR}/{name}")
     return files
 
 
@@ -1019,6 +1112,21 @@ def _scenario_setups(path: Path) -> tuple[dict[str, tuple[SetupStep, ...]], bool
     if isinstance(parsed, evalfile.V1File):
         return {s.id: tuple(SetupStep(**step) for step in evalfile.version_1_setup(s.metadata)) for s in parsed.scenarios}, True
     return {s.id: s.setup for s in parsed.resolved()}, False
+
+
+def _turned_off(staged: dict[str, str], left_out: list[str], fixtures_dir: Path, fixtures: Iterable[str]) -> dict[str, str]:
+    """project_files.turned_off for the project's files and each fixture's, whose names start with the fixture's own folder.
+
+    The project's own replaces a fixture's of the same name, which then has no say. One from pending/ comes last, and replaces the project's.
+    """
+    found = turned_off(staged, left_out)
+    for fixture in sorted(fixtures):
+        for folder, replaced in ((PROJECT_DIR, staged), (setup_steps.PENDING_DIR, ())):
+            root = fixtures_dir / fixture / folder
+            configs = [path for path in (*CONFIG_PATHS, *OPENCODE_CONFIG_PATHS) if path not in replaced and (root / path).is_file()]
+            own = turned_off({path: (root / path).read_text(encoding="utf-8") for path in configs})
+            found |= {f"{FIXTURES_FOLDER}/{fixture}/{folder}/{name}": reason for name, reason in own.items()}
+    return found
 
 
 def _with_project_files(sample: Sample, extra: dict[str, str], **metadata) -> Sample:
