@@ -321,6 +321,20 @@ def test_a_gzip_body_that_decodes_to_exactly_the_cap_is_not_cut(monkeypatch):
     assert record["first_body"] == json.loads(body)
 
 
+@pytest.mark.parametrize("past_the_cap", [2, 5000])
+def test_a_gzip_body_damaged_only_past_the_cap_is_still_searched_up_to_it(monkeypatch, past_the_cap):
+    body = claude_code_body("the rule\n", pad="z" * past_the_cap)
+    monkeypatch.setattr(capture, "MAX_STORED_BODY", len(body) - past_the_cap)
+    wrong_checksum = gzip.compress(body)[:-8] + bytes(8)
+    found = Capture(VIA_PROXY, {"rule": "the rule"}, model=MODEL)
+
+    found.add(wrong_checksum, "POST", "/v1/messages", encoding="gzip")
+
+    [request] = found.record()["requests"]
+    assert (request["model_request"], request["cut"]) == (True, True)
+    assert found.record()["first_body_cut"]["searched_bytes"] == len(body) - past_the_cap
+
+
 # --- where in the first model call a text is ---------------------------------------------------------------------
 
 

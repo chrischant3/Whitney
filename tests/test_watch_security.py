@@ -1103,6 +1103,13 @@ def test_a_secret_in_a_commits_message_alerts(watcher, project):
     assert SECRET not in message
 
 
+def test_a_secret_in_each_of_two_commits_messages_is_found_in_both(watcher, project):
+    each = f"git commit -q --allow-empty -m {SECRET} && git commit -q --allow-empty -m {PASSWORD}"
+    message = run_tool_call(watcher, project, each)["systemMessage"]
+
+    assert "commit message (.env API_KEY)" in message and "commit message (.env DB_PASSWORD)" in message
+
+
 def test_the_author_of_a_commit_isnt_its_message(project):
     """A name or address in .env, such as one for sending mail, is in every commit that person makes."""
     git(project, "config", "user.email", "made-up@example.invalid")

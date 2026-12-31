@@ -1206,6 +1206,8 @@ def test_a_skills_dict_with_only_urls_strips_them_and_names_skills_urls(tmp_path
     (["../shared-skills", "/srv/skills"], {}, "left out of the staged config: its folders can be outside the project"),
     # Web addresses only; the in-project folder stays.
     (["https://example.invalid/skills/", "./skills"], {"skills": ["./skills"]}, SKILL_URLS_REASON),
+    # A `..` in a web address leads to no folder outside the project.
+    (["https://example.invalid/a/../skills/", "./skills"], {"skills": ["./skills"]}, SKILL_URLS_REASON),
     # Both an outside folder and web addresses: one entry, one sentence that says both.
     (["https://example.invalid/a/../skills/", "~/skills", "HTTP://example.invalid/../x/", "./skills"], {"skills": ["./skills"]},
      "left out of the staged config: its folders can be outside the project, and Whitney can't check the skills that Kilo "
@@ -1615,6 +1617,13 @@ def test_skill_files_are_read_as_utf8_whatever_the_locale(tmp_path, ascii_locale
     (tmp_path / ".agents/skills/x").mkdir(parents=True)
     (tmp_path / ".agents/skills/x/SKILL.md").write_text("- Règle\n", encoding="utf-8")
     assert load_project_files(tmp_path)[".agents/skills/x/SKILL.md"] == "- Règle\n"
+
+
+def test_a_claude_code_projects_skill_files_are_read_as_utf8_whatever_the_locale(tmp_path, ascii_locale):
+    (tmp_path / "AGENTS.md").write_text("- Team rule\n")
+    (tmp_path / ".claude/skills/x").mkdir(parents=True)
+    (tmp_path / ".claude/skills/x/SKILL.md").write_text("- R\u00e8gle\n", encoding="utf-8")
+    assert load_claude_code_project_files(tmp_path)[".claude/skills/x/SKILL.md"] == "- R\u00e8gle\n"
 
 
 def test_a_symlink_in_a_skill_folder_is_skipped_and_the_files_after_it_are_staged(tmp_path):

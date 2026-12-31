@@ -419,3 +419,13 @@ def test_help_describes_each_option(capsys, monkeypatch):
     assert re.search(r"--cli CLI +path to the Kilo CLI binary\n", out)
     assert re.search(r"--other OTHER +path to the other runtime, e.g. the extension's bundled kilo\n", out)
     assert re.search(r"--template TEMPLATE +the template to resolve \(default: the shipped Kilo template\)\n", out)
+
+
+def test_the_templates_config_is_read_as_utf8_whatever_the_locale(tmp_path, template, ascii_locale, capsys):
+    from whitney.parity import main
+
+    (template / "kilo.jsonc").write_text('{"permission": {"external_directory": "ask"}}  // R\u00e8gle\n', encoding="utf-8")
+    binary = _fake_kilo(tmp_path / "bin")
+
+    assert main(["--cli", binary, "--other", binary, "--template", str(template)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "parity OK"

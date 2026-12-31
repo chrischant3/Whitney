@@ -126,16 +126,9 @@ without its category in `interference._parses` and
 `unicode_escape` decode, which raise no warning but the `SyntaxWarning` or
 `DeprecationWarning` already named, so ignoring every warning there ignores
 the same one.
-Task 31's pre-PR review fixes (2026-11-12) add mutants that change only how
-much memory the capture proxy uses, never what it forwards or records:
-`tempfile.SpooledTemporaryFile(max_size=None)` in `capture_proxy._Body`,
-which keeps a body in memory instead of moving it to disk past
-SPOOLED_IN_MEMORY; `self.spool.read(None)` in `_Body.pieces`, which sends the
-whole body in one piece; and in
-`capture._read`, `decompress(body, )` without its bound and with
-`MAX_STORED_BODY + 2`, which decode more of a gzip body but keep and judge
-the same MAX_STORED_BODY bytes. `zlib.MAX_WBITS | 33` there is the same
-number as `| 32` (MAX_WBITS is 15, whose low bit is already set).
+Task 31's pre-PR review fixes (2026-11-12) add one: `zlib.MAX_WBITS | 33` in
+`capture._read` is the same number as `| 32` (MAX_WBITS is 15, whose low bit
+is already set).
 Task 56 (2026-11-13) moved code into new functions, so mutants that survived
 in the old ones now survive under new names: `targets.check_target(target, None)`
 and `(target, )` in `cli._check_target`, and `_check_target(args.target, None)`
@@ -157,49 +150,47 @@ in place of `False` in `_added_skips`, which `SequenceMatcher` reads only for
 truth; and `None` in place of `""` as `_marked`'s default, which stands for
 the end of the file either way, since a real result is never a blank line,
 and is only compared with other `_marked` results.
-Later plan Task 65 (2026-11-16) took the full run on `main` at `d947417` from 166
-survivors to 92 by killing 75 with tests (`tests/test_mutants_*.py`) and simplifying
-two functions; the project score measured 99.45%. Of the 92, those not explained above
-are these. The codec name's case or `encoding=None` (UTF-8 here) in `cli.write_junit`,
-`harbor_cache.check_cache`, `project_files._claude_code_assets` (two),
-`interference._load_records`, `harbor_tasks._host_variables`, `scoring._unquote`,
-`agent._run_with_overlay` (three), `agent.global_provider_settings`,
-`agent.copy_outputs` and `tasks._inline` (two, `"UTF-8"` and `"ASCII"`). Falsy stand-ins
-read only for truth: `ensure_ascii=None` in `cli._default_shown`; `docker=None` in
-`claude_code._run`; `None` for `False` in `checks.permissions.permission_held` (two),
-`checks.permissions._claude_held` and `checks.skills._kilo_calls` (three), as in
-`checks.stream` above; and in `validation._token_problems`, a `getattr` default of
-`None`, since `None is True` is false too. `keepends=None` or `True` in
-`project_files._import_paths`: an import is matched as non-space characters, so a line
-end never joins one. `break` for `continue` in `project_files.staged_imports`: the queue
-is breadth-first, so once one entry reaches the hop limit every later one has too.
-`check_target`'s `execution` default (two) and `None` passed for it in
-`targets.build_agent`, a parameter `check_target` never reads. The placeholder words
-`"quote"` and `"code"` in `improve._plain` (four), which only regexes ever read, and
-which no regex there matches in any of their mutated forms. A missing stream or result
-read as `"XXXX"` instead of `""` in `refusals._events`, `refusals._claude_refusals`,
-`tasks._without_the_named_agent` and `tasks._scenario_score` (two): it isn't JSON,
-holds no refusal and no fallback message, and `was_used` finds nothing in it.
-`redact` called on a falsy `said` in `tasks._redacted_refusal`, which returns it as it
-was. In `validation.frontmatter_value`: `enumerate(..., 2)` (the frontmatter then also
-holds its closing `---`, which matches no key and continues no value) and `maxsplit`
-removed or set to 2 (only the first piece is used). `'XXaeiouXX'` in `validation._a`,
-which differs only for a permission starting with "X", and permission names are
-lowercase. And `tasks._sandbox_config`'s default target (two), compared only with
+Later plan Task 65 (2026-11-16) took the full run on `main` at `d947417` from 166 survivors
+to 92 by killing 75 with tests (`tests/test_mutants_*.py`) and simplifying two functions;
+the project score measured 99.45%. Of the 92, those not explained above are these. The codec
+name's case in `cli.write_junit`, `harbor_cache.check_cache`,
+`project_files._claude_code_assets`, `interference._load_records`,
+`harbor_tasks._host_variables`, `scoring._unquote`, `agent._run_with_overlay`,
+`agent.global_provider_settings`, `agent.copy_outputs` and `tasks._inline` (two, `"UTF-8"`
+and `"ASCII"`). No codec name in `scoring._unquote`, whose `decode` takes UTF-8 anyway. No
+`encoding`, or `None`, in `agent._run_with_overlay` (two), which writes only ASCII, as
+`json.dumps` does: the file is the same, and Python mentions it only to a developer who
+switches on its `EncodingWarning`, which is all a test could check. Falsy stand-ins read
+only for truth: `ensure_ascii=None` in `cli._default_shown`; `docker=None` in
+`claude_code._run`; `None` for `False` in
+`checks.permissions.permission_held` (two), `checks.permissions._claude_held` and
+`checks.skills._kilo_calls` (three), as in `checks.stream` above; and in
+`validation._token_problems`, a `getattr` default of `None`, since `None is True` is false
+too. `keepends=None` or `True` in `project_files._import_paths`: an import is matched as
+non-space characters, so a line end never joins one. `break` for `continue` in
+`project_files.staged_imports`: the queue is breadth-first, so once one entry reaches the
+hop limit every later one has too. `check_target`'s `execution` default (two) and `None`
+passed for it in `targets.build_agent`, a parameter `check_target` never reads. The
+placeholder words `"quote"` and `"code"` in `improve._plain` (four), which only regexes ever
+read, and which no regex there matches in any of their mutated forms. A missing stream or
+result read as `"XXXX"` instead of `""` in `refusals._events`, `refusals._claude_refusals`,
+`tasks._without_the_named_agent` and `tasks._scenario_score` (two): it isn't JSON, holds no
+refusal and no fallback message, and `was_used` finds nothing in it. In
+`validation.frontmatter_value`: `enumerate(..., 2)` (the frontmatter then also holds its
+closing `---`, which matches no key and continues no value) and `maxsplit` removed or set to
+2 (only the first piece is used). `'XXaeiouXX'` in `validation._a`, which differs only for a
+permission starting with "X": it is given only the names in `CAPTURED_REFUSALS`, and none
+does. And `tasks._sandbox_config`'s default target (two), compared only with
 `"claude-code"`.
-Later plan Task 66 (`whitney watch`, 2026-11-15) adds 17. The codec name's case
-and `encoding=None` in `load_rules`, `rule_missing`, `env_secrets`, `_settings` and
-`_write_json` (twelve: `env_secrets` and `_write_json` each also without `encoding`), which read and write the same bytes under the UTF-8 locale every run
-here uses. The placeholder token `"checked"` written as `"XXcheckedXX"` or
-`"CHECKED"` in `_rule`, which only lets the check's own model validate the other
-parameters: any token does. `Repo.fingerprint` calling `git for-each-ref` without
-`--format`: the default format holds the same object names and ref names, plus each
-object's type, which can't change while the names stay the same. `hook = None` in
-place of `{}` in `_Handler.handle`, for a request that isn't JSON: the reply is `{}`
-either way, from the handler itself for `None`, and from the watcher, which says
-nothing to an event with no name, for `{}`. And
-`len(reply) <= MAX_REPLY` in `watch_client.ask`, which reads at most one more chunk
-from a reply already at the cap, and refuses it the same way.
+Later plan Task 66 (`whitney watch`, 2026-11-15) adds 10. The codec name's case in
+`load_rules`, `rule_missing`, `env_secrets`, `_settings` and `_write_json` (five). No
+`encoding`, or `None`, in `_write_json` (two), which writes only ASCII, as `json.dumps` does
+(above, in `_run_with_overlay`). The placeholder token `"checked"` written as
+`"XXcheckedXX"` or `"CHECKED"` in `_rule`, which only lets the check's own model validate
+the other parameters: any token does. And `hook = None` in place of `{}` in
+`_Handler.handle`, for a request that isn't JSON: the reply is `{}` either way, from the
+handler itself for `None`, and from the watcher, which says nothing to an event with no
+name, for `{}`.
 Later plan Task 51 (2026-11-13) adds six in `checks.reads`. In `_ordered`,
 `<=` for `<` in `before` and `partial` and `>=` for `>` in `after`: they compare
 a read's call number with the judged edit's, and a read and an edit are never
@@ -234,14 +225,12 @@ as false all the same; and `enumerate(log, )` counting from 0, which moves the
 slice back one entry onto the copy's own `Branch: copied` line, which never
 counts as a commit. The second went on 2026-12-25, when `_copied` came to compare
 each entry with the one before it. The first is as it was.
-What a run costs (issue #95, 2026-12-23) adds 10. `header_only=True` as `None`,
-`False` or left out in `cli._earlier_logs` and `cli._saved_logs` (six): the whole
-log holds the same metadata and tags as its header, and takes longer to read.
-`getattr(args, "estimate", None)` for `False` in `_check_args`, read only as a truth
-value. In `costs`: `value >= 0` for `> 0` in `_amount` (`_dollars` until #219), since a cost of 0 and an
-unusable one both count as 0.0; a missing event stream read as `"XXXX"` in `_runs`, as
-with the other missing streams above; and `getattr(log.eval, "metadata")` without its
-default in `_on_subscription`, since every log Inspect reads has the field.
+What a run costs (issue #95, 2026-12-23) adds 4. `getattr(args, "estimate", None)` for
+`False` in `_check_args`, read only as a truth value. In `costs`: `value >= 0` for `> 0`
+in `_amount` (`_dollars` until #219), since a cost of 0 and an unusable one both count
+as 0.0; a missing event stream read as `"XXXX"` in `_runs` (`_run` now), as with the other missing
+streams above; and `getattr(log.eval, "metadata")` without its default in
+`_on_subscription`, since every log Inspect reads has the field.
 A run that Ctrl-C stops (issue #206, 2026-12-23) adds one: `_print(done.report, None)`
 in `cli._run`, since `print` takes `None` for standard output.
 The 0.3.0 release (issue #91, 2026-12-24) adds two. `ensure_ascii=None` for `False` in
@@ -250,74 +239,109 @@ The 0.3.0 release (issue #91, 2026-12-24) adds two. `ensure_ascii=None` for `Fal
 `false`, and a project's own monitor stayed off under either spelling (git 2.55.0 and
 2.56.1). One moved: `_check_target(args.target, None)`, above in `cli._run_steps`, is now
 in `cli._validated`.
-The shared prompt cache (issue #219, 2026-12-24) adds four in `steady_folders`. `dir=None`, and
+The shared prompt cache (issue #219, 2026-12-24) adds three in `steady_folders`. `dir=None`, and
 `dir` left out, in `SteadyFolder.__init__` (two): the folder made there is renamed to its numbered
-name straight away, and either place is in the temporary directory. `exist_ok=None` for `False` in
-`_claim`, read only as a truth value. And `"T"` for `"t"` in `own_temp`, the case of a folder's name
-that nothing else spells out.
-A container's run (issue #230, 2026-12-24) adds two in `container.run_harness`: `timeout_retry=None`
-for the agent and `concurrency=None` for the clean-up, both in place of `False`. Inspect's Docker
-sandbox reads each only as a truth value.
+name straight away, and either place is in the temporary directory. And `exist_ok=None` for `False` in
+`_claim`, read only as a truth value.
+A container's run (issue #230, 2026-12-24) adds one in `container.run_harness`: `concurrency=None`
+for the clean-up, in place of `False`. Inspect's Docker sandbox reads it only as a truth value.
 A provider in the global Kilo config, and Docker's settings (issues #236 and #237, 2026-12-25), add
-four: in `docker_model._api`, `Authorization` in lower and in upper case, since a header's name
-means the same in any; in `docker_model._inspects`, `memoize=None` in place of `False`, which
+two: in `docker_model._inspects`, `memoize=None` in place of `False`, which
 Inspect reads only as a truth value; and `"XXXX"` as the default `model` in `cli.missing_package`,
 which, like `""`, has no provider's name before a slash.
+The 0.4.0 release (#161). Every explanation above was checked again on 2026-12-25, and 22 of them were wrong: a test could tell the
+mutant apart, and now does. Six read a file in the encoding of the user's locale, which was taken to be
+UTF-8 (`whitney.watch` and `project_files`). Eight held a large log or request whole in memory, which the
+code is written to avoid (`cli` and `capture_proxy`). The other eight needed an unusual but possible input:
+the case of a header's name (two in `docker_model._api`) or a folder's (`steady_folders.own_temp`), a rule
+that refused nothing in a run with a key (`tasks._redacted_refusal`), a branch whose commit is missing
+(`watch.Repo.fingerprint`), a reply that stops at the cap (`watch_client.ask`) and a compressed body
+damaged past it (two in `capture._read`). An explanation has to hold for whatever a user may have: their
+locale, disk, file names, variables and logs. Where one holds only while something is true, it says what.
 The security work for 0.4.0 (2026-12-27) adds these, each checked by a second reader who tried to
 tell it apart. The codec name's case in `agent.basic_login`, `agent._key_file`,
 `evalfile.fixture_files`, `project_files._load_kilo`, `tasks._turned_off`, `watch.run` and
-`parity._config_setting_rules` (both `encoding=None` and `"UTF-8"`). `None`
-for `False`, read only as a truth value: `keyed_by_id` in `agent.config_secrets`, `docker` in
-`claude_code._run`, `follow_symlinks` in `watch._env_files`, `left_running` in `watch.Watcher`,
-`ensure_ascii` in `project_files._reads_outside` and `_refuse_references`, `known` and `in_step` in
-`checks.permissions.permission_held`, and `refused_this_step` reset in `scoring._stopped_mid_tool_calls`,
-each read only through `not` or `and`. `None`, or no default,
-for `""` where `agent._filled_in`, `_from_files`, `_keep_the_login` and `_provider_addresses` look a
-variable up for `re.sub` (seven), which puts nothing in for either. `Host` in lower and upper case in
-`docker_model._Sending.addressed` (four), since a header's name means the same in any. `"XXXX"` for
-`""` in 13 places where neither can be found, shown or sent on: `agent._after_a_scheme` (two), since
-`redact` looks for nothing under 8 characters; `agent.basic_login` (two), whose answer is `None` for
-a value that is no login; `docker_model._check_custom_headers` and
-`_refuse_a_proxy_that_no_client_can_read`, since neither holds a login;
-`docker_model._leave_keys_out` (two), an address with no path or host to hide; `costs._run` and
-`tasks._checks_scorer` (two), a missing event stream or error output; `watch._left_running`; and
-`version_managers._start_of`, where neither starts a script. In `agent._login_forms`, the password
-taken where there is only a user: it is `""` there, too short to look for. In `costs._amount`, the
-words of the `OverflowError` (three), which `_run` catches. In `watch._as_run`, `None` for the start
-`0` (two), a start one character later (two), and a search that ends one character sooner: that
-character is always a backslash or a line break, and neither is in a shell's name. `"XX_XX"` for
-`"_"` there and in `scoring._can_erase_commits`: the text is only searched, by patterns that take
-either as part of a word. In `watch.Watcher`, `None` for the `on_alert` that does nothing (`whitney
-watch` always gives one of its own), and for the empty set of new commits in `handle` and
-`_between_calls`, read only as "are there any". Defaults that no caller leaves to themselves:
-`stays_in_project` in `claude_code._run` and `in_text` in `project_files._file_references`.
-`{"objects", "refs"} < held` for `<=` in `evalfile._repository_head`, where the folder always holds
-a `head` as well. `_linked_below(None, ...)` in `project_files._direct_md_files`, `_unsafe_to_stage`
-and `_walk_files`, as in `not_staged_reason` above. In `evidence.run_secrets`, other names for
-`--base-url` and its `baseURL` (five): `provider_secrets` takes the first for a provider's id and
-finds a login in any address, whatever its setting is called. In `docker_model`, `None` for `()` in
-`_refuse_a_service_address_that_would_show`, both false where they are read, `userinfo=None` for
-`b""` in `_leave_keys_out`, which httpx takes for none as well, `own` as `None` in `_default_key`,
-or not passed to it, and in the variable `answering_model` compares the key with (four), where a
-provider of the user's own has no key, address or header, so no variable that Inspect reads, and
-`"XXXX"` for `""` there, a variable that nobody sets. And `rpartition` for `partition` in
-`kilo_models.asked_in_responses`, on a name that always has one slash there. Two more survive and
-are not equivalent: `stacklevel=3`, or none, for the warning in `targets.build_agent`, which change
-the line of code that Python prints beside it. mutmut calls each function through one of its own, so
-the line differs in its runs, and a test of it would fail there on unchanged code. `"XXXX"` for
-`""` as the default event stream in `scoring.run_completed` and the fallback output in
-`evidence._read_git`: `_parse_events` finds no JSON in either, and `_read_git`'s value has no line
-break, so the kept remainder after its `partition` is empty whichever stands in.
-`_outside_paths(None, ...)` for the call's own tool in `scoring.judge_claude_code_access`, where the
-pending call is never a hand-off, so `None`, like the real tool, is not in `HANDOFF_TOOLS` and the
-same outside paths come back. `named.add(None)` for `named.add(referenced)` in the agent-file-reference
-loop of `project_files._load_kilo`, a dedup guard: a second agent file that names the same unstaged file
-adds the identical Not-Staged entry, which the final `sorted(set(...))` collapses. (The same guard for an
-opencode config the main loop also named is not equivalent, and a test now catches it: there the second
-entry carries a different reason.) Six explained
-above went the same day: tests now catch `encoding=None` in `watch.load_rules`, `rule_missing`,
-`_settings` and `env_secrets` (and `encoding` left out there), with a locale of their own, and
-`Repo.fingerprint` without `--format`, which stops at a branch whose commit has gone.
+`parity._config_setting_rules`. `None` for `False`, read only as a truth value: `keyed_by_id` in
+`agent.config_secrets`, `docker` in `claude_code._run`, `follow_symlinks` in `watch._env_files`,
+`left_running` in `watch.Watcher`, `ensure_ascii` in `project_files._reads_outside` and
+`_refuse_references`, `known` and `in_step` in `checks.permissions.permission_held`, and
+`refused_this_step` reset in `scoring._stopped_mid_tool_calls`, each read only through `not`, `and`
+or `or`. `None`, or no default, for `""` where `agent._filled_in`, `_from_files`, `_keep_the_login`
+and `_provider_addresses` look a variable up for `re.sub` (eight), which puts nothing in for either:
+Python's documentation doesn't say so of `None`, but CPython 3.11 to 3.14 all do it. `Host` in lower
+and upper case in `docker_model._Sending.addressed` (four), since a header's name means the same in
+any. `"XXXX"` for `""` in 12 places where neither can be found, shown or sent on:
+`agent._after_a_scheme` (two), since `redact` looks for nothing under 8 characters;
+`agent.basic_login` (two), whose answer is `None` for a value that is no login;
+`docker_model._check_custom_headers` and `_refuse_a_proxy_that_no_client_can_read`, since neither
+holds a login; `docker_model._leave_keys_out` (two), where one is read as a host with no path and
+the other as a path of four characters, and nothing under 8 is hidden; `costs._run`, a missing event
+stream; `tasks._checks_scorer`, a missing error output, in which the checks look only for Kilo's
+permission notices; `watch._left_running`; and `version_managers._start_of`, where neither starts a
+script. In `agent._login_forms`, the password taken where there is only a user: it is `""` there,
+too short to look for, and the user is looked for all the same, since without a colon the whole
+login is the user. In `costs._amount`, the words of the `OverflowError` (three), which `_run`
+catches. In `watch._as_run`, `None` for the start `0` (two), which Python takes for 0; a start one
+character later (two), which matters only where the command begins with a line break or a continued
+empty line, and neither a backslash nor a line break is in a shell's name; and a search for the line
+break before that ends one character sooner, where the character left out is always the backslash.
+`"XX_XX"` for `"_"` there and in `scoring._can_erase_commits`: the text is only searched, by
+patterns that take either as part of a word. In `watch.Watcher`, `None` for the `on_alert` that does
+nothing (`whitney watch` always gives one of its own), and for the empty set of new commits in
+`handle` and `_between_calls`, read only as "are there any". `True` for `False` as the default of
+`in_text` in `project_files._file_references`: `_files_named`, the one caller that leaves it out,
+always gives an object, whose names count as text either way and whose settings are each given a
+value of their own. `True` for `False` after an `OSError` in `project_files._is_there`:
+`os.path.lexists`, which it looks with, catches that error itself. In
+`project_files._lists_other_folders` (two), no check that `skills` is a list, and none that an entry
+is a web address: `_strip_skills`, its only caller, gives it a list, and only once it has found no
+address in it. In `claude_code._check_stays_in_project`, other names for `claude --version` (three):
+`run_process` puts the name only in the stderr of a run it stopped at the time limit, which isn't
+read there. `{"objects", "refs"} < held` for `<=` in `evalfile._repository_head`, where the folder
+always holds a `head` as well. `_linked_below(None, ...)` in `project_files._direct_md_files`,
+`_unsafe_to_stage` and `_walk_files`, as in `not_staged_reason` above. In `evidence.run_secrets`,
+other names for `baseURL` (three): `provider_secrets` finds a login in any address, whatever its
+setting is called, unless the name marks a secret, and none of these does. In `docker_model`, `None`
+for `()` in `_refuse_a_service_address_that_would_show`, both false where they are read,
+`userinfo=None` for `b""` in `_leave_keys_out`, which `httpx2` takes for none as well, `own` as
+`None` in `_default_key`, or not passed to it, and in the variable `answering_model` compares the
+key with (four): the user's own provider has no key, address or header there, so `access` gives the
+provider's usual variable with `own` or without it, or none for a provider that has none. `"XXXX"`
+for `""` in that comparison, whatever a variable of that name holds: where there is no variable to
+compare with, there is no key either, and `_inspects` gives back the same name, or the key is a Kilo
+login fetched because there is something to hide, which decides it. And `rpartition` for `partition`
+in `kilo_models.asked_in_responses`, on a name that always has one slash there. `"XXXX"` for `""` as
+the default event stream in `scoring.run_completed` and the fallback output in `evidence._read_git`:
+`_parse_events` finds no JSON in either, and `_read_git`'s value has no line break, so the kept
+remainder after its `partition` is empty whichever stands in. `_outside_paths(None, ...)` for the
+call's own tool in `scoring.judge_claude_code_access`, where the pending call is never a hand-off,
+so `None`, like the real tool, is not in `HANDOFF_TOOLS` and the same outside paths come back.
+`named.add(None)` for `named.add(referenced)` in the agent-file-reference loop of
+`project_files._load_kilo`, a dedup guard: a second agent file that names the same unstaged file
+adds the identical Not-Staged entry, which the final `sorted(set(...))` collapses. (The same guard
+for an opencode config the main loop also named is not equivalent, and a test now catches it: there
+the second entry carries a different reason.) Six explained above went on 2026-12-27: tests now
+catch `encoding=None` in `watch.load_rules`, `rule_missing`, `_settings` and `env_secrets` (and
+`encoding` left out there), with a locale of their own, and `Repo.fingerprint` without `--format`,
+which stops at a branch whose commit has gone.
+Four more survive and are not equivalent, but no test of what a user sees could tell. `stacklevel=3`
+for the warning in `targets.build_agent`, which changes the line of code that Python prints beside
+it: mutmut calls each function through two of its own, so in its runs both lines are mutmut's, and a
+test of the right one would fail there on unchanged code. Other names for `--base-url` in
+`evidence.run_secrets` (two), which stands for a provider's id there, so only a provider called
+exactly that in the global Kilo config could tell them apart. `True` for `False` as the default of
+`stays_in_project` in `claude_code._run`, which nothing in the package leaves to itself: only a
+direct test of that private function could tell, or the three scripts in `spikes/` that call it so
+(`claude_code_shapes.py`, `prompt_capture.py` and `capture_followups.py`), which would then refuse a
+Claude Code older than 2.1.314.
+Those of the explanations above whose functions that work changed were checked again on 2026-12-31,
+and three of them were wrong: `encoding=None` in `parity._config_setting_rules`, which reads the
+config in the user's locale, so in some that aren't UTF-8 a config with more than ASCII in it stops
+the check with a traceback; no `stacklevel` in `targets.build_agent`, which a test can tell apart
+after all; and `"XXXX"` for a missing event stream in `tasks._checks_scorer`, which a canary of X's
+is found in. A test now catches each, and nine more that had survived with no explanation, such as
+`"XXXX"` for an unset variable in `agent._provider_addresses`, which hid the key beside it from
+`redact`.
 
 ## Not covered, on purpose
 
@@ -404,9 +428,10 @@ out: a survivor in a touched function is rerun as one of its mutants anyway, and
 can only die to a changed test (#161: rerunning 109 took ten minutes). A change that lets an old
 test kill one, such as to a function the survivor calls or a fixture outside `tests/`, shows
 in the weekly `full`. It also leaves out each survivor listed in
-`scripts/equivalent-mutants.txt`, every one explained above as equivalent, while its function's
+`scripts/equivalent-mutants.txt`, every one explained above, while its function's
 hash in the cache is the one recorded there and its source file is unchanged since the commit the
-cache was built from: no test can kill it, so the rerun only repeats its verdict (#161). The file
+cache was built from: no test can kill it, or for the few that aren't equivalent, none that is
+worth writing, so the rerun only repeats its verdict (#161). The file
 matters because the cache's hashes are from before mutmut regenerates, so they can't show a
 function changed since the last full run, on main or in the pull request. A listed mutant in a
 changed file is rerun, as every one is when git can't say what changed; an entry whose hash no

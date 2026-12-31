@@ -29,7 +29,7 @@ from inspect_ai.model._providers.util import hooks
 from inspect_ai.solver import generate
 
 from whitney import cli, docker_model, kilo_models, targets, tasks
-from whitney.agent import address_keys, basic_login, docker_secrets, sent_login, telling_keys
+from whitney.agent import address_keys, basic_login, docker_secrets, redact, sent_login, telling_keys
 from whitney.evidence import run_secrets
 from whitney.report import _model_access_label
 
@@ -482,6 +482,15 @@ def test_an_address_given_with_base_url_which_the_log_names_anyway_is_kept_in_an
         ask("company/model-a", base_url=address)
 
 
+def test_an_error_keeps_words_that_only_match_something_short_in_the_config(kilo_config, proxy):
+    """The address's path is `/v1`, and `unused` is the README's key for a proxy that takes its key in a header."""
+    kilo_config(company=company(proxy.url))
+    proxy.replies.append((400, "application/json", b'{"error": {"message": "Call /v1/responses for this model; n is unused"}}'))
+
+    with pytest.raises(Exception, match="Call /v1/responses for this model; n is unused"):
+        ask("company/model-a")
+
+
 def test_an_answer_keeps_its_own_words_and_numbers_where_a_setting_is_like_them(kilo_config, proxy):
     """`not-needed` is what some servers have their users set as a key, and an account's number can be part of the time of a reply."""
     headers = {
@@ -569,6 +578,16 @@ def test_a_short_key_named_for_the_run_is_left_out_of_an_answer(proxy, monkeypat
     assert ask("openai/gpt-5.2", api_key_env="COMPANY_LLM_KEY", base_url=proxy.url) == "Key [redacted] is out of credit"
 
 
+@pytest.mark.parametrize("name", ["TEAM_KEY", "TEAM-KEY"])
+def test_the_key_named_for_the_run_is_left_out_of_an_error_whatever_its_variable_is_called(proxy, monkeypatch, name):
+    monkeypatch.setenv(name, "sk-team-0123456789")
+    error = json.dumps({"error": {"message": "Key sk-team-0123456789 may not use this model"}}).encode()
+    proxy.replies += [(401, "application/json", error)] * 2  # Inspect asks again after a 401
+
+    with pytest.raises(Exception, match=r"Key \[redacted\] may not use this model"):
+        ask("openai/gpt-5.2", api_key_env=name, base_url=proxy.url)
+
+
 def test_the_password_in_a_login_named_as_the_runs_key_is_left_out_of_an_answer(proxy, monkeypatch):
     monkeypatch.setenv("COMPANY_LLM_KEY", f"Basic {basic('alice:made-up-pass-0123')}")
     answer = json.dumps(ANSWERS["/v1/responses"]).replace("PONG", "No model for alice with made-up-pass-0123")
@@ -641,6 +660,18 @@ def test_a_models_own_headers_are_sent_with_the_providers(kilo_config, proxy):
     ask("company/model-b")
 
     assert (proxy.seen[1].headers["x-proxy-key"], "x-route" in proxy.seen[1].headers) == (KEY, False)
+
+
+@pytest.mark.parametrize("spelled", ["authorization", "AUTHORIZATION"])
+def test_a_models_own_authorization_is_sent_and_not_its_providers_in_another_case(kilo_config, proxy, monkeypatch, spelled):
+    monkeypatch.setenv("MODEL_KEY", "model-key-0123456789")
+    options = {"baseURL": proxy.url, "headers": {"Authorization": "Bearer {env:COMPANY_LLM_KEY}"}}
+    model = MODEL_A | {"headers": {spelled: "Bearer {env:MODEL_KEY}"}}
+    kilo_config(company=company(npm="@ai-sdk/anthropic", options=options, models={"model-a": model}))
+
+    ask("company/model-a")
+
+    assert proxy.seen[0].headers["authorization"] == "Bearer model-key-0123456789"
 
 
 @pytest.mark.parametrize("model, key_header, key", [
@@ -793,7 +824,7 @@ def test_a_provider_the_config_says_nothing_about_connecting_to_is_left_to_inspe
     (company("https://p.example.com/{env:COMPANY_LLM_KEY}/v1"), {}, "company's address in your global Kilo config has a user, password or key in it"),
     (company(), {"COMPANY_LLM_KEY": "a-key\nof-two-lines"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
     (company(), {"COMPANY_LLM_KEY": "a-key-of-us\u00e9rs"}, "COMPANY_LLM_KEY has a line break in it, or another character that a request can't carry"),
-    (company(options={"baseURL": "https://p.example.com/v1", "apiKey": "a-key\nof-two-lines"}), {}, "a key, header or address in your global Kilo config has a line break in it"),
+    (company(options={"baseURL": "https://p.example.com/v1", "apiKey": "a-key\nof-two-lines"}), {}, "a key, header or address in your global Kilo config has a line break in it, or another character that a request can't carry\n"),
     (company(options={"baseURL": "https://p.example.com/v1", "headers": {"x-key": "a-key\nof-two-lines"}}), {}, "a key, header or address in your global Kilo config has a line break in it"),
     (company(options={"baseURL": "https://p.example.com/v1", "headers": {"x-key": "a-key\tand-more\n."}}), {}, "in it, or another character that a request can't carry\n"),
     (company(options={"baseURL": "https://p.example.com/v1", "authToken": "t", "queryParams": {"v": "1"}}), {}, "can't send company's authToken, queryParams from your global Kilo config. Run it locally."),
@@ -1753,6 +1784,13 @@ def test_the_record_of_a_run_is_redacted_of_the_keys_in_addresses(kilo_config, t
 
     assert {IN_PATH, "older-Zq83mLt", "filled-Zq83mLt", "theirs-Zq83mLt"} <= set(run_secrets("kilo", "docker", None, environ))
     assert run_secrets("claude-code", "docker", None, environ) == ["theirs-Zq83mLt"]
+
+
+def test_the_record_is_redacted_of_a_key_beside_a_variable_that_isnt_set_in_an_address(kilo_config, tmp_path):
+    """Kilo puts nothing in for the variable, so the key is all there is of that part of the path."""
+    kilo_config(company=company(), older={"api": f"https://llm.example.com/{{env:NOT_SET}}{IN_PATH}/v1"})
+
+    assert redact(f"404 for {IN_PATH}", run_secrets("kilo", "docker", None, {"HOME": str(tmp_path)})) == "404 for [redacted]"
 
 
 @pytest.mark.parametrize("address", [
