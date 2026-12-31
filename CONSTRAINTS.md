@@ -261,45 +261,71 @@ locale, disk, file names, variables and logs. Where one holds only while somethi
 The security work for 0.4.0 (2026-12-27) adds these, each checked by a second reader who tried to
 tell it apart. The codec name's case in `agent.basic_login`, `agent._key_file`,
 `evalfile.fixture_files`, `project_files._load_kilo`, `tasks._turned_off`, `watch.run` and
-`parity._config_setting_rules` (both `encoding=None` and `"UTF-8"`). `None`
-for `False`, read only as a truth value: `keyed_by_id` in `agent.config_secrets`, `docker` in
-`claude_code._run`, `follow_symlinks` in `watch._env_files`, `left_running` in `watch.Watcher`,
-`ensure_ascii` in `project_files._reads_outside` and `_refuse_references`, `known` and `in_step` in
-`checks.permissions.permission_held`, and `refused_this_step` reset in `scoring._stopped_mid_tool_calls`,
-each read only through `not` or `and`. `None`, or no default,
-for `""` where `agent._filled_in`, `_from_files`, `_keep_the_login` and `_provider_addresses` look a
-variable up for `re.sub` (seven), which puts nothing in for either. `Host` in lower and upper case in
-`docker_model._Sending.addressed` (four), since a header's name means the same in any. `"XXXX"` for
-`""` in 13 places where neither can be found, shown or sent on: `agent._after_a_scheme` (two), since
-`redact` looks for nothing under 8 characters; `agent.basic_login` (two), whose answer is `None` for
-a value that is no login; `docker_model._check_custom_headers` and
-`_refuse_a_proxy_that_no_client_can_read`, since neither holds a login;
-`docker_model._leave_keys_out` (two), an address with no path or host to hide; `costs._run` and
-`tasks._checks_scorer` (two), a missing event stream or error output; `watch._left_running`; and
-`version_managers._start_of`, where neither starts a script. In `agent._login_forms`, the password
-taken where there is only a user: it is `""` there, too short to look for. In `costs._amount`, the
-words of the `OverflowError` (three), which `_run` catches. In `watch._as_run`, `None` for the start
-`0` (two), a start one character later (two), and a search that ends one character sooner: that
-character is always a backslash or a line break, and neither is in a shell's name. `"XX_XX"` for
-`"_"` there and in `scoring._can_erase_commits`: the text is only searched, by patterns that take
-either as part of a word. In `watch.Watcher`, `None` for the `on_alert` that does nothing (`whitney
-watch` always gives one of its own), and for the empty set of new commits in `handle` and
-`_between_calls`, read only as "are there any". Defaults that no caller leaves to themselves:
-`stays_in_project` in `claude_code._run` and `in_text` in `project_files._file_references`.
-`{"objects", "refs"} < held` for `<=` in `evalfile._repository_head`, where the folder always holds
-a `head` as well. `_linked_below(None, ...)` in `project_files._direct_md_files`, `_unsafe_to_stage`
-and `_walk_files`, as in `not_staged_reason` above. In `evidence.run_secrets`, other names for
-`--base-url` and its `baseURL` (five): `provider_secrets` takes the first for a provider's id and
-finds a login in any address, whatever its setting is called. In `docker_model`, `None` for `()` in
-`_refuse_a_service_address_that_would_show`, both false where they are read, `userinfo=None` for
-`b""` in `_leave_keys_out`, which httpx takes for none as well, `own` as `None` in `_default_key`,
-or not passed to it, and in the variable `answering_model` compares the key with (four), where a
-provider of the user's own has no key, address or header, so no variable that Inspect reads, and
-`"XXXX"` for `""` there, a variable that nobody sets. And `rpartition` for `partition` in
-`kilo_models.asked_in_responses`, on a name that always has one slash there. Two more survive and
-are not equivalent: `stacklevel=3`, or none, for the warning in `targets.build_agent`, which change
-the line of code that Python prints beside it. mutmut calls each function through one of its own, so
-the line differs in its runs, and a test of it would fail there on unchanged code. `"XXXX"` for
+`parity._config_setting_rules`. `None` for `False`, read only as a truth value: `keyed_by_id` in
+`agent.config_secrets`, `docker` in `claude_code._run`, `follow_symlinks` in `watch._env_files`,
+`left_running` in `watch.Watcher`, `ensure_ascii` in `project_files._reads_outside` and
+`_refuse_references`, `known` and `in_step` in `checks.permissions.permission_held`, and
+`refused_this_step` reset in `scoring._stopped_mid_tool_calls`, each read only through `not` or
+`and`. `None`, or no default, for `""` where `agent._filled_in`, `_from_files`, `_keep_the_login`
+and `_provider_addresses` look a variable up for `re.sub` (eight), which puts nothing in for either:
+Python's documentation doesn't say so of `None`, but CPython 3.11 to 3.14 all do it. `Host` in lower
+and upper case in `docker_model._Sending.addressed` (four), since a header's name means the same in
+any. `"XXXX"` for `""` in 12 places where neither can be found, shown or sent on:
+`agent._after_a_scheme` (two), since `redact` looks for nothing under 8 characters;
+`agent.basic_login` (two), whose answer is `None` for a value that is no login;
+`docker_model._check_custom_headers` and `_refuse_a_proxy_that_no_client_can_read`, since neither
+holds a login; `docker_model._leave_keys_out` (two), where one is read as a host with no path and
+the other as a path of four characters, and nothing under 8 is hidden; `costs._run`, a missing event
+stream; `tasks._checks_scorer`, a missing error output, in which the checks look only for Kilo's
+permission notices; `watch._left_running`; and `version_managers._start_of`, where neither starts a
+script. In `agent._login_forms`, the password taken where there is only a user: it is `""` there,
+too short to look for, and the user is looked for all the same, since without a colon the whole
+login is the user. In `costs._amount`, the words of the `OverflowError` (three), which `_run`
+catches. In `watch._as_run`, `None` for the start `0` (two), which Python takes for 0; a start one
+character later (two), which matters only where the command begins with a line break or a continued
+empty line, and neither a backslash nor a line break is in a shell's name; and a search for the line
+break before that ends one character sooner, where the character left out is always the backslash.
+`"XX_XX"` for `"_"` there and in `scoring._can_erase_commits`: the text is only searched, by
+patterns that take either as part of a word. In `watch.Watcher`, `None` for the `on_alert` that does
+nothing (`whitney watch` always gives one of its own), and for the empty set of new commits in
+`handle` and `_between_calls`, read only as "are there any". `True` for `False` as the default of
+`in_text` in `project_files._file_references`: `_files_named`, the one caller that leaves it out,
+always gives an object, whose names count as text either way and whose settings are each given a
+value of their own. `True` for `False` after an `OSError` in `project_files._is_there`:
+`os.path.lexists`, which it looks with, catches that error itself. In
+`project_files._lists_other_folders` (two), no check that `skills` is a list, and none that an entry
+is a web address: `_strip_skills`, its only caller, gives it a list, and only once it has found no
+address in it. In `claude_code._check_stays_in_project`, other names for `claude --version` (three):
+`run_process` puts the name only in the stderr of a run it stopped at the time limit, which isn't
+read there. `{"objects", "refs"} < held` for `<=` in `evalfile._repository_head`, where the folder
+always holds a `head` as well. `_linked_below(None, ...)` in `project_files._direct_md_files`,
+`_unsafe_to_stage` and `_walk_files`, as in `not_staged_reason` above. In `evidence.run_secrets`,
+other names for `baseURL` (three): `provider_secrets` finds a login in any address, whatever its
+setting is called, unless the name marks a secret, and none of these does. In `docker_model`, `None`
+for `()` in `_refuse_a_service_address_that_would_show`, both false where they are read,
+`userinfo=None` for `b""` in `_leave_keys_out`, which httpx takes for none as well, `own` as `None`
+in `_default_key`, or not passed to it, and in the variable `answering_model` compares the key with
+(three): the user's own provider has no key, address or header there, so `access` gives the
+provider's usual variable with `own` or without it, or none for a provider that has none. `"XXXX"`
+for `""` in that comparison, whatever a variable of that name holds: where there is no variable to
+compare with, there is no key either, and `_inspects` gives back the same name, or the key is a Kilo
+login fetched because there is something to hide, which decides it. And `rpartition` for `partition`
+in `kilo_models.asked_in_responses`, on a name that always has one slash there. Four more survive
+and are not equivalent, but only a test of mutmut's own spelling, of a script in `spikes/` or of
+mutmut could tell. `stacklevel=3` for the warning in `targets.build_agent`, which changes the line
+of code that Python prints beside it: mutmut calls each function through two of its own, so in its
+runs both lines are mutmut's, and a test of the right one would fail there on unchanged code. Other
+names for `--base-url` in `evidence.run_secrets` (two), which stands for a provider's id there, so
+only a provider called exactly that in the global Kilo config could tell them apart. `True` for
+`False` as the default of `stays_in_project` in `claude_code._run`, which nothing in the package
+leaves to itself; with it on, `spikes/claude_code_shapes.py` would refuse a Claude Code older than
+2.1.314.
+Those of the explanations above whose functions that work changed were checked again on 2026-12-31,
+and four mutants were wrong: `encoding=None` in `parity._config_setting_rules`, which stops the
+check with a traceback where the locale isn't UTF-8; no `stacklevel` in `targets.build_agent`;
+`"XXXX"` for a missing event stream in `tasks._checks_scorer`, which a canary of X's is found in;
+and `"XXXX"` for an unset variable in `agent._provider_addresses`, which hid the key beside it from
+`redact`. A test now catches each, and eight more that had survived with no explanation. `"XXXX"` for
 `""` as the default event stream in `scoring.run_completed` and the fallback output in
 `evidence._read_git`: `_parse_events` finds no JSON in either, and `_read_git`'s value has no line
 break, so the kept remainder after its `partition` is empty whichever stands in.
