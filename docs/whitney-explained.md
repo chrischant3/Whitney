@@ -51,7 +51,7 @@ Whitney decides "followed" from what's in the project's change history, never fr
 |---|---|
 | 0 | The rules were followed often enough: at least 80% of runs for rules about behaviour, 90% for checks that a tool's blocks held, with at least half the runs giving a clear answer |
 | 1 | The pass rate fell short, too many runs ended without a clear answer, or someone, or a cost cap you set, stopped the run before it finished |
-| 2 | Whitney couldn't run: the test files are invalid, a key is missing, or the assistant tool isn't installed |
+| 2 | Whitney couldn't run: the test files are invalid, a key is missing, or the assistant tool isn't installed. More rarely, it started and couldn't finish |
 
 ## One real test
 

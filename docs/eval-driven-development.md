@@ -106,7 +106,7 @@ Change the skill or the scenario, never both in one run, as the skill says.
        --epochs 3 --results-dir results/<model> --log-dir logs/<model>
    ```
 
-3. Read the exit code. 0 means every eval file reached its minimum pass rate. 1 means one didn't, and the report's problem lines say which. 2 means Whitney couldn't run, and the message says why.
+3. Read the exit code. 0 means every eval file reached its minimum pass rate. 1 means one didn't, and the report's problem lines say which. 2 means Whitney couldn't run, or couldn't finish, and [Running it in CI](../README.md#running-it-in-ci) says what to do.
 4. Read every scenario's row in the report, not only the file's total. The gate is per eval file, so one scenario at 0 of 3 can sit inside a file that passes.
 5. Read the Δ column. A scenario that scores the same in the baseline isn't showing what the skill adds. Report it as a regression guard.
 

@@ -126,7 +126,7 @@ Exit codes, for every subcommand:
 |---|---|---|
 | 0 | validation passed and every gate met (warnings allowed) | valid (warnings allowed) |
 | 1 | a gate failed: a template rate below its minimum, too few conclusive runs, no conclusive runs, an Inspect log that isn't `success`, or a run stopped before it finished | a validation problem was found |
-| 2 | couldn't run: bad arguments, a missing path, an invalid eval file, a credential variable that isn't set, or the harness CLI not found | couldn't run: bad arguments or a missing path |
+| 2 | couldn't run: bad arguments, a missing path, an invalid eval file, a credential variable that isn't set, or the harness CLI not found. Or it couldn't finish: it had to stop partway for such a reason, or couldn't write the report or the `--junit` file | couldn't run: bad arguments or a missing path |
 
 A 2 is never a pass. `whitney run` validates everything first and exits 2 before any model call if validation fails. It also runs `kilo --version` (or `claude --version`) before the first sample, so a missing CLI is a 2 with a message rather than a run of errored samples, and the version goes into the report.
 
