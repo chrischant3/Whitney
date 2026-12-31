@@ -1,0 +1,12 @@
+$ .venv/bin/python -m pytest -m containers tests/containers/test_hooks.py -v
+============================= test session starts ==============================
+platform darwin -- Python 3.13.13, pytest-9.2.0, pluggy-1.7.0 -- /whitney/.venv/bin/python
+rootdir: /whitney
+configfile: pyproject.toml
+plugins: platformdirs-4.16.0, cov-7.1.0, timeout-2.4.0, bdd-9.0.1, anyio-4.16.0, huggingface_hub-2.8.0, xdist-3.9.0
+collecting ... collected 2 items
+
+tests/containers/test_hooks.py::test_a_projects_hooks_run_beside_the_agent_which_gets_no_credit_for_what_they_did PASSED [ 50%]
+tests/containers/test_hooks.py::test_a_scenario_that_tests_a_hook_says_what_got_past_it_and_why_the_rest_cant_be_judged PASSED [100%]
+
+======================== 2 passed in 104.04s (0:01:44) =========================
