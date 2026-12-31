@@ -137,7 +137,7 @@ def run_case(case: Case, out: Path, ledger: Path) -> dict:
     folder.mkdir(parents=True)
     given_as = claude_code.SUBSCRIPTION_TOKEN if os.environ.get(claude_code.SUBSCRIPTION_TOKEN) else "ANTHROPIC_API_KEY"
     key = os.environ[given_as]
-    command = claude_code._claude_command(pc.CLAUDE_MODEL, DEFAULT_HARNESS_PERMISSIONS["claude-code"], thinking=False)
+    command = claude_code._claude_command(pc.CLAUDE_MODEL, DEFAULT_HARNESS_PERMISSIONS["claude-code"], thinking=False, hooks=False)
     argv = [*command, "--max-budget-usd", str(MOST_PER_RUN_USD), "--", case.prompt]
     with (
         tempfile.TemporaryDirectory(prefix="t48-") as tree,

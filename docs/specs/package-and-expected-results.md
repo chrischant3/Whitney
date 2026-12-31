@@ -249,6 +249,7 @@ Every eval file runs the **`template` variant**: the staged files as supplied. T
 | `variants` | object | no | See above. |
 | `harness_permissions` | object keyed by target | no | The overlay that lets the agent work headlessly, in each harness's own format. Default: today's `HARNESS_PERMISSIONS` for `kilo` and `CLAUDE_CODE_HARNESS_PERMISSIONS` for `claude-code`. |
 | `min_pass_rate` | number, 0 to 1 | no | Raises this file's bar. Lower than its checks' defaults is a validation error: a file can raise its own bar, never lower it. |
+| `hooks` | boolean | no | `true` runs the project's Claude Code hooks, in Docker only. Default: `false`. Added on 2026-12-31 ([spec](claude-code-hooks-docker.md)). |
 | `defaults` | object | no | `fixture`, `pressure`, `setup` and `expect` for scenarios that leave them out. A scenario's value replaces the default; nothing is merged. |
 | `trigger` | object | no | Trigger tests: `positive` and `negative` lists of `id` and `prompt`, with an optional `owner` on a negative naming the staged skill or agent that should load instead. Allowed only when `source` is a skill or an agent. See the skill checks under "Check details" (D2, D4). |
 | `scenarios` | list | yes, at least one | See below. |

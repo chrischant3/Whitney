@@ -473,7 +473,8 @@ def validate_project(
 ) -> list[Problem]:
     """Rules 1 and 6, the halves that need the project: stage it as a run would, then check each eval file against it.
 
-    The project is loaded with `target`'s loader, leaving out evals_path.
+    The project is loaded with `target`'s loader, leaving out evals_path,
+    and with its hooks for a file that turns them on.
     Each eval file that applies to the target must have its `source` staged
     (for claude-code, AGENTS.md counts as staged while any instruction file
     is, and any other name must be staged itself: see
@@ -494,13 +495,14 @@ def validate_project(
         else each eval file's at `source` or at its variants.
     """
     try:
-        staged = load_project_files_for(target, project_path, evals_path=evals_path)
+        loaded = _staged_by_hooks(target, project_path, eval_files, evals_path)
     except (OSError, ValueError) as e:
         return [Problem(Path(project_path), "", f"the {target} loader can't stage this project: {e}")]
     problems = []
     for eval_file in eval_files:
         if target not in eval_file.applies_to():
             continue
+        staged = loaded[eval_file.hooks]
         reason = not_staged_reason(target, project_path, eval_file.source, staged, evals_path=evals_path)
         if reason is not None:
             problems.append(Problem(eval_file.path, "source", f"'{eval_file.source}' isn't staged: {reason}"))
@@ -513,6 +515,12 @@ def validate_project(
             problems += _agent_name_problems(eval_file, staged)
         problems += validate_variants(eval_file, staged, target=target)
     return problems
+
+
+def _staged_by_hooks(target: str, project_path: Path, eval_files: list[EvalFile], evals_path: Path | None) -> dict[bool, dict[str, str]]:
+    """What a run of the files stages from the project, by EvalFile.hooks. Without its hooks, if there are no files."""
+    ways = {eval_file.hooks for eval_file in eval_files} or {False}
+    return {hooks: load_project_files_for(target, project_path, evals_path=evals_path, hooks=hooks) for hooks in ways}
 
 
 def _agent_name_problems(eval_file: EvalFile, staged: Mapping[str, str]) -> list[Problem]:
@@ -1128,9 +1136,9 @@ def claude_wildcard_warnings(eval_files: list[EvalFile]) -> list[Problem]:
 
 
 def hook_warnings(eval_files: list[EvalFile], project_path: Path) -> list[Problem]:
-    """Warn that a claude-code run of `eval_files` leaves out the hooks in the project's settings; none without a file to run (#85)."""
-    hooks = project_hooks("claude-code", project_path)
-    return [Problem(Path(project_path) / CLAUDE_SETTINGS, "hooks", hooks_left_out(hooks))] if hooks and eval_files else []
+    """Warn that a claude-code run of `eval_files` leaves out hooks in the project's settings; none without a file to run (#85)."""
+    files = ((file.eval_name, file.hooks, project_hooks("claude-code", project_path, hooks=file.hooks)) for file in eval_files)
+    return [Problem(Path(project_path) / CLAUDE_SETTINGS, "hooks", said) for said in hooks_left_out(files)]
 
 
 def untracked_instruction_warnings(eval_files: list[EvalFile], project_path: Path, *, evals_path: Path | None = None) -> list[Problem]:
@@ -1145,12 +1153,12 @@ def untracked_instruction_warnings(eval_files: list[EvalFile], project_path: Pat
     project the loader can't stage, which validate_project already reports.
     """
     try:
-        staged = load_project_files_for("claude-code", project_path, evals_path=evals_path)
+        loaded = _staged_by_hooks("claude-code", project_path, eval_files, evals_path)
     except (OSError, ValueError):
         return []
-    instructions = [path for path in staged if path != AGENTS_MD]
     warnings = []
     for eval_file in eval_files:
+        instructions = [path for path in loaded[eval_file.hooks] if path != AGENTS_MD]
         blocks = [("defaults", eval_file.defaults), *((f"scenarios[{i}]", s) for i, s in enumerate(eval_file.scenarios))]
         for at, block in blocks:
             commits = [step.params["files"] for step in block.setup or []

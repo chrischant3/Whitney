@@ -179,7 +179,7 @@ def run_case(case: Case, out: Path) -> dict:
     """
     folder = out / case.id
     folder.mkdir(parents=True, exist_ok=True)
-    command = claude_code._claude_command(MODEL, PERMISSIONS, thinking=False)
+    command = claude_code._claude_command(MODEL, PERMISSIONS, thinking=False, hooks=False)
     argv = [*command, "--max-budget-usd", MAX_BUDGET_USD, "--", case.prompt]
     with staged_project({**BASE_FILES, **case.files}) as project:
         _init_repo(project)

@@ -99,6 +99,14 @@ def test_claude_runs_in_the_container_with_the_flags_a_local_run_uses(container)
     assert call["timeout"] == 300
 
 
+def test_claude_is_told_to_run_hooks_and_to_say_what_they_did_when_the_eval_turns_them_on(container):
+    run(claude_code(model=MODEL, harness_permissions={"allow": ["Bash"]}, execution="docker", api_key_env=None, hooks=True))
+
+    command = the_claude_run(container)["cmd"]
+    assert json.loads(command[command.index("--settings") + 1]) == {"permissions": {"allow": ["Bash"]}}
+    assert "--include-hook-events" in command
+
+
 def test_the_container_is_pointed_at_the_bridge_and_given_no_real_key(container, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-real-key-on-the-host")
 

@@ -25,6 +25,7 @@ from whitney.project_files import (
     OUTSIDE_IMPORT_REASON,
     REST_REASON,
     SECRET_IMPORT_REASON,
+    SETTINGS_REASONS,
     claude_code_instructions,
     files_not_staged,
     files_not_staged_reasons,
@@ -301,7 +302,7 @@ def test_an_imported_settings_file_with_hooks_is_never_staged(tmp_path):
     assert staged == {"CLAUDE.md": "@.claude/settings.json\n"}
     assert files_not_staged_reasons("claude-code", tmp_path) == {
         "CLAUDE.md: @.claude/settings.json": CONFIG_IMPORT_REASON,
-        ".claude/settings.json": REST_REASON,
+        ".claude/settings.json (hooks)": SETTINGS_REASONS["hooks"],
     }
 
 

@@ -51,9 +51,10 @@ from whitney.container import STARTED, VERSION_TIMEOUT, harness_version, run_har
 from whitney.docker_bridge import asking_to_think
 from whitney.docker_model import ANTHROPIC_TOKEN, answering_model
 from whitney.git_env import isolated_git_env
+from whitney.hooks import WHY_DOCKER, stepped_in
 from whitney.lines import split_lines
 from whitney.refusals import Rule, asked, expected
-from whitney.steady_folders import SteadyFolder, own_temp
+from whitney.steady_folders import SteadyFolder, local_sandbox, own_temp
 from whitney.version_managers import copy_global_versions, version_manager_env
 
 MODEL_PREFIX = "anthropic/"
@@ -94,6 +95,7 @@ def claude_code(
     thinking: bool = False,
     capture_texts: dict[str, str] | None = None,
     stays_in_project: bool = False,
+    hooks: bool = False,
 ) -> Agent:
     """Run `claude -p` once on the sample's prompt, in the project folder.
 
@@ -131,6 +133,8 @@ def claude_code(
         stays_in_project: refuse Claude Code's file tools every path outside the project (STAYS_IN_PROJECT),
             for a prompt from a downloaded dataset. An eval file's runs leave it out: what the
             project's own rules stop is what they measure.
+        hooks: run the hooks the project's settings hold, and with them those of its skills and, where the
+            project has no settings, its fixture's: Claude Code has one switch. Docker only: a hook is a command.
 
     Side effects: stores exit_code, the stream-json events, stderr,
     ended_early, permission_denials and api_key_source under RUN_STORE_KEY
@@ -148,9 +152,9 @@ def claude_code(
     Raises:
         ValueError: model isn't anthropic/<model>, execution is neither, or
             Docker mode is given SUBSCRIPTION_TOKEN or local_project_files (all at
-            construction); or, in local mode, api_key_env isn't set, or
-            stays_in_project is asked of a Claude Code too old for it (when
-            the run starts).
+            construction); or, when the run starts, hooks are asked for and it
+            isn't in a container; or, in local mode, api_key_env isn't set, or
+            stays_in_project is asked of a Claude Code too old for it.
     """
     if not model.startswith(MODEL_PREFIX):
         raise ValueError(f"the claude-code target runs Anthropic models: use --model anthropic/<model>, got {model!r}")
@@ -161,7 +165,7 @@ def claude_code(
     if execution == "docker" and local_project_files is not None:
         raise ValueError("files staged on the host can't be used in Docker mode, where the project is the container's")
     permissions = {**(harness_permissions or {}), **(STAYS_IN_PROJECT if stays_in_project else {})}
-    command = _claude_command(model.removeprefix(MODEL_PREFIX), permissions, thinking)
+    command = _claude_command(model.removeprefix(MODEL_PREFIX), permissions, thinking, hooks)
     asked_for = asked("claude-code", harness_permissions or {})
     told = f"--settings {json.dumps(capture.CLAUDE_CODE_THINKING)}"
     watch = capture.watch_for(capture_prompt, thinking, capture_texts, told, model)
@@ -176,6 +180,8 @@ def claude_code(
         return answering_model(asked_for, model, api_key_env, None)
 
     async def execute_in_docker(state: AgentState) -> AgentState:
+        if hooks and local_sandbox(sandbox()):
+            raise ValueError("hooks only run in Docker, and Inspect was told to use another sandbox: leave out --sandbox and INSPECT_EVAL_SANDBOX")
         # "inspect" is the bridge's own name for the eval's --model. Claude Code is told the model's real
         # name, as in a local run: a name it doesn't know makes it misprice the run (spike, 2026-11-11).
         # It gets the thinking and effort that Claude Code asks for, as in a local run too.
@@ -206,6 +212,8 @@ def claude_code(
         return bridge.state
 
     async def execute(state: AgentState) -> AgentState:
+        if hooks:
+            raise ValueError(f"hooks only run in Docker: {WHY_DOCKER}")
         key = os.environ.get(api_key_env)
         if not key:
             raise ValueError(f"{api_key_env} is not set; put it in .env or the environment")
@@ -265,9 +273,10 @@ def key_refused(key: str) -> bool:
     return False
 
 
-def _claude_command(model_id: str, harness_permissions: dict[str, list[str] | bool], thinking: bool) -> list[str]:
+def _claude_command(model_id: str, harness_permissions: dict[str, list[str] | bool], thinking: bool, hooks: bool) -> list[str]:
     # A skill or a fixture can bring hooks of its own, which run commands on this machine with the API key in reach.
-    settings = {"permissions": harness_permissions, "disableAllHooks": True, **(capture.CLAUDE_CODE_THINKING if thinking else {})}
+    off = {} if hooks else {"disableAllHooks": True}
+    settings = {"permissions": harness_permissions, **off, **(capture.CLAUDE_CODE_THINKING if thinking else {})}
     return [
         "claude", "-p",
         "--setting-sources", "project",
@@ -275,6 +284,7 @@ def _claude_command(model_id: str, harness_permissions: dict[str, list[str] | bo
         "--settings", json.dumps(settings),
         "--model", model_id,
         "--output-format", "stream-json", "--verbose",  # stream-json needs --verbose with -p
+        *(["--include-hook-events"] if hooks else []),  # or the stream doesn't say what a hook did
     ]  # fmt: skip
 
 
@@ -342,8 +352,11 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
     file's own deny rules, switched off (whitney.refusals). The file asked
     for that refusal, and the agent carries on without the skill, so the
     result is still the agent's. It stays in permission_denials.
+
+    ended_early is True as well if a hook of the project's stepped in
+    (whitney.hooks), so that no check credits the agent with the hook's work.
     """
-    init, results = {}, []
+    init, results, read = {}, [], []
     for line in split_lines(events):
         try:
             event = json.loads(line)
@@ -351,6 +364,7 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
             continue
         if not isinstance(event, dict):
             continue
+        read.append(event)
         if event.get("type") == "system" and event.get("subtype") == "init":
             init = event
         elif event.get("type") == "result":
@@ -361,7 +375,7 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
     # (tests/data/claude-code-events/invalid-key.jsonl).
     refused = any(r.get("api_error_status") == 401 for r in results)
     return {
-        "ended_early": not succeeded or any(not expected(asked_for, denial) for denial in denials),
+        "ended_early": not succeeded or stepped_in(read) or any(not expected(asked_for, denial) for denial in denials),
         "permission_denials": denials,
         "api_key_source": init.get("apiKeySource"),
         "final_text": results[-1].get("result") if results else None,

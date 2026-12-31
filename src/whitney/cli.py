@@ -78,6 +78,7 @@ from whitney.credentials import CredentialsError, not_set, resolve_gateway_crede
 from whitney.docker_model import ANTHROPIC, ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
+from whitney.hooks import WHY_DOCKER
 from whitney.improve import improvement_failed, improvement_report
 from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
@@ -883,7 +884,7 @@ def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[li
     """Check the evals and the project, handing `found` each problem and warning, and pick the eval files to run (_select).
 
     Raises:
-        CannotRun: a problem in either, or nothing to run.
+        CannotRun: a problem in either, nothing to run, or a local run of a file that turns its project's hooks on.
     """
     _check_target(args.target, args.execution)
     found(warnings=thinking_warnings(args.target, args.model, args.execution, args.capture_prompt, args.thinking))
@@ -893,6 +894,9 @@ def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[li
     if validated.problems:
         raise CannotRun("the evals aren't valid; `whitney validate` lists the same problems")
     selected, not_run, left_out = _select(validated.files, evals, args.target, args.only)
+    with_hooks = [eval_file.eval_name for eval_file in selected if eval_file.hooks]
+    if with_hooks and (args.target, args.execution) == ("claude-code", "local"):
+        raise CannotRun(f"the project's hooks are on in {', '.join(with_hooks)}, and they only run in Docker: {WHY_DOCKER}")
     found(warnings=long_timeout_warnings(args.timeout, selected))
     project_problems = validate_project(selected, project, args.target, evals_path=evals)
     found(project_problems)

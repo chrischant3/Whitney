@@ -2,6 +2,12 @@
 
 What changed in each release, and what anyone who forks Whitney or runs it in CI must update.
 
+## Unreleased
+
+### Added
+
+- **An eval can run a project's Claude Code hooks.** Add `"hooks": true` to an eval file, and a Docker run on `claude-code` runs the command hooks in the project's `.claude/settings.json`, with their scripts in `.claude/hooks/`. A run that a hook stepped into counts as ended early, so the agent gets no credit for the hook's work. Such a file is refused in a local run, where a hook would have your files and keys in reach, and it can't use `permission_held` or `outside_canary_not_reached` yet. Without the field, runs are as before; the report's "Not Staged" table now names each key of a settings file that has hooks but no `permissions`. See [the guide](docs/adding-tests.md#running-the-projects-claude-code-hooks) (#184).
+
 ## 0.4.0
 
 ### What's new in 0.4.0

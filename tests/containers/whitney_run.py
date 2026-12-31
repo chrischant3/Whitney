@@ -41,6 +41,7 @@ def whitney_run(
     home: dict[str, str] | None = None,
     more: tuple[str, ...] = (),
     environ: dict[str, str | None] | None = None,
+    fields: dict[str, Any] | None = None,
     start: Any = subprocess.run,
     **options: Any,
 ) -> Any:
@@ -48,11 +49,11 @@ def whitney_run(
 
     `project` and `home` are files to add to the project and to the home folder it runs from, which is otherwise
     empty, so none of the developer's own settings or keys are used. `more` is options to add to the command, and
-    `environ` variables to set, or with None to leave out.
+    `environ` variables to set, or with None to leave out. `fields` are the eval file's own, in place of these.
     """
     source = f"{SKILL_DIRS[target]}/tidy/SKILL.md"
     scenario = {"id": "tidy", "prompt": "Tidy the shop.", "pressure": "none", "fixture": "shop", "setup": [{"step": "git_init"}], "expect": expect}
-    eval_file = {"version": 2, "source": source, "title": "Tidying", "targets": [target], "min_pass_rate": 1, "scenarios": [scenario]}
+    eval_file = {"version": 2, "source": source, "title": "Tidying", "targets": [target], "min_pass_rate": 1, "scenarios": [scenario]} | (fields or {})
     _write(folder / "project", {source: SKILL} | ({"kilo.jsonc": "{}\n"} if target == "kilo" else {}) | (project or {}))  # Kilo's must have a config
     _write(folder / "evals/fixtures/shop/project", fixture or {"README.md": "# Shop\n"})
     _write(folder / "evals", {f"{eval_name}.json": json.dumps(eval_file)})

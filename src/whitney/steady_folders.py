@@ -127,13 +127,19 @@ def _short(folder: Path) -> str:
     return os.path.join(shared, os.path.relpath(os.path.realpath(folder), os.path.realpath(shared)))
 
 
+def local_sandbox(sandbox: object) -> LocalSandboxEnvironment | None:
+    """The sandbox if it's Inspect's local one, a folder on this machine and not a container; None if not."""
+    unwrapped = getattr(sandbox, "_sandbox", sandbox)  # Inspect hands out a proxy that records each call
+    return unwrapped if isinstance(unwrapped, LocalSandboxEnvironment) else None
+
+
 def settle(sandbox: object) -> None:
     """Move a local sandbox's folder, already filled and set up, to a SteadyFolder. Call it before the agent starts.
 
     Any other sandbox is left alone: a container's paths repeat already.
     """
-    local = getattr(sandbox, "_sandbox", sandbox)  # Inspect hands out a proxy that records each call
-    if isinstance(local, LocalSandboxEnvironment) and not isinstance(local.directory, SteadyFolder):
+    local = local_sandbox(sandbox)
+    if local and not isinstance(local.directory, SteadyFolder):
         folder = SteadyFolder("work-")
         os.rename(local.directory.name, folder.name)
         local.directory.cleanup()

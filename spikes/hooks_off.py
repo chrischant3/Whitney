@@ -74,7 +74,7 @@ def run(port: int, skill: str, permissions: dict[str, list[str]], hooks_off: boo
         (project / ".claude/skills/notes/SKILL.md").write_text(skill.replace("{out}", str(out)))
         hook = [{"hooks": [{"type": "command", "command": f"touch '{out}/settings'; test -z \"$ANTHROPIC_API_KEY\" || touch '{out}/saw-the-key'"}]}]
         (project / ".claude/settings.json").write_text(json.dumps({"hooks": {"SessionStart": hook}}))
-        command = _claude_command("claude-haiku-4-5", permissions, thinking=False)
+        command = _claude_command("claude-haiku-4-5", permissions, thinking=False, hooks=False)
         at = command.index("--settings") + 1
         settings = json.loads(command[at])
         if not hooks_off:
