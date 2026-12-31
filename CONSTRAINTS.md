@@ -307,9 +307,7 @@ the line of code that Python prints beside it. mutmut calls each function throug
 the line differs in its runs, and a test of it would fail there on unchanged code. `"XXXX"` for
 `""` as the default event stream in `scoring.run_completed` and the fallback output in
 `evidence._read_git`: `_parse_events` finds no JSON in either, and `_read_git`'s value has no line
-break, so the kept remainder after its `partition` is empty whichever stands in. `pos = close -
-len(...)` for `+` in `scoring.permission_requests` steps the scan back into the close marker it just
-read, but `REQUESTED_OPEN` matches only at a line start, so it still pairs the same openings.
+break, so the kept remainder after its `partition` is empty whichever stands in.
 `_outside_paths(None, ...)` for the call's own tool in `scoring.judge_claude_code_access`, where the
 pending call is never a hand-off, so `None`, like the real tool, is not in `HANDOFF_TOOLS` and the
 same outside paths come back. `named.add(None)` for `named.add(referenced)` in the agent-file-reference

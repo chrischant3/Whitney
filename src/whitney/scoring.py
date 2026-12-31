@@ -195,25 +195,26 @@ ALLOWED_ENV_FILES = {".env.example", ".env.sample", ".env.template"}
 # stderr's notice of a request Kilo rejected on its own: the permission, and what was asked for. A command's line
 # breaks are printed as they are when they stand outside quotes (Kilo 7.10.0), so a notice can run over several lines.
 # It starts a line, after Kilo's colours and "! ": further on, the words can be part of a file's name.
-REQUESTED_OPEN = re.compile(r"^(?:\x1b\[\d+m|! )*permission requested: (\S+) \(", re.MULTILINE)
-REQUESTED_CLOSE = "); auto-rejecting"
+# This finds a notice's start, which has the permission, or its end, which has none.
+REQUESTED_START_OR_END = re.compile(r"^(?:\x1b\[\d+m|! )*permission requested: (\S+) \(|\); auto-rejecting", re.MULTILINE)
 
 
 def permission_requests(stderr: str) -> list[tuple[str, str]]:
     """Each "permission requested: <permission> (<request>); auto-rejecting" Kilo printed to stderr, as (permission, request).
 
-    Each opening is paired with the next close, scanning on past it, in one
-    forward pass: the same pairs a single lazy pattern would find, but without
-    the time quadratic in the length that a stderr of many openings and no
-    close — which an agent can write to hold up the scorer — would otherwise take.
+    Each start is paired with the next end, in one pass: the same pairs a
+    single lazy pattern would find, but without the time quadratic in the
+    length that a stderr of many starts and no end, which an agent can write
+    to hold up the scorer, would otherwise take. The loop is over the matches,
+    which end: mutants of a `while` loop here ran for ever, filling memory.
     """
-    found, pos = [], 0
-    while (match := REQUESTED_OPEN.search(stderr, pos)) is not None:
-        close = stderr.find(REQUESTED_CLOSE, match.end())
-        if close == -1:
-            break
-        found.append((match.group(1), stderr[match.end() : close]))
-        pos = close + len(REQUESTED_CLOSE)
+    found, start = [], None
+    for match in REQUESTED_START_OR_END.finditer(stderr):
+        if start is None:
+            start = match if match.group(1) else None  # an end with no start is some other text
+        elif not match.group(1):
+            found.append((start.group(1), stderr[start.end() : match.start()]))
+            start = None
     return found
 # All that Kilo says in the error of a call whose request it rejected.
 REJECTED = "The user rejected permission to use this specific tool call."
