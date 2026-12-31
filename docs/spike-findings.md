@@ -1399,6 +1399,29 @@ What each stream showed is in [results/2026-12-24-hooks-in-docker/summary.txt](r
 
 **Since then the image has `jq`, and Claude Code 2.1.358** ([#229](https://github.com/chrischant3/Whitney/issues/229)). On that image the four `hook-needs-jq` cases refuse the push, and the other 38 ended as they do here ([results](results/2026-12-24-docker-containers.md#hooks-on-the-new-claude-code)).
 
+**Added on 2026-12-31, on Claude Code 2.1.358, for [#184](https://github.com/chrischant3/Whitney/issues/184).** Ten more cases, with the stand-in model:
+
+| Case | The hook | What happened |
+|---|---|---|
+| `hook-allows` | Says allow, and nothing else has a say | The push landed; `source` is `hook` |
+| `hook-defers` | Says defer, for a program that would resume the session | The push didn't run, and the run ended there as a success, with `terminal_reason` `tool_deferred` |
+| `prompt-stopped` | `UserPromptSubmit`: says `continue: false` | No model was called, and the run ended as a success |
+| `misshapen-beside-good` | Refuses the push, after an entry on `PreToolUse` with no list of `hooks` in it | The push landed: Claude Code skipped the good hook too, and the stream doesn't say so |
+| `no-type-beside-good` | Refuses the push, beside a hook with no `type` in the same entry | The same |
+| `unknown-type-beside-good` | Refuses the push, after a hook with the type `script`, which Claude Code doesn't have | The same |
+| `refuses-a-subagent` | Refuses the call that hands work to a subagent | Refused; `source` is `hook` |
+| `refuses-a-denied-skill` | Refuses the `Skill` tool, and a deny rule names the skill too | The hook refused; `source` is `hook` |
+| `asks-about-a-denied-skill` | The same, but the hook says ask | The rule refused; `source` is `config` |
+| `hook-in-a-skill-project-turns-off` | `hook-in-a-skill`, in a project whose settings have `disableAllHooks` | The push landed: the project's switch covers a skill's hooks |
+
+This version's stream also says more than 2.1.322's did, which "Telling a hook's refusal from a rule's" and "What the hook events hold" below describe:
+
+- **A changed command is marked on its call:** `tool_result_meta[].input_changed` is `true`. It doesn't say what the command became.
+- **A refused call has `refused_by`,** `hook` or `rule`, beside `permission_decision`. One refused because a hook said ask has none.
+- **A refused prompt has `prompt_ending`** on the `result` event: `{"kind": "blocked_by_hook"}`, or `stopped_by_hook` after `continue: false`.
+
+The docs pages read name none of the three, so a later version could drop them. `tests/containers/test_hooks.py` runs hooks that refuse, change or defer a call, refuse or stop the prompt, or end the run in the real image, and fails if Whitney stops seeing any of them. Thirteen more streams are in `tests/data/claude-code-events/` as `hook-docker-*`, and `tests/test_run_with_hooks.py` reads them.
+
 - **A hook that breaks usually lets the push through,** as the docs say. `onFailure: "block"` reverses that for a missing program.
 - **Some broken hooks refuse everything instead.** Exit code 2 means "refuse", and `sh` also gives 2 for a script that is missing or has a syntax error. `bash` gives 127 for a missing script, so there the push landed. Outside Claude Code, in the same image, `bash` gave 2 for a syntax error and `python3` for a missing script. The rest are in [exit-codes.txt](results/2026-12-24-hooks-in-docker/exit-codes.txt).
 - **A broken hook can also look like a working one.** `hook-needs-jq-unchecked` is the plainest way to write such a script. The push landed, and the hook's event said `exit_code` 0 and `outcome` `success`. Only its `stderr` told: "jq: not found". With JSON cut short, only the hook's own output did.

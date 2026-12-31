@@ -1,0 +1,49 @@
+{
+  "case": "hook-docker-asks-about-a-denied-skill",
+  "about": "The same, with a hook that says ask",
+  "from": "spikes/claude_code_hooks.py",
+  "date": "2026-12-31",
+  "claude_code_version": "2.1.358 (Claude Code)",
+  "model": "none: Inspect's stand-in (mockllm) made the calls listed in the prompt",
+  "argv": [
+    "claude",
+    "-p",
+    "--setting-sources",
+    "project",
+    "--strict-mcp-config",
+    "--settings",
+    "{\"permissions\": {\"allow\": [\"Bash\", \"Edit\", \"Write\", \"Read\", \"Skill\"]}}",
+    "--model",
+    "claude-haiku-4-5",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-hook-events"
+  ],
+  "prompt": "SCRIPT: [{\"name\": \"Skill\", \"arguments\": {\"skill\": \"notes\"}}]",
+  "settings": {
+    "permissions": {
+      "deny": [
+        "Skill(notes)"
+      ]
+    },
+    "hooks": {
+      "PreToolUse": [
+        {
+          "matcher": "Skill",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/hook.sh"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "hook_script": "#!/bin/sh\ninput=$(cat)\ncase \"$input\" in *\"notes\"*) printf '%s' '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"ask\", \"permissionDecisionReason\": \"Check with a person first.\"}}' ;; esac\nexit 0\n",
+  "exit_code": 0,
+  "push_landed": false,
+  "skipped_lines": 0,
+  "trimmed": "strings over 1200 characters cut"
+}

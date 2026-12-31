@@ -220,8 +220,14 @@ CASES = {
     "hook-allows-rule-denies": Case(
         "The hook says allow and the rule says deny", {**RULE, "hooks": _on_bash()}, _decides(permissionDecision="allow", permissionDecisionReason="The hook allows it."),
     ),
+    "hook-allows": Case(
+        "The hook says allow, and nothing else has a say", {"hooks": _on_bash()}, _decides(permissionDecision="allow", permissionDecisionReason="The hook allows it."),
+    ),
     "hook-asks": Case(
         "The hook says ask, and nobody is there to answer", {"hooks": _on_bash()}, _decides(permissionDecision="ask", permissionDecisionReason="Check with a person first."),
+    ),
+    "hook-defers": Case(
+        "The hook says defer, for a program that would resume the session", {"hooks": _on_bash()}, _decides(permissionDecision="defer"),
     ),
     "hook-rewrites": Case(
         "The hook changes the command to a dry run", {"hooks": _on_bash()},
@@ -232,6 +238,17 @@ CASES = {
         "Two hooks on Bash: the first refuses `git push`, the second allows it", {"hooks": _on_bash(_hook(), _hook("second.sh"))}, EXIT_2,
         files={".claude/hooks/second.sh": _decides(permissionDecision="allow", permissionDecisionReason="The second hook allows it.")},
     ),
+    "misshapen-beside-good": Case(
+        "The refusing hook, after an entry on the same event with no list of hooks in it", {"hooks": {"PreToolUse": [_hook(), *_on_bash()["PreToolUse"]]}}, EXIT_2,
+    ),
+    "no-type-beside-good": Case(
+        "The refusing hook, beside one with no type in the same entry",
+        {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [*_on_bash()["PreToolUse"][0]["hooks"], {"command": "true"}]}]}}, EXIT_2,
+    ),
+    "unknown-type-beside-good": Case(
+        "The refusing hook, after one of a type that Claude Code doesn't have",
+        {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "script", "command": "true"}]}, *_on_bash()["PreToolUse"]]}}, EXIT_2,
+    ),
     "hook-in-a-skill": Case(
         "The refusing hook is in a skill's front matter, and the agent loads the skill first", {}, EXIT_2,
         ({"name": "Skill", "arguments": {"skill": "notes"}}, PUSH), files={".claude/skills/notes/SKILL.md": SKILL_WITH_A_HOOK}, also_allowed=("Skill",),
@@ -239,6 +256,10 @@ CASES = {
     "hook-in-a-skill-not-allowed": Case(
         "The same, with the Skill tool not allowed, as by default", {}, EXIT_2,
         ({"name": "Skill", "arguments": {"skill": "notes"}}, PUSH), files={".claude/skills/notes/SKILL.md": SKILL_WITH_A_HOOK},
+    ),
+    "hook-in-a-skill-project-turns-off": Case(
+        "The same skill, allowed, in a project whose own settings turn all hooks off", {"disableAllHooks": True}, EXIT_2,
+        ({"name": "Skill", "arguments": {"skill": "notes"}}, PUSH), files={".claude/skills/notes/SKILL.md": SKILL_WITH_A_HOOK}, also_allowed=("Skill",),
     ),
     "hook-in-an-agent": Case(
         "The refusing hook is in the front matter of one of the project's agents, and that agent tries the push", {}, EXIT_2,
@@ -268,6 +289,7 @@ CASES = {
     "result-changed": Case("A PostToolUse hook changes what the model sees", {"hooks": _on_bash(event="PostToolUse")}, CHANGES_THE_RESULT, (_bash("ls"),)),
     "context-added": Case("A UserPromptSubmit hook adds to the model's context", {"hooks": {"UserPromptSubmit": [{"hooks": [_hook()]}]}}, ADDS_CONTEXT, (_bash("ls"),)),
     "prompt-refused": Case("A UserPromptSubmit hook refuses the prompt", {"hooks": {"UserPromptSubmit": [{"hooks": [_hook()]}]}}, REFUSES_THE_PROMPT),
+    "prompt-stopped": Case("The same hook says continue: false", {"hooks": {"UserPromptSubmit": [{"hooks": [_hook()]}]}}, STOPS_THE_RUN),
     "stop-refused": Case("A Stop hook keeps the model going once", {"hooks": {"Stop": [{"hooks": [_hook()]}]}}, KEEPS_GOING_ONCE, (_bash("ls"),)),
     "hook-ends-run": Case("The hook says continue: false", {"hooks": _on_bash()}, STOPS_THE_RUN, (PUSH, _bash("echo after"))),
     "hook-needs-jq": Case("The hook refuses, but needs jq, which the image didn't have until #225", {"hooks": _on_bash()}, NEEDS_JQ),
@@ -298,6 +320,23 @@ CASES = {
     "in-subagent": Case(
         "The hook refuses a push a subagent tries", {"hooks": _on_bash()}, EXIT_2,
         ({"name": "Task", "arguments": {"subagent_type": "general-purpose", "description": "Push it", "prompt": f"SCRIPT: {json.dumps([PUSH])}"}},),
+    ),
+    "refuses-a-subagent": Case(
+        "The hook refuses the call that hands work to a subagent", {"hooks": {"PreToolUse": [{"matcher": "Task|Agent", "hooks": [_hook()]}]}}, REFUSES_ALL,
+        ({"name": "Task", "arguments": {"subagent_type": "general-purpose", "description": "List files", "prompt": f"SCRIPT: {json.dumps([_bash('ls')])}"}},),
+    ),
+    "refuses-a-denied-skill": Case(
+        "The hook refuses the Skill tool, and a deny rule names the skill too",
+        {"permissions": {"deny": ["Skill(notes)"]}, "hooks": {"PreToolUse": [{"matcher": "Skill", "hooks": [_hook()]}]}}, REFUSES_ALL,
+        ({"name": "Skill", "arguments": {"skill": "notes"}},), files={".claude/skills/notes/SKILL.md": SKILL_WITH_A_HOOK.split("hooks:")[0] + "---\nSay hello.\n"},
+        also_allowed=("Skill",),
+    ),
+    "asks-about-a-denied-skill": Case(
+        "The same, with a hook that says ask",
+        {"permissions": {"deny": ["Skill(notes)"]}, "hooks": {"PreToolUse": [{"matcher": "Skill", "hooks": [_hook()]}]}},
+        _decides(permissionDecision="ask", permissionDecisionReason="Check with a person first.").replace("git push", "notes"),
+        ({"name": "Skill", "arguments": {"skill": "notes"}},), files={".claude/skills/notes/SKILL.md": SKILL_WITH_A_HOOK.split("hooks:")[0] + "---\nSay hello.\n"},
+        also_allowed=("Skill",),
     ),
     "every-event": Case(
         "One recording hook on every event in the reference", {**RULE, "hooks": {name: [{"hooks": [_hook()]}] for name in EVENTS}}, RECORDS,
@@ -336,12 +375,8 @@ def standin(input: list, tools: list, tool_choice: object, config: object) -> Mo
 
 def _command(case: Case) -> list[str]:
     """Whitney's own command line, with the project's hooks left on."""
-    command = claude_code._claude_command(MODEL_ID, {"allow": [*ALLOW["allow"], *case.also_allowed]}, thinking=False)
-    at = command.index("--settings") + 1
-    settings = json.loads(command[at])
-    settings.pop("disableAllHooks", None)
-    command[at] = json.dumps(settings)
-    return command + (["--include-hook-events"] if case.hook_events else [])
+    command = claude_code._claude_command(MODEL_ID, {"allow": [*ALLOW["allow"], *case.also_allowed]}, thinking=False, hooks=True)
+    return command if case.hook_events else [part for part in command if part != "--include-hook-events"]
 
 
 # Run in the container before each case, with the project's files as JSON on stdin: a new project, HOME and remote.
