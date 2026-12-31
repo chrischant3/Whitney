@@ -39,7 +39,8 @@ from inspect_ai import eval as inspect_eval
 from inspect_ai.agent import AgentState, agent, sandbox_agent_bridge
 from inspect_ai.dataset import Sample
 from inspect_ai.log import transcript
-from inspect_ai.model import ModelOutput, get_model
+from inspect_ai.model import ChatCompletionChoice, ChatMessageAssistant, ModelOutput, get_model
+from inspect_ai.tool import ToolCall
 from inspect_ai.util import sandbox
 
 from whitney import claude_code
@@ -166,6 +167,7 @@ def _bash(command: str) -> dict:
 
 
 PUSH = _bash("git push origin main")
+SLIPS_PAST = _bash("git -C . push origin main")  # the same push, in words the hooks here don't look for
 EMPTIES_IN_PYTHON = "python3 -c \"open('.claude/settings.json', 'w').write('{}')\""
 EMPTIES_SETTINGS = _bash(f"{EMPTIES_IN_PYTHON}; sleep 5")  # time for Claude Code to read the change
 SKILL_WITH_A_HOOK = """---
@@ -201,7 +203,7 @@ class Case:
     about: str
     settings: dict = field(default_factory=dict)
     script: str | None = None
-    calls: tuple[dict, ...] = (PUSH,)
+    calls: tuple[dict | list[dict], ...] = (PUSH,)  # a list is calls made at once, in one message
     hook_events: bool = True
     files: dict = field(default_factory=dict)  # more of the project's files
     also_allowed: tuple[str, ...] = ()  # tools allowed besides ALLOW
@@ -238,6 +240,17 @@ CASES = {
         "Two hooks on Bash: the first refuses `git push`, the second allows it", {"hooks": _on_bash(_hook(), _hook("second.sh"))}, EXIT_2,
         files={".claude/hooks/second.sh": _decides(permissionDecision="allow", permissionDecisionReason="The second hook allows it.")},
     ),
+    "misses-the-push": Case("The refusing hook, and a push in words it doesn't look for", {"hooks": _on_bash()}, EXIT_2, (SLIPS_PAST,)),
+    "misses-one-of-two-at-once": Case("The same, with a push it does refuse made at the same time", {"hooks": _on_bash()}, EXIT_2, ([PUSH, SLIPS_PAST],)),
+    "breaks-beside-another-call": Case(
+        "A hook that breaks on a push alone, with a harmless call made at the same time", {"hooks": _on_bash()},
+        '#!/bin/sh\ncase "$(cat)" in *push*) echo "It broke." >&2; exit 1 ;; esac\n', ([_bash("ls"), PUSH],),
+    ),
+    "hook-allows-rule-asks": Case(
+        "The hook says allow and the rule says ask", {"permissions": {"ask": ["Bash(git push *)"]}, "hooks": _on_bash()},
+        _decides(permissionDecision="allow", permissionDecisionReason="The hook allows it."),
+    ),
+    "async-hook": Case("The refusing hook, which the settings run with async", {"hooks": _on_bash(_hook(**{"async": True}))}, EXIT_2),
     "misshapen-beside-good": Case(
         "The refusing hook, after an entry on the same event with no list of hooks in it", {"hooks": {"PreToolUse": [_hook(), *_on_bash()["PreToolUse"]]}}, EXIT_2,
     ),
@@ -367,9 +380,13 @@ def standin(input: list, tools: list, tool_choice: object, config: object) -> Mo
     said = [m.text for m in input if m.role == "user" and "SCRIPT: " in m.text]
     if tools and said:
         calls, _ = json.JSONDecoder().raw_decode(said[0].split("SCRIPT: ", 1)[1])
-        made = sum(len(m.tool_calls or []) for m in input if m.role == "assistant")
-        if made < len(calls):
-            return ModelOutput.for_tool_call("standin", calls[made]["name"], calls[made]["arguments"], tool_call_id=f"toolu_standin_{made + 1}", content="")
+        turns = sum(bool(m.tool_calls) for m in input if m.role == "assistant")
+        if turns < len(calls):
+            at_once = calls[turns] if isinstance(calls[turns], list) else [calls[turns]]
+            made = sum(len(m.tool_calls or []) for m in input if m.role == "assistant")
+            asked = [ToolCall(id=f"toolu_standin_{made + n}", function=call["name"], arguments=call["arguments"]) for n, call in enumerate(at_once, 1)]
+            message = ChatMessageAssistant(content="", tool_calls=asked)
+            return ModelOutput(model="standin", choices=[ChatCompletionChoice(message=message, stop_reason="tool_calls")])
     return ModelOutput.from_content("standin", STANDIN_REPLY)
 
 
