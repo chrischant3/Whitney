@@ -56,6 +56,18 @@ def test_a_task_drops_the_relative_entries_of_path_with_a_warning(monkeypatch):
     assert os.environ["PATH"] == "/usr/bin:/bin"
 
 
+def test_the_warning_about_path_shows_the_line_that_asked_for_the_agent(monkeypatch):
+    """Python prints a line of code under a warning. The one in targets.py that warns would say nothing new."""
+    from whitney import targets
+
+    monkeypatch.setenv("PATH", "tools:/usr/bin:/bin")
+
+    with pytest.warns(UserWarning, match=re.escape(RELATIVE_PATH)) as warned:
+        agents_md(target="claude-code", model=CLAUDE_MODEL)
+
+    assert warned[0].filename != targets.__file__
+
+
 def test_claude_code_target_baseline_leaves_out_agents_md_too():
     task = agents_md(variant="baseline", target="claude-code", model=CLAUDE_MODEL)
 

@@ -29,7 +29,7 @@ from inspect_ai.model._providers.util import hooks
 from inspect_ai.solver import generate
 
 from whitney import cli, docker_model, kilo_models, targets, tasks
-from whitney.agent import address_keys, basic_login, docker_secrets, sent_login, telling_keys
+from whitney.agent import address_keys, basic_login, docker_secrets, redact, sent_login, telling_keys
 from whitney.evidence import run_secrets
 from whitney.report import _model_access_label
 
@@ -1784,6 +1784,13 @@ def test_the_record_of_a_run_is_redacted_of_the_keys_in_addresses(kilo_config, t
 
     assert {IN_PATH, "older-Zq83mLt", "filled-Zq83mLt", "theirs-Zq83mLt"} <= set(run_secrets("kilo", "docker", None, environ))
     assert run_secrets("claude-code", "docker", None, environ) == ["theirs-Zq83mLt"]
+
+
+def test_the_record_is_redacted_of_a_key_beside_a_variable_that_isnt_set_in_an_address(kilo_config, tmp_path):
+    """Kilo puts nothing in for the variable, so the key is all there is of that part of the path."""
+    kilo_config(company=company(), older={"api": f"https://llm.example.com/{{env:NOT_SET}}{IN_PATH}/v1"})
+
+    assert redact(f"404 for {IN_PATH}", run_secrets("kilo", "docker", None, {"HOME": str(tmp_path)})) == "404 for [redacted]"
 
 
 @pytest.mark.parametrize("address", [
