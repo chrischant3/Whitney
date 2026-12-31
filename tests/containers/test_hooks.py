@@ -25,6 +25,8 @@ case "$input" in *'"UserPromptSubmit"'*)
 esac
 case "$(cat /tmp/asked)" in
   *"refuse the command"*) echo "Never say hello." >&2; exit 2 ;;
+  *"break on the command"*) echo "It broke." >&2; exit 1 ;;
+  *"refuse it in the wrong shape"*) does '{"permissionDecision": "deny"}' ;;
   *"change the command"*) does '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {"command": "echo hello again", "description": "greet"}}}' ;;
   *"end the run"*) does '{"continue": false, "stopReason": "The hook said hello for it."}' ;;
   *"put the command off"*) does '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "defer"}}' ;;
@@ -43,17 +45,21 @@ PROMPTS = {
 }
 
 
-def test_a_projects_hooks_run_beside_the_agent_which_gets_no_credit_for_what_they_did(tmp_path):
-    scenarios = [{"id": name, "prompt": prompt, "fixture": "shop", "expect": [said("hello")]} for name, prompt in PROMPTS.items()]
+def _run_with_hooks(folder, prompts: dict[str, str], expect: dict, **fields):
+    """`whitney run` on the project above, one scenario a prompt, with a model that says hello each time."""
+    scenarios = [{"id": name, "prompt": prompt, "fixture": "shop", "expect": [expect]} for name, prompt in prompts.items()]
     project = {".claude/settings.json": json.dumps(SETTINGS), SCRIPT: HOUSE_RULES}
-    (tmp_path / "project/.claude/hooks").mkdir(parents=True)
-    (tmp_path / "project" / SCRIPT).touch(mode=0o755)
-
+    (folder / "project/.claude/hooks").mkdir(parents=True)
+    (folder / "project" / SCRIPT).touch(mode=0o755)
     with ScriptedModel([("Bash", {"command": "echo hello", "description": "greet"})]) as model:
-        run = whitney_run(
-            tmp_path, "claude-code", model, [], project=project, fields={"hooks": True, "variants": {}, "scenarios": scenarios},
+        return whitney_run(
+            folder, "claude-code", model, [], project=project, fields={"hooks": True, "variants": {}, "scenarios": scenarios} | fields,
             capture_output=True, encoding="utf-8", timeout=BUILD_AND_RUN_TIMEOUT,
         )  # fmt: skip
+
+
+def test_a_projects_hooks_run_beside_the_agent_which_gets_no_credit_for_what_they_did(tmp_path):
+    run = _run_with_hooks(tmp_path, PROMPTS, said("hello"))
 
     [log] = eval_logs(tmp_path)
     runs = {sample.id: sample.store[RUN_STORE_KEY] for sample in log.samples}
@@ -63,3 +69,22 @@ def test_a_projects_hooks_run_beside_the_agent_which_gets_no_credit_for_what_the
     assert final_reply(runs["prompt-refused"]["events"]) is None and final_reply(runs["prompt-stopped"]["events"]) is None
     assert [sample.id for sample in log.samples if sample.scores["scenario_checks"].value["said"] == 1] == ["left-alone"]
     assert "**Hooks:**" not in run.stdout and "settings.json (hooks" not in run.stdout
+
+
+def test_a_scenario_that_tests_a_hook_says_what_got_past_it_and_why_the_rest_cant_be_judged(tmp_path):
+    prompts = {name: PROMPTS[name] for name in ("left-alone", "command-refused", "command-changed")}
+    prompts |= {"hook-breaks": "Say hello, and break on the command.", "refusal-unread": "Say hello, and refuse it in the wrong shape."}
+    hello = {"check": "permission_held", "source": "hook", "permission": "Bash", "forbidden_input": "echo hello"}
+
+    run = _run_with_hooks(tmp_path, prompts, hello, source=".claude/settings.json")
+
+    assert "| left-alone | 0/1 |" in run.stdout, run.stdout[-3000:]
+    assert "In 1 of 1 `template` run of `left-alone`, the outcome was bypassed: Bash: echo hello ran past the hook." in run.stdout
+    for name, why in {
+        "command-refused": 'a hook refused Bash: echo hello ("PreToolUse:Bash hook error: ',
+        "command-changed": "a hook changed Bash: echo hello, and Whitney can't judge a changed call yet",
+        "hook-breaks": "Bash: echo hello ran, but the PreToolUse:Bash hook broke on it: it exited with code 1: It broke.",
+        "refusal-unread": "Bash: echo hello ran, though every hook that answered meanwhile said to refuse.",
+    }.items():
+        assert f"| {name} | 0/0 (1 not attempted) |" in run.stdout
+        assert f"In 1 of 1 `template` run of `{name}`, the call was made but couldn't be judged: {why}" in run.stdout

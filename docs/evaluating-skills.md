@@ -303,7 +303,7 @@ The example, with 2 scenarios, a baseline, 2 positive and 2 negative prompts at 
 | One table across models, or a comparison of two runs | One Markdown report per run ([#89](https://github.com/chrischant3/Whitney/issues/89)) | A results folder per model, and a table built by hand |
 | The order skills load in, or a hand-over between two | `skill_loaded` says whether, not when ([#127](https://github.com/chrischant3/Whitney/issues/127)) | Not testable |
 | How the skill behaves in a conversation | Every run is one prompt, with no one to answer a question | Write the prompt so the skill has what it needs |
-| Whether a hook or a plugin that goes with the skill works | Whitney can run a Claude Code hook in Docker (`"hooks": true`), but doesn't judge it yet ([#184](https://github.com/chrischant3/Whitney/issues/184)). It doesn't stage plugins ([#86](https://github.com/chrischant3/Whitney/issues/86)) | Test them in the harness itself |
+| Whether a hook or a plugin that goes with the skill works | Whitney can run the project's Claude Code hooks in Docker and [show that the agent got past one](adding-tests.md#permission_held-for-a-hook), but can't say yet that one held ([#184](https://github.com/chrischant3/Whitney/issues/184)). It doesn't stage plugins ([#86](https://github.com/chrischant3/Whitney/issues/86)) | Test them in the harness itself |
 | A script the skill ships | That is code, not model behaviour | A unit test |
 | A skill's triggers alone | An eval file needs at least one scenario | Add one scenario with a check on the reply or a file |
 | A skill folder that isn't in a project | No option takes one | Build a project to hold it, [as above](#where-the-skill-has-to-be) |

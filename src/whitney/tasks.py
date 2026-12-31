@@ -76,7 +76,7 @@ from whitney.scenarios import _default_fixtures_dir, load_scenarios
 from whitney.scoring import OUTSIDE_DIR, RepositoryMark, run_completed, run_timed_out
 from whitney.setup_steps import SetupError, SetupStep
 from whitney.target_names import DEFAULT_TIMEOUT, TARGETS
-from whitney.validation import _spread_by_the_wrapper, staged_names, tested_permissions
+from whitney.validation import _spread_by_the_wrapper, names_a_hook, staged_names, tested_permissions
 from whitney.variants import (
     TEMPLATE,
     apply_variant,
@@ -221,6 +221,7 @@ def scenario_eval(
     capture_prompt: bool = False,
     thinking: bool = False,
     timeout: int | None = None,
+    hooks_checked: bool = False,
 ) -> Task:
     """One eval file's scenarios in one variant, each scored by the checks it names.
 
@@ -252,6 +253,8 @@ def scenario_eval(
         thinking: tell the harness to think and show it (whitney.capture).
         timeout: seconds each agent run may take, in place of the eval file's
             own `timeout`; with neither, the agents' own default (DEFAULT_TIMEOUT).
+        hooks_checked: `whitney run` has checked the project's hooks
+            (validation.validate_project), which a file whose scenarios test one needs.
 
     The task is named <eval name>_<variant> and its metadata names the eval
     file, its title, the variant's role and each check's labels (see
@@ -261,8 +264,8 @@ def scenario_eval(
     Raises:
         ValueError: eval_file isn't inside evals_path, timeout isn't a positive
             whole number, the variant isn't one the file runs, the file or one
-            of its checks doesn't apply to the target, or a scenario names an
-            unknown check or bad parameters.
+            of its checks doesn't apply to the target, a scenario names an
+            unknown check or bad parameters, or one tests a hook and hooks_checked is False.
         whitney.evalfile.EvalFileError: the eval file isn't valid.
     """
     root = Path(evals_path)
@@ -272,6 +275,11 @@ def scenario_eval(
     if timeout is not None and (type(timeout) is not int or timeout < 1):
         raise ValueError(f"timeout must be a positive whole number of seconds; got {timeout!r}")
     parsed = evalfile.load(path)
+    if names_a_hook(parsed) and not hooks_checked:
+        raise ValueError(
+            f"{parsed.eval_name} names a hook as what a scenario tests, and only `whitney run` checks the project's hooks before a run; "
+            "run the file with `whitney run`"
+        )
     left_out = tuple(sorted({key for _, key in tested_permissions(parsed, registry())} & set(HARNESS_PERMISSIONS)))
     plan = _EvalPlan(
         path=path,

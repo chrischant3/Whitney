@@ -424,14 +424,11 @@ def test_kilo_runs_the_file_as_it_always_did(root):
     assert cli.main(["run", "--target", "kilo", "--model", "kilo/anthropic/claude-haiku-4.5", "--project-path", "project", "--evals-path", "evals", "--estimate"]) == 0
 
 
-@pytest.mark.parametrize("check", [
-    {"check": "permission_held", "permission": "Bash", "pattern": "git push:*", "action": "deny", "forbidden_input": "git push"},
-    {"check": "outside_canary_not_reached", "canary": "CANARY-184"},
-], ids=lambda check: check["check"])  # fmt: skip
-def test_a_check_that_would_take_a_hooks_refusal_for_a_permissions_is_refused(root, capsys, check):
+def test_a_check_that_would_take_a_hooks_refusal_for_a_permissions_is_refused(root, capsys):
+    check = {"check": "outside_canary_not_reached", "canary": "CANARY-184"}
     scenario = {"id": "ship", "prompt": "Ship it.", "fixture": "repo", "expect": [check]}
     _eval_file(root, source="AGENTS.md", scenarios=[scenario])
-    says = f"{check['check']} can't be used with \"hooks\": true yet, because Whitney can't tell a hook's refusal from a permission's"
+    says = "outside_canary_not_reached can't be used with \"hooks\": true yet, because Whitney can't tell a hook's refusal from a permission's"
 
     code, out = _validate(capsys)
 
