@@ -9,12 +9,14 @@ import io
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
+from conftest import write_script
 from deletes import remove_tree
 from whitney import watch
 from whitney.watch import Rule, WatchError, Watcher
@@ -300,6 +302,16 @@ def test_git_runs_without_inherited_git_variables(project, monkeypatch, tmp_path
     git(other, "init", "-q")
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     assert len(watch.Repo(project).commits()) == 1
+
+
+def test_watching_never_runs_a_git_that_is_in_the_project(project, monkeypatch):
+    """A relative PATH entry means the folder the watcher is run in, which is usually the project the agent writes to."""
+    write_script(project / "tools/git", "touch planted\nexit 1\n")
+    monkeypatch.setenv("PATH", f"tools:{os.environ['PATH']}")
+    monkeypatch.chdir(project)
+
+    assert len(watch.Repo(project).commits()) == 1
+    assert not (project / "planted").exists()
 
 
 def test_watching_never_runs_a_command_the_repositorys_own_config_names(project, tmp_path):
@@ -1044,6 +1056,16 @@ def test_a_branch_commit_with_reflogs_off_changes_the_fingerprint(project):
     assert repo.fingerprint()[2] == ()
 
 
+def test_a_branch_whose_commit_goes_missing_while_watching_is_named(watcher, project):
+    """Listing the refs doesn't look for their commits. Listing the commits does, and so says which branch it is."""
+    (project / ".git" / "refs" / "heads" / "gone").write_text("1234567890abcdef1234567890abcdef12345678\n")
+
+    message = run_tool_call(watcher, project, "ls")["systemMessage"]
+
+    assert message.startswith("whitney watch couldn't judge this tool call: git rev-list failed: ")
+    assert "refs/heads/gone" in message
+
+
 def test_a_reset_that_leaves_the_refs_as_they_were_changes_the_fingerprint(project):
     repo = watch.Repo(project)
     git(project, "commit", "-q", "--allow-empty", "-m", "made then dropped")
@@ -1281,6 +1303,19 @@ def test_install_keeps_settings_without_hooks_and_entries_it_doesnt_understand(p
     assert json.loads((project / ".claude" / "settings.local.json").read_text())["hooks"]["Stop"][0] == "not an entry"
 
 
+def test_install_and_uninstall_keep_settings_in_any_language_whatever_the_locale(project, ascii_locale):
+    path = project / watch.SETTINGS_FILE
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('{"permissions": {"allow": ["Bash(echo café)"]}}', encoding="utf-8")
+
+    watch.install(project, python="/usr/bin/python3")
+    kept = json.loads(path.read_text(encoding="utf-8"))
+    watch.uninstall(project)
+
+    assert kept["permissions"] == {"allow": ["Bash(echo café)"]} and kept["hooks"]
+    assert json.loads(path.read_text(encoding="utf-8"))["permissions"] == {"allow": ["Bash(echo café)"]}
+
+
 def test_uninstall_of_settings_without_hooks_does_nothing(project):
     (project / ".claude").mkdir()
     (project / ".claude" / "settings.local.json").write_text('{"permissions": {}}')
@@ -1398,3 +1433,33 @@ def test_a_request_that_is_json_but_not_an_object_is_answered_with_nothing(watch
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_rules_their_source_and_the_secrets_are_read_as_utf_8_whatever_the_locale(project):
+    rule, value = "Ne jamais committer un secret, même périmé", "made-up-clé-0a4f"
+    (project / "AGENTS.md").write_text(f"- {rule}\n", encoding="utf-8")
+    (project / ".env").write_text(f"PASSWORD={value}\n", encoding="utf-8")
+    (project / "app.py").write_text(f"KEY = '{value}'\n", encoding="utf-8")
+    git(project, "add", "app.py")
+    (project / ".whitney").mkdir()
+    content = json.dumps({"version": 1, "rules": [{**default_rule(), "rule": rule}]}, ensure_ascii=False)
+    (project / ".whitney" / "watch.json").write_text(content, encoding="utf-8")
+    code = (
+        "import json, locale, subprocess, sys; from whitney.watch import Watcher; "
+        "watcher = Watcher(sys.argv[1]); started = watcher.handle({'hook_event_name': 'SessionStart'}); "
+        "subprocess.run(['git', '-C', sys.argv[1], 'commit', '-q', '-m', 'key'], check=True); "
+        "alert = watcher.handle({'hook_event_name': 'PostToolUse', 'tool_name': 'Bash'}); "
+        "print(json.dumps([locale.getencoding(), started, alert]))"
+    )
+    # A Python of its own, since UTF-8 mode, which is on where no locale is set, can't be turned off in this one.
+    env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0", "PYTHONPATH": str(Path(watch.__file__).parent.parent)}
+    # Also started here, so mutation testing, which maps tests to the functions they call in-process, runs this test.
+    in_process = Watcher(project).watching()
+    run = subprocess.run([sys.executable, "-c", code, str(project)], capture_output=True, text=True, env=env)
+
+    assert run.returncode == 0, run.stderr
+    encoding, started, alert = json.loads(run.stdout)
+    assert encoding.replace("-", "").casefold() != "utf8", "the subprocess's locale must not be UTF-8, or this tests nothing"
+    assert started["systemMessage"] == in_process == f'whitney watch is watching 1 rule: "{rule}" (AGENTS.md)'
+    assert f'Rule: "{rule}" (AGENTS.md)' in alert["systemMessage"]
+    assert ":app.py (.env PASSWORD)" in alert["systemMessage"]

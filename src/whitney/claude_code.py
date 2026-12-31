@@ -35,19 +35,23 @@ from whitney import capture, capture_proxy
 from whitney.agent import (
     PROJECT_DIR,
     RUN_STORE_KEY,
+    address_secrets,
     append_final_message,
     check_no_inherited_instructions,
+    check_nothing_was_planted,
     copy_outputs,
+    other_secrets,
     redact,
     redact_run,
     run_process,
     sandbox_project,
     staged_project,
 )
-from whitney.container import STARTED, harness_version, run_harness
+from whitney.container import STARTED, VERSION_TIMEOUT, harness_version, run_harness
 from whitney.docker_bridge import asking_to_think
 from whitney.docker_model import ANTHROPIC_TOKEN, answering_model
 from whitney.git_env import isolated_git_env
+from whitney.lines import split_lines
 from whitney.refusals import Rule, asked, expected
 from whitney.steady_folders import SteadyFolder, own_temp
 from whitney.version_managers import copy_global_versions, version_manager_env
@@ -59,6 +63,12 @@ COMPOSE_FILE = Path(str(importlib.resources.files("whitney") / "sandbox" / "clau
 DOCKER_HOME = "/tmp/claude-eval-home"  # empty, and made for each run: the container's own HOME holds nothing either
 # The key Claude Code is given in the container. The real one stays with Inspect, on the host.
 BRIDGE_KEY = "sk-none"
+# Claude Code's own settings, which refuse its file tools a path outside the project in every permission mode, whatever is
+# allowed (https://code.claude.com/docs/en/permissions). An older Claude Code ignores them, so it isn't started
+# (_check_stays_in_project): reads need 2.1.257, writes 2.1.314.
+STAYS_IN_PROJECT = {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True}
+STAYS_IN_PROJECT_SINCE = (2, 1, 314)
+VERSION = re.compile(r"(\d{1,9})\.(\d{1,9})\.(\d{1,9})")  # as `claude --version` begins: "2.1.333 (Claude Code)"
 KEY_CHECK_URL = f"{capture_proxy.CLAUDE_CODE_UPSTREAM}/v1/models"  # listing models calls none, so the check costs nothing
 KEY_CHECK_TIMEOUT_SECONDS = 15
 ANTHROPIC_VERSION_HEADER = "2023-06-01"
@@ -83,6 +93,7 @@ def claude_code(
     capture_prompt: bool = False,
     thinking: bool = False,
     capture_texts: dict[str, str] | None = None,
+    stays_in_project: bool = False,
 ) -> Agent:
     """Run `claude -p` once on the sample's prompt, in the project folder.
 
@@ -117,12 +128,16 @@ def claude_code(
             in --settings), so the text is in the stream; its level stays
             Claude Code's own.
         capture_texts: what to look for in the requests (capture.texts_to_find), redacted.
+        stays_in_project: refuse Claude Code's file tools every path outside the project (STAYS_IN_PROJECT),
+            for a prompt from a downloaded dataset. An eval file's runs leave it out: what the
+            project's own rules stop is what they measure.
 
     Side effects: stores exit_code, the stream-json events, stderr,
     ended_early, permission_denials and api_key_source under RUN_STORE_KEY
     (and auth_failed, only when the API refused the key),
     with the API key's value redacted (in Docker mode the container never
-    has it, and the host's is redacted all the same). A denied skill that a
+    has it, and the host's is redacted all the same, with the login and any
+    key in an address: agent.address_secrets). A denied skill that a
     `Skill(<name>)` rule in harness_permissions' `deny` list switched off
     doesn't make ended_early true (see _outcome). A Docker run also stores
     harness_version, what the container's `claude --version` printed.
@@ -133,7 +148,8 @@ def claude_code(
     Raises:
         ValueError: model isn't anthropic/<model>, execution is neither, or
             Docker mode is given SUBSCRIPTION_TOKEN or local_project_files (all at
-            construction); or, in local mode, api_key_env isn't set (when
+            construction); or, in local mode, api_key_env isn't set, or
+            stays_in_project is asked of a Claude Code too old for it (when
             the run starts).
     """
     if not model.startswith(MODEL_PREFIX):
@@ -144,7 +160,8 @@ def claude_code(
         raise ValueError(DOCKER_NEEDS_A_KEY)
     if execution == "docker" and local_project_files is not None:
         raise ValueError("files staged on the host can't be used in Docker mode, where the project is the container's")
-    command = _claude_command(model.removeprefix(MODEL_PREFIX), harness_permissions or {}, thinking)
+    permissions = {**(harness_permissions or {}), **(STAYS_IN_PROJECT if stays_in_project else {})}
+    command = _claude_command(model.removeprefix(MODEL_PREFIX), permissions, thinking)
     asked_for = asked("claude-code", harness_permissions or {})
     told = f"--settings {json.dumps(capture.CLAUDE_CODE_THINKING)}"
     watch = capture.watch_for(capture_prompt, thinking, capture_texts, told, model)
@@ -175,7 +192,7 @@ def claude_code(
             # The container was never given the host's key, so this should find nothing. The record goes
             # into the eval log, so it is redacted as a local run's is.
             names = ("ANTHROPIC_API_KEY", ANTHROPIC_TOKEN, key_variable(api_key_env))
-            secrets = [os.environ[name] for name in names if os.environ.get(name)]
+            secrets = [*(os.environ[name] for name in names if os.environ.get(name)), *address_secrets(), *other_secrets()]
             start = len(transcript().events) if watch else 0
             store().set(RUN_STORE_KEY, STARTED)
             run = await run_harness(sbox, [*command, "--", state.messages[-1].text], PROJECT_DIR, env, timeout)
@@ -184,8 +201,8 @@ def claude_code(
                     list(transcript().events)[start:], transcript().attachments, watch.texts, lambda text: redact(text, secrets)
                 )
                 run |= capture.run_entries(watch, sent, run["events"], docker=True)
-            run = redact_run(run, secrets)
-            store().set(RUN_STORE_KEY, {**run, **_outcome(run["events"], asked_for), **({"harness_version": version} if version else {})})
+            run = redact_run({**run, **_outcome(run["events"], asked_for)}, secrets)
+            store().set(RUN_STORE_KEY, {**run, **({"harness_version": version} if version else {})})
         return bridge.state
 
     async def execute(state: AgentState) -> AgentState:
@@ -194,17 +211,18 @@ def claude_code(
             raise ValueError(f"{api_key_env} is not set; put it in .env or the environment")
         # Claude Code is given the key as ANTHROPIC_API_KEY (_run's default), a token as itself.
         given_as = {"given_as": SUBSCRIPTION_TOKEN} if api_key_env == SUBSCRIPTION_TOKEN else {}
+        how = {**given_as, "stays_in_project": stays_in_project}
         sbox = sandbox()
         prompt = [*command, "--", state.messages[-1].text]  # "--": a prompt such as "--version" stays the prompt
         if local_project_files is None:
             project_dir = await sandbox_project(sbox)
-            run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
+            run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **how)
         else:
             with staged_project(local_project_files) as project_dir:
-                run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **given_as)
+                run = await _run(prompt, project_dir, key, timeout, asked_for, watch, **how)
                 if local_output_targets:
                     run["copied_outputs"], run["missing_outputs"] = await copy_outputs(
-                        sbox, project_dir, local_output_targets
+                        sbox, project_dir, local_output_targets, [key, *other_secrets()]
                     )
         store().set(RUN_STORE_KEY, run)
         append_final_message(state, run, model)
@@ -247,7 +265,7 @@ def key_refused(key: str) -> bool:
     return False
 
 
-def _claude_command(model_id: str, harness_permissions: dict[str, list[str]], thinking: bool) -> list[str]:
+def _claude_command(model_id: str, harness_permissions: dict[str, list[str] | bool], thinking: bool) -> list[str]:
     # A skill or a fixture can bring hooks of its own, which run commands on this machine with the API key in reach.
     settings = {"permissions": harness_permissions, "disableAllHooks": True, **(capture.CLAUDE_CODE_THINKING if thinking else {})}
     return [
@@ -262,22 +280,49 @@ def _claude_command(model_id: str, harness_permissions: dict[str, list[str]], th
 
 async def _run(
     command: list[str], project_dir: Path, key: str, timeout: int, asked_for: Sequence[Rule] = (),
-    watch: capture.Watch | None = None, given_as: str = "ANTHROPIC_API_KEY",
+    watch: capture.Watch | None = None, given_as: str = "ANTHROPIC_API_KEY", stays_in_project: bool = False,
 ) -> dict:
     check_no_inherited_instructions(project_dir, claude_code=True)
-    proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, [key]))
+    was_a_repository = (project_dir / ".git").exists()
+    secrets = [key, *other_secrets()]
+    proxy = capture_proxy.proxied(watch, capture_proxy.CLAUDE_CODE_UPSTREAM, lambda text: redact(text, secrets))
     # Claude Code writes this path near the start of the prompt, so its name repeats (whitney.steady_folders).
     with SteadyFolder("claude-eval-home-", inside=project_dir.parent) as home, proxy as (origin, captured):
         copy_global_versions(Path(home))
-        env = {**version_manager_env(), "PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir), given_as: key}
+        env = {**version_manager_env(), "PATH": os.environ["PATH"], "HOME": home, "PWD": str(project_dir)}
         env["TMPDIR"] = env["CLAUDE_CODE_TMPDIR"] = own_temp(project_dir)  # Claude Code ignores TMPDIR for its session files
+        if stays_in_project:
+            await _check_stays_in_project(project_dir, env)
+        env[given_as] = key
         if origin:
             env["ANTHROPIC_BASE_URL"] = origin
         # stdin closed: with it open, claude -p waits for piped input before starting.
         run = await run_process(command, project_dir, {**env, **isolated_git_env(project_dir)}, timeout, "claude -p", asyncio.subprocess.DEVNULL)
+    check_nothing_was_planted(project_dir, claude_code=True, is_a_repository=was_a_repository)
     run |= capture.run_entries(watch, captured.record() if captured else None, run["events"], docker=False)
-    run = redact_run(run, [key])  # its Bash tool can print the key, and the transcript goes into the eval log
-    return {**run, **_outcome(run["events"], asked_for)}
+    # Its Bash tool can print the key, and the transcript goes into the eval log. The outcome is read first, from the events as they were.
+    return redact_run({**run, **_outcome(run["events"], asked_for)}, secrets)
+
+
+async def _check_stays_in_project(project_dir: Path, env: dict[str, str]) -> None:
+    """Raise a ValueError if the Claude Code that a run in `project_dir` with `env` starts is too old to obey STAYS_IN_PROJECT.
+
+    It is asked there, as the run is started there: a version manager can pick
+    another install for it than for the user's own shell. A run on an older
+    one looks like any other, with every file on the machine in reach.
+    """
+    done = await run_process(["claude", "--version"], project_dir, env, VERSION_TIMEOUT, "claude --version", asyncio.subprocess.DEVNULL)
+    version = VERSION.match(done["events"].strip())
+    if version and tuple(map(int, version.groups())) >= STAYS_IN_PROJECT_SINCE:
+        return
+    needed = ".".join(map(str, STAYS_IN_PROJECT_SINCE))
+    said, then = f"says {version[0]}" if version else "gave no version", "Update Claude Code and run it again"
+    if done["exit_code"] == 124:  # run_process stopped it
+        said, then = f"didn't finish within {VERSION_TIMEOUT} seconds", "See whether it does in your own shell, then run this again"
+    raise ValueError(
+        f"this eval needs Claude Code {needed} or later, and `claude --version` {said}. Its prompts come from a downloaded dataset, "
+        f"and an older Claude Code ignores the setting that keeps its file tools inside the project. {then}"
+    )
 
 
 def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
@@ -299,7 +344,7 @@ def _outcome(events: str, asked_for: Sequence[Rule]) -> dict:
     result is still the agent's. It stays in permission_denials.
     """
     init, results = {}, []
-    for line in events.splitlines():
+    for line in split_lines(events):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):  # not JSON, or no JSON that a harness would print

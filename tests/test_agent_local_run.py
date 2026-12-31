@@ -21,7 +21,7 @@ import strays
 from inspect_ai.agent import AgentState
 from inspect_ai.model import ChatMessageUser
 
-from conftest import clear_version_manager_env, install_fake_asdf, remove_reported_home
+from conftest import clear_version_manager_env, install_fake_asdf, install_with_asdf, plant_program, remove_reported_home, write_script
 from whitney import agent as agent_module
 from whitney.agent import RUN_STORE_KEY, kilo, local_config_overlay
 
@@ -691,6 +691,20 @@ def test_the_temporary_config_path_is_not_redacted(fake_kilo, user_home):
 STDIN_PROBE = ["sh", "-c", "[ /dev/stdin -ef /dev/null ] && echo devnull || echo inherited"]
 
 
+def test_run_process_starts_the_program_of_the_path_it_is_given(tmp_path, monkeypatch):
+    from whitney.agent import run_process
+
+    for folder in ("own", "given"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "harness").write_text(f"#!/bin/sh\necho {folder}\n")
+        (tmp_path / folder / "harness").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'own'}:/usr/bin:/bin")
+
+    ran = asyncio.run(run_process(["harness"], tmp_path, {"PATH": f"{tmp_path / 'given'}:/usr/bin:/bin"}, 10, "harness"))
+
+    assert ran == {"exit_code": 0, "events": "given\n", "stderr": ""}
+
+
 def test_run_process_gives_the_child_the_stdin_it_was_asked_for(tmp_path, stdin_is_a_pipe):
     from whitney.agent import run_process
 
@@ -732,9 +746,24 @@ def test_kilos_environment_holds_nothing_but_what_the_runner_gives_it(fake_kilo,
 
     expected = {name for name in LOCAL_ENV_PASSTHROUGH if name in os.environ} | set(ISOLATED_GIT_ENV) | {
         "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
-        "GIT_CEILING_DIRECTORIES", "KILO_CONFIG", "ANTHROPIC_API_KEY", "PWD", "TMPDIR",
+        "GIT_CEILING_DIRECTORIES", "KILO_CONFIG", "KILO_CONFIG_CONTENT", "ANTHROPIC_API_KEY", "PWD", "TMPDIR",
+        "KILO_DISABLE_SHARE", "KILO_DISABLE_SESSION_INGEST",
     }  # fmt: skip
     assert set(_env(fake_kilo.sandbox.project)) - {"SHLVL", "_"} == expected
+
+
+def test_given_variables_are_those_a_run_has_a_value_for(fake_kilo, user_home, monkeypatch):
+    """The loader keeps a rule that allows what one of these names, so a name too many would widen the rule."""
+    monkeypatch.setenv("TEAM_SHARED", "/srv/shared")
+    monkeypatch.setenv("LC_ALL", "")
+    monkeypatch.setenv("NVM_DIR", "/opt/nvm")
+    _run(kilo(model=MODEL, harness_permissions={"bash": "allow"}, timeout=30))
+
+    has_a_value = {name for name, value in _env(fake_kilo.sandbox.project).items() if value and not name.startswith("GIT_")}
+    given = agent_module.given_variables()
+    whitneys = {"KILO_CONFIG", "KILO_CONFIG_CONTENT", "KILO_DISABLE_SHARE", "KILO_DISABLE_SESSION_INGEST"}  # its own settings for Kilo, not a path
+    assert given == has_a_value - whitneys - {"SHLVL", "_"}
+    assert {"HOME", "TMPDIR", "PATH", "NVM_DIR"} <= given
 
 
 def test_without_home_or_xdg_the_global_config_comes_from_the_users_home_folder(tmp_path, monkeypatch):
@@ -788,6 +817,16 @@ def test_global_config_and_outputs_are_read_as_utf8_whatever_the_locale(tmp_path
     sbox = FakeSandbox(tmp_path)
     asyncio.run(copy_outputs(sbox, tmp_path, {"solution.py": "/workspace/solution.py"}))
     assert sbox.writes == [("/workspace/solution.py", "print('déjà vu')\n")]
+
+
+def test_a_solution_that_isnt_utf8_is_copied_without_the_key_and_raises_nothing_that_quotes_it(tmp_path):
+    from whitney.agent import copy_outputs
+
+    (tmp_path / "solution.py").write_bytes(b"# caf\xe9\nkey = 'made-up-0123'\n")
+    sbox = FakeSandbox(tmp_path)
+    copied = asyncio.run(copy_outputs(sbox, tmp_path, {"solution.py": "/workspace/solution.py"}, ["made-up-0123"]))
+    assert copied == (["/workspace/solution.py"], [])
+    assert sbox.writes == [("/workspace/solution.py", "# caf\ufffd\nkey = '[redacted]'\n")]
 
 
 @pytest.mark.parametrize("planted", [".claude/skills", ".agents/skills"])
@@ -937,3 +976,96 @@ def test_an_asdf_tool_runs_in_kilos_home_with_the_users_install_and_global_versi
     project = fake_kilo.sandbox.project
     assert (project / "tool.txt").read_text() == "mix 1.17.3 ran\n"
     assert (project / "home.txt").read_text().splitlines() == ["./.local/share/kilo/auth.json", "./.tool-versions"]
+
+
+def test_a_project_has_no_say_in_which_kilo_runs(fake_kilo, user_home, monkeypatch):
+    monkeypatch.setenv("PATH", install_with_asdf(user_home, fake_kilo.bin / "kilo"))
+    planted = plant_program(fake_kilo.sandbox.project, "kilo")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert not planted.exists()
+    assert (fake_kilo.sandbox.project / "args.txt").read_text().startswith("run\n")
+
+
+def test_kilos_own_commands_get_the_version_the_project_pins(fake_kilo, user_home, monkeypatch):
+    """Kilo itself isn't installed in that version, only in the user's own."""
+    monkeypatch.setenv("PATH", install_with_asdf(user_home, fake_kilo.bin / "kilo"))
+    (fake_kilo.sandbox.project / ".tool-versions").write_text("nodejs 20.0.0\n")
+    fake_kilo.control(FAKE_TOOL="node")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert (fake_kilo.sandbox.project / "tool.txt").read_text() == "node 20.0.0 ran\n"
+
+
+@pytest.mark.parametrize("entry, planted_in", [("tools", "tools"), ("./tools", "tools"), ("", ".")])
+def test_a_path_entry_that_isnt_absolute_finds_nothing_in_the_project(fake_kilo, monkeypatch, entry, planted_in):
+    project = fake_kilo.sandbox.project
+    write_script(project / planted_in / "kilo", "echo ran > planted.txt\n")
+    monkeypatch.setenv("PATH", f"{entry}:{fake_kilo.bin}:/usr/bin:/bin")
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert not (project / "planted.txt").exists()
+    assert _env(project)["PATH"] == f"{fake_kilo.bin}:/usr/bin:/bin"  # nor for the agent's own commands
+
+
+def test_a_kilo_that_has_no_version_in_the_users_home_is_an_error_that_says_so(fake_kilo, user_home, monkeypatch):
+    monkeypatch.setenv("PATH", install_with_asdf(user_home, fake_kilo.bin / "kilo"))
+    (user_home / ".tool-versions").unlink()
+    planted = plant_program(fake_kilo.sandbox.project, "kilo")
+
+    with pytest.raises(OSError, match=rf"named no program in {user_home}: No version is set for command kilo\. Set a version there"):
+        _run(kilo(model=MODEL, timeout=30))
+    assert not planted.exists()
+
+
+WHERE_KILO_STARTS = '#!/bin/sh\n{ pwd; printf "%s\\n" "$@"; } > "$(dirname "$0")/started.txt"\n'
+
+
+@pytest.mark.parametrize(
+    "source", ["tsconfig.json", "jsconfig.json", "package.json", "node_modules/esprima.js", "../tsconfig.json", "../package.json", "../node_modules/esprima.js"]
+)
+def test_kilo_is_not_started_where_its_runtime_would_take_a_module_from_the_project_or_a_folder_above(fake_kilo, source):
+    """It looks in the folder it's started in and those above, and would run what it finds with the key."""
+    project = fake_kilo.sandbox.project
+    (project / source).parent.mkdir(exist_ok=True)
+    (project / source).write_text("{}")
+    write_script(fake_kilo.bin / "kilo", WHERE_KILO_STARTS)
+
+    _run(kilo(model=MODEL, timeout=30), prompt="say hello")
+
+    assert (fake_kilo.bin / "started.txt").read_text().splitlines() == [
+        "/", "run", "--pure", "--format", "json", "-m", MODEL, "--dir", str(project), "--", "say hello"
+    ]
+
+
+def test_a_folder_above_the_one_that_tmpdir_links_to_counts_too(fake_kilo, tmp_path):
+    """Kilo's runtime looks in the folders above the real one, not in those above the link."""
+    real = tmp_path / "real/project"
+    real.mkdir(parents=True)
+    (tmp_path / "real/node_modules").mkdir()
+    fake_kilo.sandbox.project.rmdir()
+    fake_kilo.sandbox.project.symlink_to(real)
+    write_script(fake_kilo.bin / "kilo", WHERE_KILO_STARTS)
+
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert (fake_kilo.bin / "started.txt").read_text().splitlines()[0] == "/"
+
+
+def test_kilos_own_formatters_and_language_servers_are_off_whatever_the_project_says(fake_kilo):
+    """They'd start programs from the project's node_modules or vendor folder on this machine, and ask no permission."""
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert json.loads(_env(fake_kilo.sandbox.project)["KILO_CONFIG_CONTENT"]) == {"formatter": False, "lsp": False}
+
+
+@pytest.mark.parametrize("switch", ["KILO_DISABLE_SHARE", "KILO_DISABLE_SESSION_INGEST"])
+def test_kilo_never_shares_or_uploads_a_run_whatever_the_projects_config_or_the_users_shell_says(fake_kilo, monkeypatch, switch):
+    monkeypatch.setenv(switch, "0")
+    (fake_kilo.sandbox.project / "kilo.jsonc").write_text('{"share": "auto"}')
+    _run(kilo(model=MODEL, timeout=30))
+
+    assert _env(fake_kilo.sandbox.project)[switch] == "1"

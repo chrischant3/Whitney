@@ -9,7 +9,7 @@ import json
 import math
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from inspect_ai import Task
@@ -17,6 +17,8 @@ from inspect_ai.solver import TaskState
 from inspect_ai.util import EarlyStop
 
 from whitney.agent import RUN_STORE_KEY
+from whitney.lines import split_lines
+from whitney.report_text import code
 
 CACHING_GUIDE = "https://github.com/chrischant3/Whitney/blob/main/docs/prompt-caching.md"
 WORKING_CACHE = 0.75  # of what a log's runs sent again, working routes gave 0.80 or more (docs/results/2026-12-24-shared-prompt-cache.md)
@@ -151,7 +153,7 @@ class CostCap:
     def _count(self, run: dict | None) -> None:
         if run is None:  # it errored before its agent ran
             return
-        cost = _run(run["events"])
+        cost = _run(run)
         self._costs.append(cost.usd)
         priced = _priced(self._costs)
         unpriced = not priced and len(self._costs) >= UNPRICED_RUNS
@@ -197,7 +199,7 @@ def render_cap_markdown(logs: list) -> tuple[str, list[str]]:
         unmade = [(log.eval.metadata, missing) for log in run_logs if (missing := unmade_runs(log))]
         if unmade:
             why = _why_stopped(usd, [run for log in run_logs for run in _runs(log)])
-            lines = [f"- `{metadata['eval_file']}`, variant `{metadata['variant']}`: {_listed(missing)}" for metadata, missing in unmade]
+            lines = [f"- {code(metadata['eval_file'])}, variant {code(metadata['variant'])}: {_listed(missing)}" for metadata, missing in unmade]
             parts.append("\n".join([f"{why} No more were started, so these weren't made and this run can't pass:", "", *lines, ""]))
             count = sum(missing.total() for _, missing in unmade)
             not_made = "run wasn't made" if count == 1 else "runs weren't made"
@@ -234,7 +236,7 @@ def _why_stopped(usd: float, runs: list[RunCost]) -> str:
 
 
 def _listed(unmade: Counter) -> str:
-    return ", ".join(f"`{id_}` ({count} {'run' if count == 1 else 'runs'})" for id_, count in unmade.items())
+    return ", ".join(f"{code(id_)} ({count} {'run' if count == 1 else 'runs'})" for id_, count in unmade.items())
 
 
 def _priced(costs: Iterable[float | None]) -> list[float]:
@@ -244,12 +246,22 @@ def _priced(costs: Iterable[float | None]) -> list[float]:
 def _runs(log: object) -> Iterator[RunCost]:
     for sample in log.samples or []:
         run = (getattr(sample, "store", None) or {}).get(RUN_STORE_KEY)
-        events = run.get("events") if isinstance(run, dict) else None
-        yield _run(events if isinstance(events, str) else "")
+        yield _run(run if isinstance(run, dict) else {})
 
 
-def _run(events: str) -> RunCost:
+def run_cost_record(run: dict) -> dict:
+    """What a run cost, for its record's `cost`, which _run reads (agent.redact_run)."""
+    return asdict(_run(run))
+
+
+def _run(run: dict) -> RunCost:
+    """A run's cost by its record's `cost`, which one has only if its events don't say the same (agent.redact_run), or else by those."""
+    cost, events = run.get("cost"), run.get("events")
     try:
+        if isinstance(cost, dict):
+            usd, resent, cached = (_amount(cost.get(name)) for name in ("usd", "resent", "cached"))
+            return RunCost(usd or None, cost.get("subagent") is True, resent, cached, cost.get("unreadable") is True)
+        events = events if isinstance(events, str) else ""
         return RunCost(run_cost(events), any(_ran_subagent(event) for event in _events(events)), *_sent_again(events))
     except UNREADABLE:
         return RunCost(None, False, unreadable=True)
@@ -295,11 +307,13 @@ def _ran_subagent(event: dict) -> bool:
     """Whether `event` is a Kilo subagent that ran, so has a cost Kilo doesn't give.
 
     One the permissions refused has the status `error` and cost nothing. One
-    cut off part way has that status too, but is marked as interrupted.
+    cut off part way has that status too, but is marked as interrupted, and one
+    that ended in an error of its own has the `sessionId` of what it started.
     """
     part = _part(event)
     state = _dict(part.get("state"))
-    ran = state.get("status") == "completed" or _dict(state.get("metadata")).get("interrupted") is True
+    metadata = _dict(state.get("metadata"))
+    ran = state.get("status") == "completed" or metadata.get("interrupted") is True or "sessionId" in metadata
     return event.get("type") == "tool_use" and part.get("tool") == "task" and ran
 
 
@@ -318,7 +332,7 @@ def _on_subscription(log: object) -> bool:
 
 
 def _events(events: str) -> Iterator[dict]:
-    for line in events.splitlines():
+    for line in split_lines(events):
         try:
             event = json.loads(line)
         except json.JSONDecodeError:

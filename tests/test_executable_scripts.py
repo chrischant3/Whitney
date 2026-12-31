@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 from inspect_ai import eval as inspect_eval
 
-from whitney import setup_steps
+from conftest import install_with_asdf, plant_program, write_script
+from whitney import cli, setup_steps
 from whitney.setup_steps import SetupStep
 from whitney.tasks import scenario_eval
 
@@ -154,3 +155,28 @@ def test_a_script_that_cannot_be_marked_stops_the_sample_before_the_agent_starts
 
     assert done.returncode != 0 and "tidy.sh" in done.stderr
     assert not (sandbox / "project" / ".git").exists()
+
+
+@pytest.mark.parametrize("target, brings", [
+    ("kilo", {"kilo.jsonc": '{"instructions": [".tool-versions", "tools/**"]}'}),
+    ("claude-code", {"CLAUDE.md": "@.tool-versions\n@tools/bin/claude\n"}),
+])
+def test_a_program_the_project_brings_is_never_started_as_the_harness(project, tmp_path, monkeypatch, target, brings, capsys):
+    """The harness is installed with asdf, and the project's version file names a folder of its own with a program of that name."""
+    name = {"kilo": "kilo", "claude-code": "claude"}[target]
+    installed = write_script(tmp_path / "bin" / name, FAKE.format(commands="echo installed", seen=tmp_path / "seen.txt"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", install_with_asdf(tmp_path / "home", installed))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-called")
+    planted = plant_program(project, name)
+    for file, text in brings.items():
+        (project / file).write_text(text)
+    monkeypatch.chdir(project)
+
+    cli.main([
+        "run", "--target", target, "--model", MODEL, "--project-path", ".", "--evals-path", "evals", "--only", f"{target}.json",
+        "--epochs", "1", "--log-dir", str(tmp_path / "logs"), "--results-dir", str(tmp_path / "results"),
+    ])
+
+    assert (tmp_path / "seen.txt").read_text() == "installed\n" and not planted.exists()
+    assert "it names a program that a version manager could run on the machine running the eval" in capsys.readouterr().out

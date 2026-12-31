@@ -16,7 +16,8 @@ The report keeps two kinds of advice apart:
   Unless enough runs failed behind it, each is labelled a suggestion.
 
 Text quoted from a project's files or logs goes in code spans no backtick
-inside it can close (_quote), so it can't break the report's Markdown.
+inside it can close, without its escape codes (_quote), so it can't break the
+report's Markdown or hide what a terminal prints after it.
 """
 
 from __future__ import annotations
@@ -29,7 +30,10 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from whitney.lines import split_lines
+from whitney.project_files import one_line
 from whitney.report import TEMPLATE_VARIANT, Cell, EvalSummary, Record, records_from_log, summarise
+from whitney.report_text import plain, without_colours
 from whitney.thresholds import MIN_CONCLUSIVE
 from whitney.validation import BOM, STAGED, frontmatter_value, skill_description, skill_description_warnings
 
@@ -241,8 +245,8 @@ def _section(key: str, s: EvalSummary, records: list[Record], template_log: _Tem
 
 
 def _heading(s: EvalSummary) -> str:
-    """The section's heading: the file's title on one line, with no `#` or backtick to start Markdown in it."""
-    return " ".join(s.file.heading.split()).replace("#", "\\#").replace("`", "'")
+    """The section's heading: the file's title on one line, with no markup in it, and ' for each backtick."""
+    return plain(s.file.heading.replace("`", "'"))
 
 
 def _not_enough(s: EvalSummary, template: Cell, min_conclusive: float) -> str | None:
@@ -373,7 +377,7 @@ def _frontmatter_end(lines: list[str]) -> int:
 
 def _body(text: str) -> list[tuple[int, str]]:
     """The file's lines after its frontmatter and outside fenced code, numbered from 1."""
-    lines = text.splitlines()
+    lines = split_lines(text)
     start = _frontmatter_end(lines)
     body, fenced = [], False
     for number, line in enumerate(lines[start:], start + 1):
@@ -508,7 +512,7 @@ def _always_loaded_size(path: str, text: str, files: Mapping[str, str]) -> list[
     """An instruction file over ALWAYS_LOADED_LIMIT lines: not a skill, agent or command, nor a rule scoped by `paths`."""
     if any(pattern.fullmatch(path) for pattern in STAGED.values()) or frontmatter_value(text, "paths") is not None:
         return []
-    lines = len(text.splitlines())
+    lines = len(split_lines(text))
     if lines <= ALWAYS_LOADED_LIMIT:
         return []
     return [Finding("always-loaded-size", path, (f"{lines} lines, loaded in every session",), (
@@ -521,7 +525,7 @@ def _skill_body_size(path: str, text: str, files: Mapping[str, str]) -> list[Fin
     """A SKILL.md body over SKILL_BODY_LIMIT lines; the advice says whether the skill has other files to move detail to."""
     if not STAGED["skill"].fullmatch(path):
         return []
-    lines = text.splitlines()
+    lines = split_lines(text)
     body = len(lines) - _frontmatter_end(lines)  # code included: all of the body is loaded with the skill
     if body <= SKILL_BODY_LIMIT:
         return []
@@ -703,8 +707,8 @@ HOOKS: dict[str, dict] = {
 
 
 def _quote(text: str) -> str:
-    """`text` on one line in a code span no backtick inside it can close, so nothing in it is read as Markdown."""
-    text = " ".join(str(text).split())
+    """`text` on one line in a code span no backtick inside it can close, so nothing in it is read as Markdown or obeyed by a terminal."""
+    text = one_line(without_colours(str(text)))
     if not text:
         return "(empty)"
     if len(text) > QUOTE_LIMIT:

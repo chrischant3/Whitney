@@ -56,15 +56,25 @@ from inspect_ai.log import list_eval_logs, read_eval_log
 # Inspect loads a .env file from the current folder (or above) when an eval
 # starts; loading it the same way first lets the credential check below see
 # what the run will see. Inspect has no public name for this.
-from inspect_ai._util.dotenv import init_dotenv
+from inspect_ai._util.dotenv import INSPECT_LOG_DIR_VAR, dotenv_values, find_dotenv, init_dotenv
 
 from whitney import claude_code, kilo_models, targets, watch
-from whitney.agent import redact, may_hold_login
+from whitney.agent import (
+    ENV_REFERENCE,
+    global_provider_settings,
+    hide_from_records,
+    local_config_overlay,
+    may_hold_key_or_login,
+    may_hold_login,
+    other_secrets,
+    redact,
+    version_env,
+)
 from whitney.capture import thinking_warnings
 from whitney.capture_report import render_capture_markdown
 from whitney.checks import CheckSpec, registry
 from whitney.costs import UNPRICED_RUNS, CostCap, render_cap_markdown, render_cost_markdown, render_estimate, unmade_runs
-from whitney.credentials import CredentialsError, resolve_gateway_credentials
+from whitney.credentials import CredentialsError, not_set, resolve_gateway_credentials
 from whitney.docker_model import ANTHROPIC, ANTHROPIC_TOKEN, FORMATS, KEY_VARIABLES, address_variable, own_provider
 from whitney.evidence import run_secrets
 from whitney.evalfile import EvalFile, Problem
@@ -72,7 +82,7 @@ from whitney.improve import improvement_failed, improvement_report
 from whitney.interrupts import ctrl_c_noticed, stopped_as_by_ctrl_c
 from whitney.junit import junit_xml
 from whitney.pace import Pace
-from whitney.project_files import CONFIG_PATHS, instructions_in, load_project_files_for, one_line
+from whitney.project_files import CONFIG_PATHS, ignored_by_kilo, instructions_in, load_project_files_for, one_line
 from whitney.report import (
     ROLE_ORDER,
     check_thresholds,
@@ -82,11 +92,13 @@ from whitney.report import (
     render_harbor_markdown,
     render_header,
     render_hooks_left_out,
+    render_ignored_by_kilo,
     render_ifevalcode_markdown,
     render_markdown,
     replaced_minimums,
     summarise,
 )
+from whitney.report_text import code, plain, printable
 from whitney.target_names import TARGETS
 from whitney.tasks import _whitney_version, scenario_eval, why_not_applies
 from whitney.thresholds import MIN_ADHERENCE, MIN_CONCLUSIVE, MIN_HELD
@@ -104,6 +116,7 @@ from whitney.validation import (
     validate_project,
 )
 from whitney.variants import TEMPLATE, declared_variants
+from whitney.version_managers import RELATIVE_PATH, leave_out_relative_path, neutral_folder, program
 
 EXECUTIONS = ("local", "docker")
 AUTO = "auto"  # --max-samples: run every task together, at the pace whitney.pace sets
@@ -111,7 +124,55 @@ AUTO = "auto"  # --max-samples: run every task together, at the pace whitney.pac
 HARNESS_COMMANDS = {"kilo": "kilo", "claude-code": "claude"}
 MAX_VERSION_LENGTH = 200  # a version is short; a long first line is something else, kept out of every report
 WEB_ADDRESS = re.compile(r"(https?://)(.*)", re.DOTALL)
+PLAIN_HTTP_ELSEWHERE = re.compile(r"(?i)http://(?!(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$))")  # to another machine than this one
 VERSION_TIMEOUT = 30  # seconds; `--version` answers at once, so a longer wait means a hung CLI
+# What stops a run if a .env sets it (_load_dotenv): a variable that has the dynamic linker, a shell, git, Python, Node, Bun (which Kilo
+# is built on), Docker or Inspect load code from where it says, has a version manager's shim on PATH start another `kilo` or
+# `claude` (version_managers.py), says where the user's own Kilo config is, whose providers can be files that Kilo runs, or
+# has another machine run a run's containers. These are the ones known of. Any other that isn't in FROM_A_DOTENV is left out.
+LOADS_CODE = re.compile(
+    r"(LD_(PRELOAD|LIBRARY_PATH|AUDIT|ORIGIN_PATH|LIBMAP|CONFIG|ELF_HINTS_PATH)\w*|DYLD_\w+|NODE_OPTIONS|NODE_PATH|BUN_(?!PUBLIC_|(ENV|PORT|VERSION)=)\w+|PATH|SHELL|BASH_ENV|SHELLOPTS|BASHOPTS|PS4|BASH_FUNC_.*"
+    r"|PYTHON(PATH|HOME|USERBASE|STARTUP|BREAKPOINT|EXECUTABLE|PLATLIBDIR|PYCACHEPREFIX)|PERL5(LIB|OPT|DB)|RUBY(OPT|LIB)"
+    r"|GIT_(CONFIG|SSH)\w*|GIT_(EXEC_PATH|DIR|COMMON_DIR|WORK_TREE|TEMPLATE_DIR|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|ASKPASS|PROXY_COMMAND)"
+    r"|DOCKER_(CONFIG|HOST|CONTEXT)|OPENSSL_(CONF|MODULES|ENGINES)|GCONV_PATH|INSPECT_TELEMETRY|INSPECT_API_KEY_OVERRIDE"
+    r"|(RBENV|PYENV|NODENV)_\w+|(ASDF|MISE|VOLTA|FNM)_(?!VERSION=)\w+|NVM_DIR|XDG_(DATA|CONFIG)_HOME|HOME)=.+"
+    r"|PYTHONWARNINGS=.*\..*", re.DOTALL
+)  # fmt: skip
+# Of those, the ones an honest project's .env does set, for its own programs. A run goes on without them; the others stop it.
+PROJECTS_OWN = {"PYTHONPATH", "NODE_PATH", "NODE_OPTIONS", "DOCKER_HOST", "DOCKER_CONTEXT"}
+# A value that Kilo can put in the place of {env:NAME} in its config. It does so before it reads the config, and before it looks for a
+# {file:path}, so any other could change the rest of the config (seen on 7.8.28 and 7.11.3, 2026-12-26).
+NO_CONFIG_TEXT = re.compile(r'([^"{}\\\x00-\x1f\x7f]|\\[nrt\\/])*')
+DOTENV_OFF = "PYTHON_DOTENV_DISABLED"  # python-dotenv's own switch, since 1.2.0
+# What it is warned about: where the model's calls are sent, or whose certificate the server there may show. The user's own keys can go there
+# too, though the run's is in the file. The addresses are Inspect's, in Docker mode, and any that Kilo is given for a provider (NO_ADDRESS).
+MOVES_A_KEY = re.compile(r"(?i:(https?|all)_proxy)|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS")
+MOVES_INSPECTS_KEY = re.compile(r"\w+_BASE_URL|AZURE_OPENAI_ENDPOINT")
+# A value that a gateway client reads as the address to send to, even in a place (such as a provider's apiKey or token) that NO_ADDRESS would
+# otherwise treat as unable to change which server is called: Kilo's own client takes a token that starts with a scheme as the base URL.
+A_WEB_VALUE = re.compile(r"(?i)\s*https?:")
+# The places in a provider's settings (_named) where a value can't change which server is called: a key, a header or whatever else is sent, what
+# names a model, a project or the like, and a region, which can only be a name. Any other may: Kilo 7.10.0 puts `resourceName` in Azure's
+# address and `account` in Snowflake's, and a provider's own package can do so with any. A header may name a server for a proxy to call.
+SENT = r".+ (\w*headers|queryParams) "
+NO_ADDRESS = re.compile(
+    rf"(?i){SENT}(?!.*(url|endpoint|host|base)$).*|.+ models \S*"
+    r"|.* (\w*(key|token|secret|password|region|location)|accessKeyId|profile|id|name|project|organization|apiVersion)"
+)
+# A region goes into an address, so it can only be a name (A_NAME). A variable holds one if this matches its own name, wherever it's used, or the
+# place of a setting that names it.
+A_REGION = re.compile(rf"(?i)(?!{SENT}).*(region|location)")
+A_NAME = re.compile(r"[A-Za-z0-9_-]*")
+# All that a run takes from it, besides --api-key-env's variable and those that --base-url and the user's global Kilo config name: keys, logins
+# and addresses of providers, and what the services they are called through need.
+FROM_A_DOTENV = re.compile(
+    r"(\w+_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|(ANTHROPIC|OPENAI)_CUSTOM_HEADERS|(\w+_)?OPENAI_API_VERSION|ANTHROPIC_VERTEX_PROJECT_ID"
+    r"|ANTHROPIC_VERTEX_REGION|AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|BEARER_TOKEN_BEDROCK|(DEFAULT_)?(PROFILE|REGION))"
+    rf"|(?i:no_proxy)|{MOVES_A_KEY.pattern}|{MOVES_INSPECTS_KEY.pattern})=.*", re.DOTALL
+)  # fmt: skip
+# Of those, the ones whose value isn't sent to anyone, so it may name a folder of the user's, such as ${HOME}.
+NEVER_SENT = re.compile(r"SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|AWS_(DEFAULT_)?PROFILE|(?i:no_proxy)")
+MOST_NAMES = 5  # of the variables left out, that one warning names
 LONG_TIMEOUT = 3600  # seconds; a time limit above it is warned about, not refused (long_timeout_warnings)
 _TOO_LONG = (
     f"is above {LONG_TIMEOUT} seconds: each agent run may take that long, and one that hangs holds up the run "
@@ -195,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as e:  # argparse: --help (0) or a usage error, already printed (2)
         return e.code
     except CannotRun as e:
-        print(f"whitney: error: {e}", file=sys.stderr)
+        print(f"whitney: error: {printable(str(e))}", file=sys.stderr)
         return 2
 
 
@@ -338,9 +399,11 @@ def validate(
     None, against the eval files that apply to that target. For the kilo
     target it also warns about the project's skill descriptions
     (validation.skill_warnings), whether or not an eval file tests a skill,
-    about permission rules (validation.permission_warnings), and about a
+    about permission rules (validation.permission_warnings), about a
     declared variant that leaves a copy of its skill staged
-    (validation.skill_copy_warnings). For the claude-code target it warns
+    (validation.skill_copy_warnings), and, once the project has no
+    problems, about a config of its own that Kilo ignores
+    (project_files.ignored_by_kilo). For the claude-code target it warns
     about the project's hooks, which a run leaves out
     (validation.hook_warnings), about a rule with a wildcard before its end
     (validation.claude_wildcard_warnings) and about staged files a setup
@@ -370,7 +433,9 @@ def validate(
     for each in (target,) if target else TARGETS:
         applicable = [f for f in result.files if why_not_run(f, each, checks) is None]
         if applicable:
-            result.problems += validate_project(applicable, project, each, evals_path=evals)
+            problems = validate_project(applicable, project, each, evals_path=evals)
+            result.problems += problems
+            result.warnings += [Problem(project, "", text) for text in ignored_by_kilo(each, project, evals_path=evals)] if not problems else []
         if each == "kilo":  # each of these reads the skills or the config as a Kilo run stages them
             result.warnings += skill_warnings(project, evals_path=evals)
             result.warnings += permission_warnings(applicable, project, evals_path=evals)
@@ -390,7 +455,8 @@ def _report(args: argparse.Namespace) -> int:
     It applies a run's gate to the logs it reads, and knows no more than they
     hold: not which eval files a run expected and never logged, nor whether
     it was interrupted, nor the minimums it was given, which must be given
-    again. Logs of several runs in one folder are counted together.
+    again. A log that holds no run fails it (_empty). Logs of several runs in
+    one folder are counted together.
 
     Raises:
         CannotRun: the folder holds no Inspect log, or one that can't be read.
@@ -650,7 +716,9 @@ def run(
 
     Before checking credentials it loads a `.env` file from the current
     folder or the nearest one above it into os.environ, as Inspect does and
-    `whitney run` always has.
+    `whitney run` always has. What it takes from the file is in _load_dotenv. It
+    also takes the empty and relative entries out of os.environ's PATH, with a
+    warning.
 
     Returns:
         The exit code, the report and where it was written, what validation
@@ -723,7 +791,9 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
             _print_findings(ValidationResult(problems=problems, warnings=warnings), findings)
 
     selected, not_run, left_out = _validated(args, found)
-    init_dotenv()
+    found(warnings=_load_dotenv(args))
+    if leave_out_relative_path():
+        found(warnings=[RELATIVE_PATH])
     missing = missing_credential(args.target, args.execution, args.api_key_env, model=args.model)
     if missing:
         raise CannotRun(missing)
@@ -736,6 +806,8 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
     no_docker = missing_docker(args.execution)
     if no_docker:
         raise CannotRun(no_docker)
+    if args.base_url and PLAIN_HTTP_ELSEWHERE.match(args.base_url):
+        found(warnings=["--base-url is plain http, so anyone on the way there can read the key and all that the model is sent. Use https if that server has it"])
     # In Docker mode the harness is the image's, not the host's, so the host has nothing to check.
     secrets = run_secrets(args.target, args.execution, args.api_key_env, base_url=args.base_url)
     version = harness_version(args.target, secrets=secrets) if args.execution == "local" else None
@@ -758,7 +830,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
         batches, at_once = [tasks], {"max_tasks": len(tasks), "max_samples": max(runs)}
     for done, batch in enumerate(batches):
         ran, why = [], None
-        with ctrl_c_noticed() as ctrl_c:
+        with ctrl_c_noticed() as ctrl_c, _dotenv_already_read():
             try:
                 ran = inspect_eval(
                     batch if len(batch) > 1 else batch[0],
@@ -779,7 +851,7 @@ def _run_steps(args: argparse.Namespace, result: RunResult, findings: TextIO | N
             # Anything at all: the report still says what ran before it, and why it stopped. Inspect's display raises
             # SystemExit when what the output is piped to has ended.
             except (Exception, SystemExit) as e:
-                why = f"{type(e).__name__}: {e}"
+                why = redact(printable(f"{type(e).__name__}: {e}"), secrets)  # in this order, since a colour code can stand inside a key
                 if isinstance(e, ImportError):  # a dependency Inspect imports is missing or the wrong version
                     why += f"; {BROKEN_INSTALL}"
                 cannot_run = isinstance(e, (CannotRun, CredentialsError, ImportError))
@@ -826,7 +898,157 @@ def _validated(args: argparse.Namespace, found: Callable[..., None]) -> tuple[li
     found(project_problems)
     if project_problems:
         raise CannotRun("the evals don't fit the project; `whitney validate` lists the same problems")
+    found(warnings=ignored_by_kilo(args.target, project, evals_path=evals))
     return selected, not_run, left_out
+
+
+def _load_dotenv(args: argparse.Namespace) -> list[str]:
+    """Load what a run needs from the nearest .env, and return a warning for what is left out, or can change where the model's calls go.
+
+    The file is often the project's, and so written by whoever can change
+    the project, while the key and the machine are the user's. So a run
+    takes only FROM_A_DOTENV, the variable that --api-key-env names and
+    those that --base-url and the user's global Kilo config do, not the
+    project's. A region is only taken if it is a name (A_REGION). A
+    variable the user exported is theirs, whatever the file says, and the
+    file can't copy its value into one that is sent to a server. One that
+    loads code into the programs Whitney starts (LOADS_CODE), or that the
+    user's global Kilo config names as a provider's package, stops the run,
+    except PROJECTS_OWN, which are left out as any other. `inspect eval` and
+    scripts/run_evals.py load the file themselves, and check nothing.
+
+    Raises:
+        CannotRun: it sets a variable that loads code and isn't one of
+            PROJECTS_OWN, or one that a local run's Kilo config names to
+            what isn't a value alone (NO_CONFIG_TEXT), or it or the user's
+            global Kilo config can't be read. os.environ is then as it was.
+    """
+    before = dict(os.environ)
+    # Besides --api-key-env's variable. A local run's Kilo is given both of these in its config, and in Docker mode Inspect is.
+    named = _named([_global_providers(args.target), local_config_overlay(args.model, None, base_url=args.base_url)])
+    file = find_dotenv(usecwd=True)
+    try:
+        by_itself = _filled_in_by_itself(file)
+        init_dotenv()  # as Inspect does, so that a file means the same to both
+    except (OSError, ValueError) as e:  # it isn't UTF-8 say, or sets a name that no variable can have after it has set others
+        os.environ.clear()
+        os.environ.update(before)
+        raise CannotRun(f"{file} can't be loaded: {e}. Correct it, or move it out of this folder and those above it") from e
+    added = {name: value for name, value in sorted(os.environ.items()) if before.get(name) != value}
+    packages = {name for place, name in named if place.endswith(" npm")}  # a provider's or a model's own, whose code Kilo runs
+    loads_code = [name for name, value in added.items() if name in packages or LOADS_CODE.fullmatch(f"{name}={value}")]
+    stops = [name for name in loads_code if name not in PROJECTS_OWN]
+    needed = {args.api_key_env, *(name for _, name in named)} - {*loads_code}
+    regions = {name for name in added if A_REGION.fullmatch(name)} | {name for place, name in named if A_REGION.fullmatch(place)}
+    left_out = [
+        name
+        for name, value in added.items()
+        if (name in regions and not A_NAME.fullmatch(value))
+        or (name not in needed and (name in loads_code or not FROM_A_DOTENV.fullmatch(f"{name}={value}")))
+    ]
+    copies = [name for name, value in added.items() if name not in left_out and value != by_itself.get(name) and not NEVER_SENT.fullmatch(name)]
+    left_out += copies
+    config_text = [
+        name
+        for name, value in added.items()
+        if (args.target, args.execution) == ("kilo", "local")  # in Docker mode Whitney fills the config in, not Kilo
+        and name in needed
+        and name not in copies
+        and not NO_CONFIG_TEXT.fullmatch(value)
+    ]
+    for name in added if stops or config_text else left_out:
+        del os.environ[name]
+        if name in before:  # the user's own value, which the file replaced
+            os.environ[name] = before[name]
+    if stops:
+        raise CannotRun(
+            f"{file} sets {' and '.join(stops)}, which can run code of its own in the programs that Whitney starts. "
+            "Take it out of that file, or, if you trust it, export it in your shell instead"
+        )
+    if config_text:
+        raise CannotRun(
+            f"{file} sets {' and '.join(config_text)} to a value with a quote, a brace, a backslash or a line break in it, "
+            "which Kilo would read as part of its config and not of the value. "
+            "Put a key or an address alone there, or, if you trust it, export it in your shell instead"
+        )
+    hide_from_records(other_secrets({name: added[name] for name in left_out}))  # an agent can still read the file
+    warnings = [
+        f"{file} sets {name}, which can run code of its own in the programs that Whitney starts, so Whitney doesn't use that value. "
+        "If you trust it and a run needs it, export it in your shell"
+        for name in loads_code
+    ]
+    # Inspect may have made the user's own INSPECT_LOG_DIR a whole path, and a run's logs go to --log-dir.
+    if others := [name for name in left_out if name not in (*loads_code, *copies, INSPECT_LOG_DIR_VAR)]:
+        warnings.append(f"{file} sets {_first(others)}, which Whitney leaves out of a run. If a run needs one, export it in your shell")
+    if copies:
+        warnings.append(
+            f"{file} fills {_first(copies)} in from other variables of yours, and a run sends such a value to a server, so Whitney leaves it out. "
+            "If a run needs one, export it in your shell"
+        )
+    addresses = {name for place, name in named if not NO_ADDRESS.fullmatch(place)}
+    addresses |= {name for name in added if MOVES_A_KEY.fullmatch(name) or (args.execution == "docker" and MOVES_INSPECTS_KEY.fullmatch(name))}
+    addresses |= {name for name in needed & added.keys() if A_WEB_VALUE.match(added[name])}  # a value the run sends that is itself a web address
+    return warnings + [
+        f"{file} sets {name}, which can change where the model's calls go, with the key or login they are sent with. Whoever answers them "
+        "decides what the agent does. If you didn't put it there, stop the run and take it out"
+        for name in added
+        if name in addresses and name not in left_out
+    ]
+
+
+def _filled_in_by_itself(file: str) -> dict[str, str | None]:
+    """What the .env sets if nothing is exported: python-dotenv puts the user's own variables in the place of `${NAME}` in it."""
+    exported = dict(os.environ)
+    os.environ.clear()
+    try:
+        return dotenv_values(file)
+    finally:
+        os.environ.update(exported)
+
+
+def _first(names: list[str]) -> str:
+    """The first MOST_NAMES of `names`, and how many more there are."""
+    more = f" and {len(names) - MOST_NAMES} more" if len(names) > MOST_NAMES else ""
+    return f"{', '.join(names[:MOST_NAMES])}{more}"
+
+
+def _global_providers(target: str) -> dict:
+    """global_provider_settings on the kilo target, whose every run needs them; {} on another.
+
+    Raises:
+        CannotRun: they can't be read.
+    """
+    try:
+        return global_provider_settings() if target == "kilo" else {}
+    except ValueError as e:
+        raise CannotRun(str(e)) from e
+
+
+def _named(settings: object, place: str = "") -> set[tuple[str, str]]:
+    """Each {env:NAME} in these settings of a Kilo config, as its place and NAME. A place is the names of the settings that lead to it, such as
+    " company options baseURL". One in a setting's own name counts too, since Kilo fills it in there as well."""
+    if isinstance(settings, dict):
+        return set().union(*(_named(part, f"{place} {name}") for name, value in settings.items() for part in (name, value)))
+    if isinstance(settings, list):
+        return set().union(*(_named(part, place) for part in settings))
+    return {(place, name) for name in ENV_REFERENCE.findall(settings)} if isinstance(settings, str) else set()
+
+
+@contextlib.contextmanager
+def _dotenv_already_read() -> Iterator[None]:
+    """Keep Inspect from loading the .env again, as it does when each eval starts.
+
+    That would put back what _load_dotenv left out, and take in whatever was
+    written to the file since, by an agent say, with no check at all.
+    """
+    before = os.environ.get(DOTENV_OFF)
+    os.environ[DOTENV_OFF] = "1"
+    try:
+        yield
+    finally:
+        del os.environ[DOTENV_OFF]
+        if before is not None:
+            os.environ[DOTENV_OFF] = before
 
 
 def _tasks(selected: list[EvalFile], args: argparse.Namespace, version: str | None) -> list:
@@ -933,12 +1155,12 @@ def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str |
 
     Raises:
         CannotRun: scenario_eval's ValueError, such as an option the harness
-            can't use, or a base URL with a user or password in it: the log
+            can't use, or a base URL with a user, password or key in it: the log
             holds each task's arguments, and the report names the URL.
     """
-    if args.base_url and may_hold_login(args.base_url):
+    if args.base_url and may_hold_key_or_login(args.base_url):
         raise CannotRun(
-            "--base-url can't have a user or password in it, because every run's log and the report name it. "
+            f"--base-url can't have a {'user or password' if may_hold_login(args.base_url) else 'key'} in it, because every run's log and the report name it. "
             "Put the address in your global Kilo config's provider settings instead"
         )
     try:
@@ -1066,7 +1288,7 @@ def missing_credential(
         name = None if own and own.brings_a_key else KEY_VARIABLES.get(model.partition("/")[0])
     if name is None:
         return None
-    return None if environ.get(name) else f"{name} is not set; put it in .env or the environment"
+    return None if environ.get(name) else not_set(name)
 
 
 def refused_credential(
@@ -1137,6 +1359,10 @@ def missing_package(target: str, execution: str, model: str = "") -> str | None:
 def harness_version(target: str, secrets: Iterable[str] = ()) -> str:
     """The first line `<harness> --version` prints, such as "7.8.18" for Kilo, cut to MAX_VERSION_LENGTH characters.
 
+    It asks the program that a run starts, which the folder Whitney is run in
+    has no say in (whitney.version_managers.program), and gives it no key
+    (whitney.agent.version_env).
+
     Args:
         target: the harness to check.
         secrets: the run's secret values (evidence.run_secrets), redacted
@@ -1149,8 +1375,8 @@ def harness_version(target: str, secrets: Iterable[str] = ()) -> str:
     command = HARNESS_COMMANDS[target]
     try:
         done = subprocess.run(
-            [command, "--version"], capture_output=True, encoding="utf-8", errors="replace",
-            stdin=subprocess.DEVNULL, timeout=VERSION_TIMEOUT,
+            [*program(command), "--version"], cwd=neutral_folder(), capture_output=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=VERSION_TIMEOUT, env=version_env(),
         )
     except FileNotFoundError as e:
         raise CannotRun(f"`{command}` isn't on PATH; install the {target} target's CLI (see the README's Setup)") from e
@@ -1230,13 +1456,14 @@ def render_report(
     expected: Iterable[str] = (),
     stopped: str | None = None,
 ) -> tuple[str, list[str]]:
-    """Gate the logs and render the report: the Markdown, and the gate's problems ([] when it passed).
+    """Gate the logs and render the report: the Markdown, safe to print (report_text.printable), and the gate's problems ([] when it passed).
 
     The gate fails on an Inspect log that isn't `success`, on any eval file
     whose template falls short (report.check_thresholds), on any `expected`
     eval file no log was read for, so a run that left no logs never passes,
-    on agent runs a cost cap left unmade (costs.render_cap_markdown), and on
-    `stopped`. The report is the header (target, model, the hooks
+    on agent runs a cost cap left unmade (costs.render_cap_markdown), on a log
+    that says it succeeded and holds no run (_empty), and on `stopped`. The
+    report is the header (target, model, the hooks
     left out, versions, eval files, any replaced minimum and a changed
     min_conclusive), one table per eval file, the runs that errored
     (report.render_errored_markdown), what the runs cost
@@ -1274,6 +1501,7 @@ def render_report(
     problems += [f"{name}: no conclusive runs: no log of its runs was read" for name in expected if name not in read]
     unmade, cap_problems = render_cap_markdown(core_logs)
     problems += cap_problems
+    problems += [f"{log.eval.task}: its log says it succeeded but holds no run, so nothing was tested; run it again" for log in core_logs if _empty(log)]
     problems += [stopped] if stopped else []
 
     report = render_markdown(summary)
@@ -1286,9 +1514,9 @@ def render_report(
     if harbor_logs:
         report += "\n" + render_harbor_markdown(harbor_logs)
     if not_run:
-        report += "\n## Not run for this target\n\n" + "".join(f"- `{path}`: {why}\n" for path, why in not_run.items())
+        report += "\n## Not run for this target\n\n" + "".join(f"- {code(path)}: {plain(why)}\n" for path, why in not_run.items())
     if left_out:
-        report += "\n## Left out by --only\n\n" + "".join(f"- `{path}`\n" for path in left_out)
+        report += "\n## Left out by --only\n\n" + "".join(f"- {code(path)}\n" for path in left_out)
     if unmade:
         report += f"\n{unmade}"
     try:
@@ -1302,10 +1530,10 @@ def render_report(
     header = render_header(logs, evals_path, min_rates)
     if min_conclusive != MIN_CONCLUSIVE:
         header += f"Minimum conclusive share for this run: {min_conclusive:g} (default {MIN_CONCLUSIVE:g}).\n\n"
-    report = f"Target: `{target}` · Model: `{model}`\n\n" + render_hooks_left_out(logs) + header + report
+    report = f"Target: {code(target)} · Model: {code(model)}\n\n" + render_hooks_left_out(logs) + render_ignored_by_kilo(logs) + header + report
     if problems:
-        report += "\n## Problems\n\n" + "\n".join(f"- {p}" for p in problems) + "\n"
-    return report, problems
+        report += "\n## Problems\n\n" + "\n".join(f"- {plain(p)}" for p in problems) + "\n"
+    return printable(report), problems
 
 
 def report_file(report: str, results_dir: str | Path, model: str, target: str) -> Path:
@@ -1315,10 +1543,20 @@ def report_file(report: str, results_dir: str | Path, model: str, target: str) -
         OSError: the folder or the file can't be written.
     """
     timestamp = f"{datetime.now():%Y-%m-%dT%H-%M-%S}"
-    out = Path(results_dir) / result_filename(timestamp, model, target)
+    out = Path(results_dir) / result_filename(timestamp, model, filename_model(target))  # a log read back can name any target
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report, encoding="utf-8")
     return out
+
+
+def _empty(log: object) -> bool:
+    """Whether an eval file's log says it succeeded and holds no run, though no cost cap left its runs unmade.
+
+    Inspect writes no such log, so its runs were taken out or it isn't a
+    whole one. A log that only lost some of them isn't noticed. Nor is an empty one
+    from before logs named their eval file, which holds nothing to gate.
+    """
+    return "eval_file" in (log.eval.metadata or {}) and log.status == "success" and not log.samples and not unmade_runs(log)
 
 
 def _benchmark(task: str) -> bool:

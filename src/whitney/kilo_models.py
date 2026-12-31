@@ -14,6 +14,7 @@ import functools
 import http.client
 import json
 import os
+import re
 import time
 import urllib.request
 from collections.abc import Callable, Iterable
@@ -28,6 +29,13 @@ MODELS_URL = "https://models.dev/api.json"
 HOSTS_COPY = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "kilo/models.json"  # Kilo's own, if it's installed
 CONTAINERS_COPY = ".cache/kilo/models.json"  # below the container's home folder
 FRESH = 5 * 60  # seconds; Kilo 7.10.0 downloads the list again when its copy is older
+# What says that a setting may hold a login, wherever it is in the setting's name: a word of it (apiKeyPrimary, auth_header),
+# or a part of a name with no breaks between its words (apikeyprimary, dbpasswd). agent.py's lists judge a name by its end.
+LOGIN_WORDS = frozenset({
+    "key", "keys", "token", "tokens", "auth", "cred", "creds", "jwt", "pat", "pem", "cert", "certificate", "private", "signature",
+    "dsn", "connection", "session", "cookie", "login", "licence", "license",
+})  # fmt: skip
+LOGIN_PARTS = re.compile(r"apikey|keyring|secret|passw|pwd|passphrase|passcode|pass$|credential|bearer|authorization")
 NOT_IN_DOCKER = "not-in-docker-mode"  # stands for a provider that Kilo doesn't have
 DOWNLOAD_TIMEOUT = 60  # seconds; the list is about 7 MB
 
@@ -115,13 +123,22 @@ def container_provider(model: str, bridge: dict[str, str]) -> dict[str, dict]:
     """The `provider` settings that have the container's Kilo ask for `model` at `bridge`, the options that reach Inspect's bridge.
 
     From the user's own settings for the provider, it keeps the models, their
-    limits and their prices, and no key, header or address.
+    limits and their prices, and no header, address or setting whose name says
+    it holds a key (agent.without_secrets, names_a_login). A key under a name
+    that doesn't say so is kept, so the agent writes these settings with
+    Inspect's log off.
     """
     from whitney.agent import without_secrets  # here, since agent.py imports this module
 
     own = own_provider(model)
     kept = without_secrets(own.settings) if own else {}
     return {bridge_kilo_model(model).partition("/")[0]: kept | {"options": kept.get("options", {}) | bridge}}
+
+
+def names_a_login(name: str) -> bool:
+    """Whether a provider setting called `name` may hold a login, so that a container isn't given it."""
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)
+    return any(word.lower() in LOGIN_WORDS for word in words) or LOGIN_PARTS.search(name.lower()) is not None
 
 
 @dataclass(frozen=True)

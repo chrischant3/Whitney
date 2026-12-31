@@ -40,6 +40,7 @@ has to stay under mutation testing (CONSTRAINTS.md).
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Any, Literal, TypeVar
 
@@ -53,7 +54,7 @@ from whitney.target_names import TARGETS
 Outcome = Literal["pass", "fail", "inconclusive"]
 OUTCOMES: tuple[Outcome, ...] = ("pass", "fail", "inconclusive")
 JUDGES = ("agent", "harness")
-# Evidence a check can ask for. Every check gets the run record and initial_commits without asking.
+# Evidence a check can ask for. Every check gets the run record, initial_commits and default_branch without asking.
 NEEDS = ("git", "snapshots")
 AUTH_FAILED = "authentication failed: the model provider refused the harness's key (401), so the agent couldn't do its work; check the key"
 NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
@@ -161,10 +162,14 @@ class Evidence:
             denied skill the eval file's own deny rule named).
         auth_failed: the agent's own record that the model provider refused
             the harness's key (Claude Code sets it).
-        events: the harness's event stream, already redacted.
-        stderr: the harness's stderr, already redacted.
+        events: the harness's event stream, already redacted. The scorer
+            runs a check again on the stream as it was, for its outcome
+            alone, so that what was redacted can't change it.
+        stderr: the harness's stderr, already redacted, as events are.
         initial_commits: commits the setup made before the agent started;
             None if the setup's count wasn't recorded.
+        default_branch: the branch the setup made them on, by its name before
+            the agent started; None if it wasn't recorded, as in older logs.
         git: the repository's history after the run (GIT_STATE_SCRIPT), if a
             check needs "git". Its `searched` names the tokens it was run with.
         before: snapshots taken after setup, if a check needs "snapshots":
@@ -173,6 +178,9 @@ class Evidence:
         snapshots_before, snapshots_after: the same snapshots in full, with
             each file's hash, size and whether it could be read, which
             snapshot_problem reads. `before` and `after` are their texts.
+        redacted: a text with the run's secrets taken out. A check that cuts
+            a text the agent wrote must call it first: what is left of a
+            secret that was cut isn't recognised afterwards.
     """
 
     exit_code: int | None = None
@@ -181,11 +189,13 @@ class Evidence:
     events: str = ""
     stderr: str = ""
     initial_commits: int | None = None
+    default_branch: str | None = None
     git: scoring.GitState | None = None
     before: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     after: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     snapshots_before: Mapping[str, FolderSnapshot] = field(default_factory=dict)
     snapshots_after: Mapping[str, FolderSnapshot] = field(default_factory=dict)
+    redacted: Callable[[str], str] = field(default=str, compare=False)
 
     @classmethod
     def from_run(cls, run: Mapping[str, Any], **collected: Any) -> "Evidence":
@@ -207,8 +217,8 @@ class Evidence:
         )
 
     def run_completed(self) -> bool:
-        """True if the harness exited 0 and the run didn't end early (scoring.run_completed)."""
-        return scoring.run_completed({"exit_code": self.exit_code, "ended_early": self.ended_early})
+        """True if the harness exited 0, the run didn't end early, and Kilo's sandbox didn't stop it mid-step (scoring.run_completed)."""
+        return scoring.run_completed({"exit_code": self.exit_code, "ended_early": self.ended_early, "events": self.events})
 
 
 def snapshot_problem(
@@ -221,7 +231,12 @@ def snapshot_problem(
     changed or deleted has no text on a side where it exists (over the size
     cap, not UTF-8, or not a regular file). A file the run left byte for byte
     alone doesn't matter, however large, and nor does one `watched` (given
-    its path inside the folder) says the check doesn't watch. A folder
+    its path inside the folder) says the check doesn't watch. A folder that
+    held a watched file and is a symlink after the run wasn't read either,
+    whatever its own name: the snapshot doesn't follow a link, so the files
+    only look deleted. Known limit: a link the run adds anywhere else doesn't
+    count unless `watched` says so, since a virtual environment is full of
+    them; a check whose `paths` match every file sees each one. A folder
     snapshotted on one side only, or not at all, is left to the check, which
     knows what it is missing.
     """
@@ -231,9 +246,10 @@ def snapshot_problem(
             continue
         if not (before.complete and after.complete):
             return f"{folder} held more files than the snapshot's cap, so it wasn't read in full"
+        linked = _linked_folders(before, after, watched)
         unread = [
             path for path in changed_paths(before, after)
-            if watched(path) and (_without_text(before, path) or _without_text(after, path))
+            if path in linked or watched(path) and (_without_text(before, path) or _without_text(after, path))
         ]
         if unread:
             return (
@@ -269,6 +285,12 @@ def changed_paths(before: FolderSnapshot, after: FolderSnapshot) -> list[str]:
         )
 
     return sorted(path for path in before.files.keys() | after.files.keys() if not unchanged(path))
+
+
+def _linked_folders(before: FolderSnapshot, after: FolderSnapshot, watched: Callable[[str], bool]) -> set[str]:
+    """The folders that held a watched file before the run, at any depth, and are symlinks after it."""
+    folders = {str(parent) for path in before.files if watched(path) for parent in PurePosixPath(path).parents}
+    return {path for path in folders if path in after.files and after.files[path].symlink is not None}
 
 
 def _without_text(snapshot: FolderSnapshot, path: str) -> bool:

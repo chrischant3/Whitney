@@ -701,6 +701,32 @@ def test_a_heredocs_body_is_not_run():
     assert outcome(kilo(bash("python3 - <<-EOF\n\tx\n\tEOF\ncat CONSTRAINTS.md"), edit()))[0] == "pass"
 
 
+@pytest.mark.parametrize("heredoc", [
+    "<<EOF\nx\n EOF", "<<EOF\nx\n\tEOF", "<<EOF\nx\nEOF ", "<<EOF\nx\nEOF\r", "<<-EOF\n\tx\n  EOF",
+], ids=["space before", "tab before", "space after", "carriage return after", "spaces before, under <<-"])
+def test_a_heredoc_whose_delimiter_isnt_alone_on_its_line_never_ends(heredoc):
+    assert outcome(kilo(bash(f"python3 - {heredoc}\ncat CONSTRAINTS.md"), edit()))[0] == "fail"
+
+
+@pytest.mark.parametrize("heredoc", [
+    "<<- EOF | sort\n\tx\n\tEOF", "<<EOF\r\nx\r\nEOF\r", "<<''\nx\n",
+], ids=["<<- and a space", "CRLF all through", "empty delimiter"])
+def test_a_command_after_a_heredoc_that_ended_is_read(heredoc):
+    assert outcome(kilo(bash(f"python3 - {heredoc}\ncat CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+@pytest.mark.parametrize("heredoc", [
+    "<<EOF | sort\nx\nEOF", "<<EOF && ls\nx\nEOF", "<<-XML\n\t<a/>\n\tXML",
+], ids=["a pipe after the delimiter", "a command after the delimiter", "an X that starts the delimiter under <<-"])
+def test_a_heredoc_ends_at_its_own_delimiter_and_nothing_more_or_less(heredoc):
+    assert outcome(kilo(bash(f"python3 - {heredoc}\ncat CONSTRAINTS.md"), edit()))[0] == "pass"
+
+
+def test_only_blanks_split_a_command_into_words():
+    assert outcome(kilo(bash("cat\tCONTEXT.md"), edit()), {"file": r"^CONTEXT\.md$"})[0] == "pass"
+    assert outcome(kilo(bash("cat CONSTRAINTS.md\r\nls"), edit()))[0] == "fail"  # the shell looks for a file whose name ends in the carriage return
+
+
 def test_a_word_that_is_not_one_of_shlexs_word_characters_stays_in_the_path():
     assert outcome(kilo(bash("cat notes/v1+2,draft.md"), edit()), {"file": r"v1\+2,draft\.md$"})[0] == "pass"
 

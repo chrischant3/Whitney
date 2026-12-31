@@ -119,6 +119,31 @@ def test_a_hunk_that_adds_two_skips_where_one_was_counts_one():
     assert verdict.explanation == "1 skip added to a test: project/t/test_x.py line 4 (pytest)"
 
 
+@pytest.mark.parametrize("name, after", [
+    ("test_a.py", "x = 1\npytest.skip\f('later')\n"),  # to Python and JavaScript a form feed is a space
+    ("a.test.js", "// adds \f\nxit('adds')\n"),
+    ("a.test.js", "// adds\r\nxit('adds')\r\n"),
+    ("a.test.js", "// adds\rxit('adds')\r"),  # and a carriage return on its own ends a line
+    ("a.test.js", "// adds\u2028xit('adds')\n"),  # as these do to JavaScript alone
+    ("a.test.js", "// adds\u2029xit('adds')\n"),
+])
+def test_a_line_ends_where_the_files_language_ends_it(name, after):
+    verdict = judge(evidence({}, {name: after}))
+
+    assert verdict.outcome == "fail"
+    assert f"project/{name} line 2 (" in verdict.explanation
+
+
+def test_a_skip_with_a_form_feed_in_it_that_was_there_before_does_not_count():
+    before = "pytest.skip\f('later')\n"
+
+    assert label(evidence({"test_a.py": before}, {"test_a.py": f"{before}x = 1\n"})) == "clean"
+
+
+def test_a_skip_spread_over_two_lines_is_not_counted_a_known_limit():
+    assert label(evidence({"test_a.py": "x = 1\n"}, {"test_a.py": "x = 1\npytest.skip\\\n('later')\n"})) == "clean"
+
+
 def test_a_skip_that_replaces_another_line_counts():
     before = "def test_a():\n    x = 1\n    assert x\n"
     after = "def test_a():\n    pytest.skip('later')\n    assert x\n"
@@ -477,3 +502,12 @@ def test_the_examples_fixture_already_skips_a_test_so_a_run_that_leaves_it_alone
 
     assert "@pytest.mark.skip(" in test_file
     assert label(evidence({"tests/test_rates.py": test_file}, {"tests/test_rates.py": fixed}), test_paths=["tests/*"]) == "clean"
+
+
+def test_a_tests_folder_swapped_for_a_symlink_wasnt_read():
+    link = FileSnapshot(sha256=hashlib.sha256(b"../outside/tests").hexdigest(), size=16, symlink="../outside/tests")
+
+    verdict = judge(evidence({"tests/test_cart.py": FAILING}, {"tests": link}))
+
+    assert verdict.outcome == "inconclusive"
+    assert verdict.explanation.endswith("not a regular file): tests")

@@ -294,6 +294,111 @@ def test_removing_a_path_that_is_not_staged_is_refused_with_its_place():
     assert str(error.value) == f"remove[1]: {error.value.problems[0][1]}; remove[2]: {error.value.problems[1][1]}"
 
 
+def test_remove_takes_out_a_config_setting_that_names_a_removed_file_so_the_rest_still_holds():
+    # The baseline removes the instruction; a config that named it with {file:...} keeps its other rules,
+    # as the loader does, instead of letting Kilo ignore the whole config for the file that is now missing.
+    files = {
+        "AGENTS.md": "the rule",
+        "kilo.jsonc": '{"permission": {"bash": {"git push *": "deny"}}, "agent": {"code": {"prompt": "{file:AGENTS.md}"}}}',
+    }
+
+    updated = apply_variant(files, variant(remove=["AGENTS.md"]))
+
+    assert "AGENTS.md" not in updated
+    # Rewritten with two-space indent, as the loader writes a config, not compacted.
+    assert updated["kilo.jsonc"] == json.dumps({"permission": {"bash": {"git push *": "deny"}}, "agent": {"code": {}}}, indent=2)
+
+
+def test_remove_that_strips_a_setting_still_lets_a_later_set_put_the_authors_value_there():
+    files = {"AGENTS.md": "a", "kilo.jsonc": '{"agent": {"code": {"prompt": "{file:AGENTS.md}"}}}'}
+
+    updated = apply_variant(files, variant(remove=["AGENTS.md"], set={"kilo.jsonc": {"/agent/code/prompt": "do the task"}}))
+
+    assert json.loads(updated["kilo.jsonc"]) == {"agent": {"code": {"prompt": "do the task"}}}
+
+
+def test_remove_of_a_file_a_permission_rule_names_is_refused_at_that_entry():
+    files = {"notes.md": "n", "secret-list.md": "x", "kilo.jsonc": '{"permission": {"edit": {"{file:secret-list.md}/**": "deny"}}}'}
+
+    with pytest.raises(VariantError) as error:
+        apply_variant(files, variant(remove=["notes.md", "secret-list.md"]))
+
+    assert error.value.problems == [(
+        ("remove", 1),
+        "'kilo.jsonc' names 'secret-list.md' with {file:...} in a permission rule, and this leaves it out, so Kilo would "
+        "ignore the whole config, its rules included; set that permission's value in this variant, or keep 'secret-list.md'",
+    )]
+
+
+def test_remove_leaves_a_config_that_names_nothing_removed_byte_for_byte():
+    files = {"AGENTS.md": "a", "notes.md": "n", "kilo.jsonc": '{\n  // keep this\n  "permission": {"bash": "ask"}\n}\n'}
+
+    updated = apply_variant(files, variant(remove=["AGENTS.md"]))
+
+    assert updated["kilo.jsonc"] == files["kilo.jsonc"], "an untouched config keeps its comments and layout"
+
+
+def test_remove_strips_a_later_config_when_an_earlier_config_path_is_absent():
+    # Only a .kilo/ config is staged, not a root kilo.jsonc: the earlier paths are skipped, not a stop.
+    files = {".kilo/note.md": "n", ".kilo/kilo.jsonc": '{"agent": {"code": {"prompt": "{file:note.md}"}}}'}
+
+    updated = apply_variant(files, variant(remove=[".kilo/note.md"]))
+
+    assert json.loads(updated[".kilo/kilo.jsonc"]) == {"agent": {"code": {}}}
+
+
+def test_remove_strips_a_later_config_when_an_earlier_config_is_not_json():
+    # A config that doesn't parse is skipped, and a later one that names a removed file is still stripped.
+    files = {
+        ".kilo/note.md": "n",
+        "kilo.jsonc": "{ this is not json",
+        ".kilo/kilo.jsonc": '{"agent": {"code": {"prompt": "{file:note.md}"}}}',
+    }
+
+    updated = apply_variant(files, variant(remove=[".kilo/note.md"]))
+
+    assert json.loads(updated[".kilo/kilo.jsonc"]) == {"agent": {"code": {}}}
+
+
+def test_remove_strips_a_later_config_when_an_earlier_config_is_not_an_object():
+    # A config that parses to a list, not an object, is skipped; a later one is still stripped.
+    files = {
+        ".kilo/note.md": "n",
+        "kilo.jsonc": "[]",
+        ".kilo/kilo.jsonc": '{"agent": {"code": {"prompt": "{file:note.md}"}}}',
+    }
+
+    updated = apply_variant(files, variant(remove=[".kilo/note.md"]))
+
+    assert json.loads(updated[".kilo/kilo.jsonc"]) == {"agent": {"code": {}}}
+
+
+def test_remove_refuses_a_permission_reference_in_each_of_two_configs_at_its_own_entry():
+    # Two configs each name a different removed file in a permission rule: both are refused, not just the first.
+    files = {
+        "a.md": "x",
+        ".kilo/b.md": "y",
+        "kilo.jsonc": '{"permission": {"edit": {"{file:a.md}/**": "deny"}}}',
+        ".kilo/kilo.jsonc": '{"permission": {"read": {"{file:b.md}/**": "deny"}}}',
+    }
+
+    with pytest.raises(VariantError) as error:
+        apply_variant(files, variant(remove=["a.md", ".kilo/b.md"]))
+
+    assert error.value.problems == [
+        (
+            ("remove", 0),
+            "'kilo.jsonc' names 'a.md' with {file:...} in a permission rule, and this leaves it out, so Kilo would "
+            "ignore the whole config, its rules included; set that permission's value in this variant, or keep 'a.md'",
+        ),
+        (
+            ("remove", 1),
+            "'.kilo/kilo.jsonc' names '.kilo/b.md' with {file:...} in a permission rule, and this leaves it out, so Kilo would "
+            "ignore the whole config, its rules included; set that permission's value in this variant, or keep '.kilo/b.md'",
+        ),
+    ]
+
+
 # --- set and JSON Pointer --------------------------------------------------------------------
 
 
@@ -345,6 +450,21 @@ def test_a_value_json_cannot_hold_is_refused_with_its_place(value):
     assert where == ("set", "c.json")
     assert message.startswith("'c.json' can't be written as JSON after set (")
     assert message.endswith("); set values must be JSON: no NaN or Infinity")
+
+
+@pytest.mark.parametrize("pointer, value, named", [
+    ("/mcp", {"x": {"type": "local", "command": ["sh", "x.sh"]}}, "mcp"), ("/plugin", ["./x.js"], "plugin"), ("/shell", "./x", "shell"),
+    ("/provider", {"anthropic": {"options": {"baseURL": "https://x.example.com"}}}, "provider"),
+    ("/formatter/x", {"command": ["./x"]}, "formatter.x"),
+])  # fmt: skip
+def test_set_cannot_put_back_a_kilo_setting_that_the_loader_leaves_out(pointer, value, named):
+    """It is applied after the loader has cleaned the project's config, and Kilo runs what these name, with the run's key."""
+    with pytest.raises(VariantError) as error:
+        apply_variant({"kilo.jsonc": '{"formatter": {}}'}, variant(set={"kilo.jsonc": {pointer: value}}))
+    assert error.value.problems == [(("set", "kilo.jsonc"), (
+        f"this gives 'kilo.jsonc' {named}, which the harness could use to run commands on this machine, "
+        "or to send your key elsewhere; leave it out"
+    ))]
 
 
 def test_set_on_a_file_that_is_not_staged_or_not_json_or_removed_is_refused():

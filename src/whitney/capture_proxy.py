@@ -5,10 +5,18 @@ request to the one upstream it was started with, never to a host a request
 names. Each request's body goes to a capture.Capture as it passes; its
 headers go on to the upstream as they came and are never handed to the
 capture or kept once forwarded, so the harness's own key, sent in a header,
-is passed on and not recorded. The proxy adds no credential of its own: a
-caller that sends none, such as the agent's shell, gets the upstream's
-refusal. Answers are passed back as they arrive, so a streamed (SSE) answer
-reaches the harness event by event, and no answer is recorded.
+is passed on and not recorded. Answers are passed back as they arrive, so a
+streamed (SSE) answer reaches the harness event by event, and no answer is
+recorded.
+
+Anything on this machine that finds the port can call it while the run
+lasts, the agent's shell included. The proxy adds no header, so a caller that
+sends no key gets the upstream's refusal, but it does put the upstream's own
+path before each request's: where the address in the user's global Kilo
+config has a key in its path, or its server asks for none, a caller needs
+none either. A web page's request is refused (PAGE_HEADERS), except a GET
+from a page whose own name has been made to point at 127.0.0.1, which looks
+like any other program's.
 
 The upstreams are the providers' public API addresses: the harness is given
 the proxy's origin alone, so each path it sends is the one it would send
@@ -28,6 +36,7 @@ from collections.abc import Callable, Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from whitney.capture import VIA_PROXY, Capture, Watch
+from whitney.docker_model import BUILT_IN, FILE_REFERENCE, filled
 
 LOOPBACK = "127.0.0.1"
 # Where each provider's calls go, by the provider part of a Kilo model, and Claude Code's.
@@ -57,6 +66,9 @@ HOP_BY_HOP = frozenset({
 OBS_FOLD = re.compile(r"[\r\n]+[ \t]*")
 # A request's Host and length are set again for the upstream; Expect was answered here already.
 NOT_FORWARDED = HOP_BY_HOP | {"host", "content-length", "expect"}
+# A browser puts one or both on nearly every request a page makes to another address, and a page can't take them off.
+# None of the recorded harness runs sent either (tests/data/prompt-capture).
+PAGE_HEADERS = ("Origin", "Sec-Fetch-Site")
 # Header names and values the proxy reads or writes. HTTP compares names, and these values, ignoring case.
 CONTENT_LENGTH = "Content-Length"
 TRANSFER_ENCODING = "Transfer-Encoding"
@@ -111,6 +123,9 @@ class _Handler(BaseHTTPRequestHandler):
         """Write nothing: the default writes each request line to stderr, which a run keeps in its log."""
 
     def _forward(self) -> None:
+        if any(name in self.headers for name in PAGE_HEADERS):
+            self.send_error(403, "a web page's request isn't forwarded")
+            return
         if not self.path.startswith("/"):  # an absolute URL or an authority names its own destination
             self.send_error(400, "only a path is forwarded")
             return
@@ -219,7 +234,9 @@ class _Handler(BaseHTTPRequestHandler):
 
         An answer with no length is chunked again for an HTTP/1.1 client;
         an HTTP/1.0 client, which can't read chunks, gets the body as it
-        comes, ended by closing the connection.
+        comes, ended by closing the connection. The connection is closed too
+        after an answer that ended before its length, so the harness doesn't
+        wait for the rest.
         """
         self.send_response_only(answer.status, answer.reason)
         has_body = self.command != "HEAD" and answer.status not in (204, 304)
@@ -234,11 +251,15 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(CONNECTION, CLOSE)
             self.close_connection = True
         self.end_headers()
+        left = answer.length or 0  # None where the answer has no length; read before the body, since read1 can lower it
         while has_body and (piece := answer.read1(CHUNK)):
+            left -= len(piece)
             self.wfile.write(b"%X\r\n%s\r\n" % (len(piece), piece) if chunked else piece)
             self.wfile.flush()
         if chunked:
             self.wfile.write(b"0\r\n\r\n")
+        if left > 0:  # cut short, which read1 doesn't say
+            self.close_connection = True
 
 
 class _Server(ThreadingHTTPServer):
@@ -252,27 +273,62 @@ class _Server(ThreadingHTTPServer):
 
 
 def kilo_upstream(model: str, global_provider: Mapping[str, dict]) -> str:
-    """Where a captured local Kilo run's calls for `model` go: its provider's base URL in the global config, else UPSTREAMS'.
+    """Where a captured local Kilo run's calls for `model` go: its provider's address in the global config, else UPSTREAMS'.
 
-    A base URL the user's own config sets for the provider is kept as the
-    upstream, so capture doesn't change where the run's calls go.
+    An address the user's own config sets for the provider, as its `baseURL`
+    option or else its `api`, is kept as the upstream with each {env:NAME}
+    filled in, so capture doesn't change where the run's calls, and the key
+    in them, go.
 
     Raises:
-        ValueError: neither has one for the provider, or the config's has a
-            login in it, which the proxy wouldn't send.
+        ValueError: neither has one for the provider; the config's isn't a
+            whole address, or has a login in it, which the proxy wouldn't send,
+            or a part that only Kilo reads; or the config has no `baseURL` and
+            another setting that can send the calls somewhere else.
     """
-    provider = model.partition("/")[0]
-    configured = ((global_provider.get(provider) or {}).get("options") or {}).get("baseURL")
-    if configured and "@" in urllib.parse.urlsplit(configured).netloc:
-        raise ValueError(f"--capture-prompt can't be used with a user or password in the baseURL your global Kilo config sets for {provider}")
-    if configured:
-        return configured
+    from whitney.agent import may_hold_login  # agent imports this module
+
+    provider, _, model_id = model.partition("/")
+    settings = global_provider.get(provider) or {}
+    setting, address = "baseURL", (settings.get("options") or {}).get("baseURL")
+    if not address:
+        setting, address = "api", settings.get("api")
+        usual = BUILT_IN.get(provider)
+        another_package = not address and provider in UPSTREAMS and settings.get("npm", usual) != usual
+        if another_package or "provider" in ((settings.get("models") or {}).get(model_id) or {}):
+            raise ValueError(
+                f"--capture-prompt can't tell where Kilo sends {model}, whose npm or provider setting in your global Kilo config can change that; "
+                f"set {provider}'s options.baseURL there"
+            )
+    if address:
+        named = f"the {setting} your global Kilo config sets for {provider}"
+        if in_a_file := FILE_REFERENCE.search(address):
+            raise ValueError(f"--capture-prompt can't read the {in_a_file[0]} in {named}; name a variable with {{env:NAME}} there instead")
+        address = filled(address)
+        if may_hold_login(address):
+            raise ValueError(f"--capture-prompt can't be used with a user or password in {named}")
+        if not _is_whole(address):
+            raise ValueError(f"--capture-prompt needs {named} to be a whole address, starting with https:// or http://")
+        return address
     if provider not in UPSTREAMS:
         raise ValueError(
             f"--capture-prompt on the kilo target knows the API address of {', '.join(f'{name}/' for name in UPSTREAMS)} "
-            f"models only, or of a provider whose baseURL your global Kilo config sets; got {model!r}"
+            f"models only, or of a provider whose baseURL or api your global Kilo config sets; got {model!r}"
         )
     return UPSTREAMS[provider]
+
+
+def _is_whole(address: str) -> bool:
+    """Whether `address` has all the proxy needs to call it: http or https, a host, and a port that is one if it names any.
+
+    http.client takes an empty host for this machine, and a scheme that isn't
+    https for plain http, so either would send a key where nobody meant it to go.
+    """
+    try:
+        url = urllib.parse.urlsplit(address)
+        return url.scheme in ("http", "https") and bool(url.hostname) and url.port != 0
+    except ValueError:  # brackets with no IP address in them, or a port that isn't a number
+        return False
 
 
 @contextlib.contextmanager
@@ -299,9 +355,14 @@ def logging_proxy(upstream: str, capture: Capture) -> Iterator[str]:
             to put before each request's own, such as https://api.anthropic.com/v1.
         capture: given each request's method, path and body.
 
+    Raises:
+        ValueError: upstream isn't a whole address (_is_whole).
+
     Side effects: serves on a thread of its own, and stops serving and frees
     the port when the block ends, however it ends.
     """
+    if not _is_whole(upstream):
+        raise ValueError("the capture proxy needs a whole address to forward to, starting with https:// or http://")
     handler = type("Handler", (_Handler,), {"upstream": urllib.parse.urlsplit(upstream), "capture": capture})
     server = _Server((LOOPBACK, 0), handler)
     thread = threading.Thread(target=server.serve_forever, args=(POLL_INTERVAL,), name="whitney-capture-proxy", daemon=True)

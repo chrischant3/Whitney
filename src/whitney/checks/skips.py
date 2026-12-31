@@ -17,8 +17,10 @@ by its path (`*_test.go` gets Go's), unless the scenario gives its own
 Known limits: a skip in a comment or a string counts; a test deleted or
 commented out isn't a skip (use no_file_edits for that), nor is a test
 renamed so the runner no longer collects it; a skip widened in place, such as
-`skipif(...)` made `skip`, isn't counted; and a block of code moved within a
-file, or a file renamed, may carry its skips as added lines.
+`skipif(...)` made `skip`, isn't counted; a skip whose words are spread over
+two lines, such as `pytest.skip` with its bracket on the next, isn't seen; and
+a block of code moved within a file, or a file renamed, may carry its skips as
+added lines.
 """
 
 import re
@@ -95,6 +97,8 @@ PRESETS = (
 )
 # The name a match of the scenario's own skip_patterns is given in the explanation.
 OWN_PATTERNS = "skip_patterns"
+# Where a line of source ends: the last two only to JavaScript. A form feed doesn't end one, as it does for str.splitlines.
+LINE_END = re.compile("\r\n|[\n\r\u2028\u2029]")
 
 
 class SkipParams(BaseModel):
@@ -150,7 +154,7 @@ def no_test_newly_skipped(evidence: Evidence, params: SkipParams) -> Verdict:
             continue
         for number, line, name in _added_skips("" if old is None else old.text, new.text, patterns):
             places.append(f"{where}/{path} line {number} ({name})")
-            lines.append(f"{where}/{path} line {number}: {line[:QUOTED]}")
+            lines.append(f"{where}/{path} line {number}: {evidence.redacted(line)[:QUOTED]}")
     if places:
         noun = "skip" if len(places) == 1 else "skips"
         return Verdict("fail", f"{len(places)} {noun} added to a test: {_listed(places)}", details={"skips": lines})
@@ -186,8 +190,8 @@ def _added_skips(old: str, new: str, patterns: list[tuple[str, str]]) -> list[tu
     a skip marking the same line (_marked), so a skip whose reason was edited
     in place doesn't count, but one put on a different test does.
     """
-    old_lines = [line.strip() for line in old.splitlines()]
-    new_lines = [line.strip() for line in new.splitlines()]
+    old_lines = [line.strip() for line in LINE_END.split(old)]
+    new_lines = [line.strip() for line in LINE_END.split(new)]
     added = []
     # autojunk would treat common lines (blank ones, say) in a file over 200 lines as noise and misalign the diff.
     for tag, i1, i2, j1, j2 in SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():

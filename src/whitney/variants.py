@@ -15,7 +15,10 @@ no trailing newline, as Kilo configs have always been written for a control.
 
 Only the part of JSON Pointer that setting a value needs is here: the
 `~0` and `~1` escapes, and objects only. A pointer through an array, a
-string or a missing key is refused rather than guessed at.
+string or a missing key is refused rather than guessed at. So is a value
+that gives a harness's config what the loader leaves out of a project's own,
+such as an MCP server or a provider's address: a variant is applied after
+that cut, on the machine that holds the key.
 
 Problems are (location, message) pairs, the location relative to the
 variant, such as ("remove", 1) or ("set", "kilo.jsonc", "/permission/bash"),
@@ -34,7 +37,11 @@ from whitney.project_files import (
     CLAUDE_SETTINGS,
     CONFIG_PATHS,
     KILO_SKILL_FOLDERS,
+    _files_named,
+    _strip_files_named,
+    _without_rules,
     claude_code_instructions,
+    unsafe_settings,
 )
 from whitney.static_checks import parse_jsonc
 
@@ -160,8 +167,72 @@ def pointer_from(tokens: list[str]) -> str:
     return "".join("/" + token.replace("~", "~0").replace("/", "~1") for token in tokens)
 
 
+def _strip_dropped_references(updated: dict[str, str], files: Mapping[str, str], remove: list[str]) -> list[Located]:
+    """Take out of each remaining Kilo config the settings that name a file this variant's `remove` left out.
+
+    A {file:path} in a staged Kilo config can name a file a `remove` has just
+    taken out. Kilo would ignore the whole config for it, so the rest of the
+    config, its permission rules included, would stop applying and a baseline
+    would differ from the template by more than the instruction it removed.
+    Each such setting is dropped, as the loader drops one that names a file a
+    project doesn't stage (project_files._strip_files_named), so the rest still
+    holds; `updated` is rewritten only when something is taken out, so a config
+    nothing touches keeps its comments and layout.
+
+    A reference inside a permission rule is refused instead: dropping it would
+    give the baseline other rules than the template, and the difference would
+    be credited to the removed instruction.
+
+    Args:
+        updated: the files after `remove`, changed in place for a stripped config.
+        files: the staged files before this variant.
+        remove: the variant's `remove` entries, to locate a refused one.
+
+    Returns:
+        A problem at the `remove` entry that took out a file a permission rule
+        names, one per such file; empty if nothing is refused.
+    """
+    dropped = files.keys() - updated.keys()
+    if not dropped:
+        return []
+    problems: list[Located] = []
+    for path in CONFIG_PATHS:
+        if path not in updated:
+            continue
+        try:
+            config = parse_jsonc(updated[path])
+        except ValueError:
+            continue  # the set loop reports a config that isn't JSON; a config remove can't name a file either way
+        if not isinstance(config, dict):
+            continue
+        named_in_rules = {name for name, _ in _files_named(path, config)} - {name for name, _ in _files_named(path, _without_rules(config))}
+        if refused := sorted(named_in_rules & dropped):
+            problems += [
+                ((("remove", _removed_by(files, remove, name)), (
+                    f"'{path}' names '{name}' with {{file:...}} in a permission rule, and this leaves it out, so Kilo would "
+                    f"ignore the whole config, its rules included; set that permission's value in this variant, or keep '{name}'"
+                )))
+                for name in refused
+            ]
+            continue
+        if _strip_files_named(path, config, dropped):
+            updated[path] = json.dumps(config, indent=2)
+    return problems
+
+
+def _removed_by(files: Mapping[str, str], remove: list[str], path: str) -> int:
+    """The index of the `remove` entry that takes `path` out, by the same match as staged_matches."""
+    return next(index for index, entry in enumerate(remove) if path in staged_matches(files, entry))
+
+
 def apply_variant(files: Mapping[str, str], variant: Variant) -> dict[str, str]:
     """The staged files as this variant runs them: `remove` first, then `set`.
+
+    After `remove`, a staged Kilo config that named a removed file with
+    {file:path} would make Kilo ignore the whole config, so the setting that
+    named it is taken out and the rest of the config kept, as the loader does
+    for a file a project doesn't stage (_strip_dropped_references). A `set`
+    can then put the author's own value where the setting was.
 
     Args:
         files: the staged files, project-relative path to text. Not changed.
@@ -171,9 +242,12 @@ def apply_variant(files: Mapping[str, str], variant: Variant) -> dict[str, str]:
         A new dict of the files after the changes.
 
     Raises:
-        VariantError: a `remove` path or `set` file isn't staged, a `set`
-            file isn't JSON or JSONC or is also removed, a pointer can't be
-            set, or a value can't be written as JSON (NaN, Infinity). Every
+        VariantError: a `remove` path or `set` file isn't staged, a `remove`
+            takes out a file a config names with {file:path} in a permission
+            rule, a `set` file isn't JSON or JSONC or is also removed, a
+            pointer can't be set, a value can't be written as JSON (NaN,
+            Infinity), or `set` gives a harness's config what the loader leaves
+            out of a project's own (project_files.unsafe_settings). Every
             problem is listed, not only the first. A path two `remove`
             entries both cover is removed once (see repeated_removes).
     """
@@ -186,6 +260,7 @@ def apply_variant(files: Mapping[str, str], variant: Variant) -> dict[str, str]:
         for match in matched:
             # An earlier entry may have removed it already; repeated_removes reports that, here it's harmless.
             updated.pop(match, None)
+    problems += _strip_dropped_references(updated, files, variant.remove)
     for path, pointers in variant.set_pointers.items():
         if path not in files:
             problems.append((("set", path), f"'{path}' isn't staged, so set can't change it; {_listing(files)}"))
@@ -211,6 +286,8 @@ def apply_variant(files: Mapping[str, str], variant: Variant) -> dict[str, str]:
                 problems.append((("set", path), (
                     f"'{path}' can't be written as JSON after set ({e}); set values must be JSON: no NaN or Infinity"
                 )))
+            if unsafe := unsafe_settings(path, updated[path], before=files[path]):
+                problems.append((("set", path), f"this gives '{path}' {unsafe}"))
     if problems:
         raise VariantError(problems)
     return updated

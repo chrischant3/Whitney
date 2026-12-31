@@ -100,6 +100,21 @@ def test_a_refused_base_urls_login_isnt_repeated(tmp_path):
     assert "hunter2" not in str(refused.value)
 
 
+@pytest.mark.parametrize("address", ["://gw.example/path-part-Zq83mLt/api", "://gw.example/api?code=path-part-Zq83mLt"])
+def test_a_key_in_a_base_url_isnt_repeated(tmp_path, monkeypatch, capsys, address):
+    env = {"KILO_API_KEY": "k", "KILO_BASE_URL": f"http{address}"}
+    with pytest.raises(CredentialsError, match="got one that could have a key in it$") as refused:
+        resolve_gateway_credentials(env, tmp_path / "none.json", now=NOW)
+
+    monkeypatch.setenv("KILO_API_KEY", "k")
+    monkeypatch.setenv("KILO_BASE_URL", f"https{address}")
+    assert main() == 0
+
+    printed = capsys.readouterr().out
+    assert "base URL $KILO_BASE_URL" in printed
+    assert "path-part" not in f"{refused.value} {printed} {resolve_gateway_credentials()}"
+
+
 @pytest.mark.parametrize("base_url", ["http://localhost:8080/v1", "http://127.0.0.1:4000", "http://[::1]:9000"])
 def test_plain_http_is_allowed_to_a_local_proxy(tmp_path, base_url):
     creds = resolve_gateway_credentials({"KILO_API_KEY": "k", "KILO_BASE_URL": base_url}, tmp_path / "none.json", now=NOW)

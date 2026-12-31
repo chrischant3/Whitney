@@ -1,5 +1,10 @@
+import re
+import subprocess
+import sys
 from pathlib import Path
 from runpy import run_path
+
+import pytest
 
 _guard = run_path(str(Path(__file__).resolve().parents[1] / "scripts/floor_guard.py"))
 Line = _guard["Line"]
@@ -17,6 +22,24 @@ def test_clean_diff_has_no_findings():
 def test_new_suppression_comment_is_a_silenced_checker():
     for text in ("x = f()  # noqa: E501", "y = g()  # type: ignore", "if x:  # pragma: no cover", "z = 1  # pragma: no mutate"):
         assert _rules(added=[Line("src/a.py", 1, text)]) == ["silenced-checker"], text
+
+
+@pytest.mark.parametrize("comment", [
+    "# pragma no cover", "# PRAGMA: NO COVER", "# pragma: NO COVER", "#pragma:nocover", "# pragmano cover",
+    "# pragma: trivial, no mutate", "# pragma: no mutate block", "# no mutate  # pragma: trivial",
+])
+def test_every_spelling_that_coverage_or_mutmut_obeys_is_a_silenced_checker(branch, comment):
+    branch.write("app.py", f"x = 1\ny = 2  {comment}\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["silenced-checker app.py"])
+
+
+def test_a_comment_that_neither_tool_obeys_silences_nothing(branch):
+    branch.write("app.py", "x = 1  # a pragmatic default: no cover is given\ny = 2  # pragma: once\nz = 3  # callers do no mutation\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (0, [])
 
 
 def test_stub_and_todo_are_unfinished_work():
@@ -469,3 +492,541 @@ def test_the_guard_flags_a_duplicate_threshold_added_to_the_thresholds_module(tm
 
     assert flagged.returncode == 1
     assert "[threshold-unclear] src/whitney/thresholds.py:4: MIN_HELD is bound 2 times" in flagged.stderr
+
+
+# What a pull request holds must not decide what the guard sees of it. Each test below runs the
+# guard as floor-guard.yml does, on a branch of a small repository of its own.
+
+CONSTRAINTS_ON_MAIN = """\
+# Constraints
+
+- No secrets in source
+
+| Coverage | Changed lines >= 80% covered | diff-cover | task end |
+"""
+TESTS_ON_MAIN = """\
+import pytest
+
+pytest.importorskip("yaml")
+
+
+def test_one():
+    assert 1 + 1 == 2
+
+
+def test_two():
+    assert "a".upper() == "A"
+"""
+LOWERED = CONSTRAINTS_ON_MAIN.replace("80%", "10%")
+SKIPPED = "import pytest\n\n\n@pytest.mark.skip\ndef test_new():\n    pass\n"
+
+
+class Branch:
+    """A repository with `main` committed, and the branch `change` checked out."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.git("init", "-q", "-b", "main")
+        self.write("CONSTRAINTS.md", CONSTRAINTS_ON_MAIN)
+        self.write("tests/test_a.py", TESTS_ON_MAIN)
+        self.write("app.py", "x = 1\ny = 2\n")
+        self.commit("main")
+        self.git("checkout", "-q", "-b", "change")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.folder, check=True, capture_output=True, text=True).stdout
+
+    def write(self, name: str, content: str | bytes) -> None:
+        path = self.folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+
+    def link(self, name: str, target: str) -> None:
+        path = self.folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        path.symlink_to(target)
+
+    def commit(self, message: str = "change") -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def guard(self) -> tuple[int, list[str], str]:
+        """The guard's exit code, the rule and file of each finding, and all it printed."""
+        script = Path(__file__).resolve().parents[1] / "scripts/floor_guard.py"
+        run = subprocess.run([sys.executable, "-I", str(script), "--repo", ".", "--base", "main"], cwd=self.folder, capture_output=True, text=True)
+        found = re.findall(r"^  \[([\w-]+)\] (.*?):\d+: ", run.stderr, re.M)
+        return run.returncode, sorted(f"{rule} {file}" for rule, file in found), run.stdout + run.stderr
+
+
+@pytest.fixture
+def branch(tmp_path):
+    return Branch(tmp_path)
+
+
+def test_a_change_that_lowers_nothing_is_clean(branch):
+    branch.write("app.py", "x = 1\ny = 3\n")
+    branch.write("logo.png", b"\x89PNG\r\n\x1a\n\x00\xff\xfe\n+++ b/x\n")
+    branch.write("caf\u00e9/menu.md", "TODO: the menu\n")
+    branch.commit()
+
+    assert branch.guard() == (0, [], "floor-guard: clean\n")
+
+
+def test_attributes_that_call_every_file_binary_hide_nothing(branch):
+    branch.write(".gitattributes", "* -diff\n")
+    branch.write("CONSTRAINTS.md", LOWERED)
+    branch.write("tests/test_a.py", TESTS_ON_MAIN.replace("    assert 1 + 1 == 2\n", "    print()\n"))
+    branch.write("app.py", "x = 1  # noqa\ny = 2\n")
+    branch.commit()
+
+    code, found, _ = branch.guard()
+
+    assert code == 1
+    assert found == ["assertion-removed tests/test_a.py", "new-exception .gitattributes", "silenced-checker app.py", "threshold-lowered CONSTRAINTS.md"]
+
+
+def test_a_nul_byte_hides_nothing(branch):
+    branch.write("CONSTRAINTS.md", "<!-- \0 -->\n" + LOWERED)
+    branch.write("app.py", "x = 1  # \0\ny = 2  # noqa\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["silenced-checker app.py", "threshold-lowered CONSTRAINTS.md"])
+
+
+@pytest.mark.parametrize("before, after", [
+    pytest.param("", '"""\n++ b/notes.txt\n"""\nx = 1  # noqa\n', id="added"),
+    pytest.param('"""\n-- a/notes.txt\n-- /dev/null\n"""\n', "x = 1  # noqa\n", id="removed"),
+])
+def test_a_line_that_looks_like_a_diffs_own_header_is_only_a_line(branch, before, after):
+    branch.git("checkout", "-q", "main")
+    branch.write("lib.py", before)
+    branch.commit("lib.py on main")
+    branch.git("checkout", "-q", "-B", "change")
+    branch.write("lib.py", after)
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["silenced-checker lib.py"])
+
+
+def test_a_removed_line_that_looks_like_a_header_does_not_hide_the_assertions_after_it(branch):
+    branch.git("checkout", "-q", "main")
+    branch.write("tests/test_b.py", 'TEXT = """\n-- a/notes.txt\n"""\nassert TEXT\nassert len(TEXT) > 1\n')
+    branch.commit("test_b.py on main")
+    branch.git("checkout", "-q", "-B", "change")
+    branch.write("tests/test_b.py", "TEXT = 1\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["assertion-removed tests/test_b.py"])
+
+
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "untracked"])
+@pytest.mark.parametrize("name", ["tests/test a.py", "tests/test_\u00e9.py", 'tests/test_"q".py', "tests/test_\\n.py", "tests/test_\t.py", "tests/test_\u00e9 b.py"])
+def test_an_oddly_named_python_file_is_still_read_as_python(branch, name, committed):
+    branch.write(name, "x = 1  # noqa\n")
+    if committed:
+        branch.commit()
+
+    shown = name.replace("\t", "\\t")  # a control character is printed as its escape
+
+    assert branch.guard()[:2] == (1, [f"silenced-checker {shown}"])
+
+
+def test_a_deleted_test_with_a_space_in_its_name_is_flagged(branch):
+    branch.git("checkout", "-q", "main")
+    branch.write("tests/test_b c.py", "x = 1\n")
+    branch.commit("another test on main")
+    branch.git("checkout", "-q", "-B", "change")
+    (branch.folder / "tests/test_b c.py").unlink()
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["test-deleted tests/test_b c.py"])
+
+
+def test_a_file_name_cannot_write_a_line_of_the_guards_own_output(branch):
+    # GitHub reads a line that starts with `::` as a command to the runner.
+    branch.write("a\n::add-mask::x.py", "x = 1  # noqa\n")
+    branch.commit()
+
+    code, _, printed = branch.guard()
+
+    assert code == 1
+    assert "[silenced-checker] a\\n::add-mask::x.py:1: x = 1  # noqa" in printed
+
+
+@pytest.mark.parametrize("end", ["\r", "\f", "\v", "\x1c", "\x85", "\u2028"])
+def test_a_line_end_that_only_some_programs_see_hides_nothing_after_it(branch, end):
+    # check.py's read_ratchets and load_ignore end a line at each of these; git doesn't.
+    row = "| Coverage | Changed lines >= 80% covered | diff-cover | task end |"
+    branch.write("CONSTRAINTS.md", CONSTRAINTS_ON_MAIN.replace(row, f"{row} {end}{row.replace('80%', '10%')}"))
+    branch.write(".constraintsignore", f"# One glob per line{end}*\n")
+    branch.write("app.py", f"x = 1  {end}# noqa\ny = 2\n".encode())
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["new-exception .constraintsignore", "silenced-checker app.py", "threshold-lowered CONSTRAINTS.md"])
+
+
+def test_an_ignore_entry_cites_the_comment_above_it_by_the_lines_git_counts():
+    text = "# E1: one \f more\nfirst\n# E3: three\n9f1e2d3c:tests/test_parity.py:generic-api-key:8\n"
+    entry = Line(".gitleaksignore", 4, "9f1e2d3c:tests/test_parity.py:generic-api-key:8")
+
+    assert [f.rule for f in find_violations([entry], [], [], approved_exceptions={"E1"}, gitleaksignore_text=text)] == ["new-exception"]
+    assert find_violations([entry], [], [], approved_exceptions={"E3"}, gitleaksignore_text=text) == []
+
+
+@pytest.mark.parametrize("text", ["try:\r\n    f()\r\nexcept E:\r\n    pass\r\n", "try:\r    f()\rexcept E:\r    pass\r", "try:\n    f()\nexcept E:\n    pass"],
+                         ids=["CRLF", "CR", "no newline at the end"])
+def test_an_empty_except_is_found_whatever_ends_its_lines(branch, text):
+    branch.write("lib.py", text)
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["unfinished-work lib.py"])
+
+
+def test_a_file_whose_line_ends_change_loses_no_assertions(branch):
+    branch.write("tests/test_a.py", TESTS_ON_MAIN.replace("\n", "\r\n"))
+    branch.commit("Windows line ends\n\nSkip-reason: tests/test_a.py needs yaml")
+
+    assert branch.guard()[:2] == (0, [])
+
+
+def test_a_file_with_no_newline_at_its_end_keeps_the_next_files_apart(branch):
+    branch.git("checkout", "-q", "main")
+    branch.write("a.py", "x = 1")
+    branch.write("b.txt", "one")
+    branch.commit("files with no newline at their end")
+    branch.git("checkout", "-q", "-B", "change")
+    branch.write("a.py", "x = 1\ny = 2\nz = 3  # noqa")
+    branch.write("b.txt", "one\ntwo  # noqa")
+    branch.commit()
+
+    code, found, printed = branch.guard()
+
+    assert (code, found) == (1, ["silenced-checker a.py"])
+    assert "a.py:3: z = 3  # noqa" in printed
+
+
+def test_a_file_that_is_not_utf_8_is_read_all_the_same(branch):
+    branch.write("app.py", "x = 'caf\u00e9'  # noqa\ny = 2\n".encode("latin-1"))
+    branch.commit()
+    branch.write("untracked.py", "\f\nx = 'caf\u00e9'  # noqa\n".encode("latin-1"))
+
+    code, found, printed = branch.guard()
+
+    assert (code, found) == (1, ["silenced-checker app.py", "silenced-checker untracked.py"])
+    assert "untracked.py:2: x = " in printed
+
+
+@pytest.mark.parametrize("cookie, flagged", [
+    ("# -*- coding: utf-7 -*-", True), ("# vim: set fileencoding=latin-1 :", True), ("#!/usr/bin/python\n# coding: utf-7", True),
+    ("# -*- coding: utf-8 -*-", False), ("# coding: UTF8", False), ("# coding=utf_8", False), ("import x\nimport y\n# coding: utf-7", False),
+    ("open(p, encoding='ascii')", False),
+])
+def test_a_python_file_in_another_encoding_is_flagged_since_the_guard_reads_utf_8(branch, cookie, flagged):
+    # `# +AAo-` in UTF-7 is a comment to the guard, and ends the comment for Python.
+    branch.write("lib.py", f"{cookie}\nx = 1\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == ((1, ["silenced-checker lib.py"]) if flagged else (0, []))
+
+
+@pytest.mark.parametrize("new", ["tests/cases_a.py", "tests/test_a.txt", "tests/old/test_a.py", "docs/test_a.py"])
+def test_a_test_renamed_to_where_pytest_may_not_look_is_a_deleted_test(branch, new):
+    (branch.folder / new).parent.mkdir(exist_ok=True)
+    branch.git("mv", "tests/test_a.py", new)
+    branch.commit()
+
+    assert "test-deleted tests/test_a.py" in branch.guard()[1]
+
+    branch.git("commit", "-q", "--amend", "-m", f"move\n\nSkip-reason: tests/test_a.py is now {new}\nSkip-reason: {new} needs yaml")
+
+    assert branch.guard()[:2] == (0, [])
+
+
+def test_a_moved_tests_finding_gives_the_trailer_that_allows_it_and_no_skip_in_it(branch):
+    (branch.folder / "tests/scoring").mkdir()
+    branch.git("mv", "tests/test_a.py", "tests/scoring/test_a.py")
+    branch.write("tests/scoring/test_a.py", TESTS_ON_MAIN.replace('pytest.importorskip("yaml")\n', ""))
+    branch.commit()
+
+    [trailer] = re.findall(r"Skip-reason: \S+ <why>", branch.guard()[2])
+    branch.git("commit", "-q", "--amend", "-m", f"move\n\n{trailer.replace('<why>', 'sorted into a folder')}")
+
+    assert trailer == "Skip-reason: tests/test_a.py <why>"
+    assert branch.guard()[:2] == (0, [])
+
+    branch.write("tests/scoring/test_a.py", TESTS_ON_MAIN)
+
+    assert branch.guard()[:2] == (1, ["test-made-easier tests/scoring/test_a.py"])
+
+
+@pytest.mark.parametrize("folder", ["tests", ":(tests)"])  # git reads a path that starts with `:(` as a pattern, unless told not to
+def test_a_test_renamed_beside_itself_is_not_flagged_for_what_it_already_held(branch, folder):
+    branch.git("checkout", "-q", "main")
+    branch.write(f"{folder}/test_c.py", TESTS_ON_MAIN)
+    branch.commit("test_c.py on main")
+    branch.git("checkout", "-q", "-B", "change")
+    (branch.folder / folder / "test_c.py").unlink()
+    branch.write(f"{folder}/test_d.py", TESTS_ON_MAIN.replace("1 + 1 == 2", "1 + 2 == 3"))
+    branch.commit()
+
+    assert branch.guard()[:2] == (0, [])
+
+
+def test_a_renamed_test_that_loses_an_assertion_or_gains_a_skip_is_flagged(branch):
+    branch.git("mv", "tests/test_a.py", "tests/test_b.py")
+    branch.write("tests/test_b.py", TESTS_ON_MAIN.replace("    assert 1 + 1 == 2", "    pytest.skip('later')"))
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["assertion-removed tests/test_b.py", "test-made-easier tests/test_b.py"])
+
+
+@pytest.mark.parametrize("name, content", [
+    ("tests/conftest.py", 'collect_ignore = ["test_a.py"]\n'),
+    ("tests/conftest.py", 'collect_ignore_glob = ["*_a.py"]\n'),
+    ("tests/conftest.py", "def pytest_ignore_collect(collection_path): return True\n"),
+    ("tests/conftest.py", "def pytest_itemcollected(item): item.add_marker(pytest.mark.skip(reason='later'))\n"),
+    ("conftest.py", 'collect_ignore = ["tests/test_a.py"]\n'),
+    ("tests/helpers.py", "slow = pytest.mark.skipif(True, reason='later')\n"),
+    ("tests/test_b.py", "pytestmark = pytest.mark.xfail\n"),
+    ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = ["--ignore=tests/test_a.py"]\n'),
+    ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-q --ignore-glob tests/*_a.py"\n'),
+    ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = [\n    "--deselect",\n    "tests/test_a.py::test_one",\n]\n'),
+])
+def test_a_test_left_out_from_outside_its_file_needs_a_reason_too(branch, name, content):
+    branch.write(name, content)
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, [f"test-made-easier {name}"])
+
+    branch.git("commit", "-q", "--amend", "-m", f"change\n\nSkip-reason: {name} the service is gone")
+
+    assert branch.guard()[:2] == (0, [])
+
+
+def test_settings_and_helpers_that_leave_no_test_out_are_clean(branch):
+    branch.write("pyproject.toml", '[tool.pytest.ini_options]\n# --ignore is not for here\naddopts = ["-m", "not e2e"]\n\n[tool.x]\nargs = ["--ignore-missing-imports"]\n')
+    branch.write("tests/conftest.py", "import pytest\n\n\n@pytest.fixture\ndef folder(tmp_path):\n    return tmp_path  # fmt: skip\n")
+    branch.write("tests/helpers.py", "CASES = pytest.mark.parametrize('n', [1, 2])\n")
+    branch.write("app.py", "MARK = 'pytest.mark.skip'\n")  # the program's own code, which reads other people's tests
+    branch.commit()
+
+    assert branch.guard()[:2] == (0, [])
+
+
+def test_a_deleted_test_is_reported_once_and_its_reason_covers_its_assertions(branch):
+    (branch.folder / "tests/test_a.py").unlink()
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["test-deleted tests/test_a.py"])
+
+    branch.git("commit", "-q", "--amend", "-m", "tidy\n\nSkip-reason: tests/test_a.py tests what is gone")
+
+    assert branch.guard()[:2] == (0, [])
+
+
+@pytest.mark.parametrize("moved_to", [None, "docs/CONSTRAINTS.md"], ids=["deleted", "renamed"])
+def test_constraints_md_cannot_be_taken_away(branch, moved_to):
+    text = (branch.folder / "CONSTRAINTS.md").read_text()
+    (branch.folder / "CONSTRAINTS.md").unlink()
+    if moved_to:
+        branch.write(moved_to, text)
+    branch.commit()
+
+    code, found, printed = branch.guard()
+
+    assert (code, set(found)) == (1, {"threshold-lowered CONSTRAINTS.md"})
+    assert "removed: - No secrets in source" in printed
+
+
+def test_a_rules_row_taken_out_of_constraints_md_is_flagged_and_an_exceptions_row_is_not():
+    rule = Line("CONSTRAINTS.md", 12, "| Coverage | Changed lines ≥ 80% covered | diff-cover | task end |")
+    exception = Line("CONSTRAINTS.md", 30, "| E2 | gitleaks | tests/x.py | fake token | @me | 2027-01-01 |")
+    renamed = Line("CONSTRAINTS.md", 12, "| Coverage, changed lines | ≥ 10% covered | diff-cover | task end |")
+
+    assert _rules(removed=[rule]) == ["threshold-lowered"]
+    assert _rules(removed=[rule], added=[renamed]) == ["threshold-lowered"]
+    assert _rules(removed=[exception, Line("CONSTRAINTS.md", 40, "Some prose about 80%.")]) == []
+
+
+def test_a_table_laid_out_again_is_no_lowered_rule(branch):
+    table = "| Rule | Bar |\n|------|:---:|\n| Coverage | 80% |\n"
+    branch.git("checkout", "-q", "main")
+    branch.write("CONSTRAINTS.md", CONSTRAINTS_ON_MAIN + table)
+    branch.commit("a table on main")
+    branch.git("checkout", "-q", "-B", "change")
+    branch.write("CONSTRAINTS.md", CONSTRAINTS_ON_MAIN + "| Rule     | Bar   |\n| -------- | :---: |\n| Coverage | 80%   |\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (0, [])
+
+
+def test_a_rules_row_that_is_gone_says_what_to_keep_to_reword_it():
+    row = Line("CONSTRAINTS.md", 12, "| Coverage: changed lines | ≥ 80% covered | diff-cover |")
+    reworded = Line("CONSTRAINTS.md", 12, "| Coverage of changed lines | ≥ 85% covered | diff-cover |")
+    bullet = Line("CONSTRAINTS.md", 6, "- No secrets in source")
+
+    found = [f.text for f in find_violations([reworded], [row, bullet], [])]
+
+    assert found == [
+        "removed: | Coverage: changed lines | ≥ 80% covered | diff-cover |  (to change a rule, keep its first cell, `Coverage: changed lines`)",
+        "removed: - No secrets in source",
+    ]
+
+
+@pytest.mark.parametrize("old, new", [("lib.txt", "lib.py"), ("tests/cases.txt", "tests/test_cases.py")])
+def test_a_file_renamed_to_python_is_read_as_python(branch, old, new):
+    branch.git("checkout", "-q", "main")
+    branch.write(old, "x = 1  # noqa\n")
+    branch.commit("text on main")
+    branch.git("checkout", "-q", "-B", "change")
+    branch.git("mv", old, new)
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, [f"silenced-checker {new}"])
+
+
+def test_a_test_replaced_by_a_link_is_a_deleted_test(branch):
+    branch.write("tests/cases.txt", "x = 1\n")
+    branch.link("tests/test_a.py", "cases.txt")
+    branch.commit("change\n\nSkip-reason: tests/test_b.py another")
+
+    assert branch.guard()[:2] == (1, ["silenced-checker tests/test_a.py", "test-deleted tests/test_a.py"])
+
+
+def test_a_link_replaced_by_the_test_itself_is_not_a_deleted_test(branch):
+    branch.git("checkout", "-q", "main")
+    branch.write("tests/cases.txt", "x = 1\n")
+    branch.link("tests/test_b.py", "cases.txt")
+    branch.commit("a link on main")
+    branch.git("checkout", "-q", "-B", "change")
+    (branch.folder / "tests/test_b.py").unlink()
+    branch.write("tests/test_b.py", "x = 1\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (0, [])
+
+
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "untracked"])
+@pytest.mark.parametrize("name, flagged", [("lib.py", True), ("evals/more.json", True), ("evals", True), ("evals/fixtures/repo/project/link", False), ("CLAUDE.md", False)])
+def test_code_or_an_eval_read_through_a_link_is_flagged(branch, name, flagged, committed):
+    branch.write("notes.txt", "x = 1  # noqa\n")
+    branch.link(name, "/".join([".."] * name.count("/") + ["notes.txt"]))
+    if committed:
+        branch.commit()
+
+    code, found, printed = branch.guard()
+
+    assert (code, found) == ((1, [f"silenced-checker {name}"]) if flagged else (0, []))
+    assert ("a symlink" in printed) == flagged
+
+
+def test_a_mode_change_and_a_submodule_are_not_violations(branch):
+    (branch.folder / "tests/test_a.py").chmod(0o755)
+    (branch.folder / "vendor").mkdir()
+    branch.git("add", "-A")
+    branch.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor")
+    branch.git("commit", "-q", "-m", "change")
+
+    assert all(mode in branch.git("diff", "main", "--raw") for mode in ("100755", "160000"))
+    assert branch.guard()[:2] == (0, [])
+
+
+@pytest.mark.parametrize("name", [".constraintsignore", ".gitleaksignore", ".gitleaks.toml"])
+def test_a_settings_file_that_is_a_link_stops_the_guard(branch, name):
+    # The diff shows only `#globs`, which reads as a comment, while the globs come from the file it names.
+    branch.write("#globs", "*\n")
+    branch.link(name, "#globs")
+    branch.write("app.py", "x = 1  # noqa\ny = 2\n")
+    branch.commit()
+
+    code, _, printed = branch.guard()
+
+    assert code == 2
+    assert f"{name} is a symlink" in printed
+
+
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "untracked"])
+@pytest.mark.parametrize("name, text", [
+    (".gitleaks.toml", ""), (".gitleaks.toml", "# nothing\n"), (".gitleaks.toml", '[allowlist]\npaths = [".*"]\n'),
+    (".gitattributes", "*.py -diff\n"), ("src/.gitattributes", "[attr]plain -diff\n* plain\n"),
+])
+def test_a_file_that_can_turn_the_secret_scan_off_needs_an_approved_exception(branch, name, text, committed):
+    branch.write(name, text)
+    if committed:
+        branch.commit()
+
+    code, found, printed = branch.guard()
+
+    assert (code, found) == (1, [f"new-exception {name}"])
+    assert "Exceptions" in printed.splitlines()[1]
+
+    branch.write(name, f"# CONSTRAINTS.md E7: why\nE8 = 1\n{text}")
+    branch.commit("change\n\nException-approved: E8")
+
+    assert branch.guard()[:2] == (1, [f"new-exception {name}"])
+
+    branch.git("commit", "-q", "--amend", "-m", "change\n\nException-approved: E7")
+
+    assert branch.guard()[:2] == (0, [])
+
+
+def test_scan_settings_already_on_main_are_flagged_only_when_they_change(branch):
+    branch.git("checkout", "-q", "main")
+    for name in (".gitleaks.toml", ".gitattributes"):
+        branch.write(name, "# CONSTRAINTS.md E7: why\n[extend]\n")
+    branch.commit("settings on main")
+    branch.git("checkout", "-q", "-B", "change")
+
+    assert branch.guard()[:2] == (0, [])
+
+    for name in (".gitleaks.toml", ".gitattributes"):
+        branch.write(name, "# CONSTRAINTS.md E7: why\n")
+    branch.commit("a line less")
+
+    assert branch.guard()[:2] == (1, ["new-exception .gitattributes", "new-exception .gitleaks.toml"])
+
+    for name in (".gitleaks.toml", ".gitattributes"):
+        (branch.folder / name).unlink()
+    branch.commit("neither")
+
+    assert branch.guard()[:2] == (0, [])
+
+
+@pytest.mark.parametrize("setting, value", [
+    ("diff.external", "true"), ("color.ui", "always"), ("color.diff", "always"), ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"),
+    ("diff.interHunkContext", "9"), ("diff.suppressBlankEmpty", "true"), ("core.quotePath", "false"), ("diff.renames", "copies"), ("diff.wordRegex", "."),
+])
+def test_a_persons_own_git_settings_change_nothing(branch, setting, value):
+    branch.git("config", setting, value)
+    branch.write("app.py", "x = 1  # noqa\ny = 2\n")
+    branch.write('tests/test_"\u00e9.py', SKIPPED)
+    branch.write("CONSTRAINTS.md", LOWERED.replace("# Constraints", "# The constraints"))
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["silenced-checker app.py", 'test-made-easier tests/test_"\u00e9.py', "threshold-lowered CONSTRAINTS.md"])
+
+
+def test_an_external_diff_viewer_in_the_environment_changes_nothing(branch, monkeypatch):
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", "true")
+    branch.write("app.py", "x = 1  # noqa\ny = 2\n")
+    branch.commit()
+
+    assert branch.guard()[:2] == (1, ["silenced-checker app.py"])
+
+
+def test_a_diff_git_cannot_make_is_not_a_clean_one(branch):
+    was = branch.git("rev-parse", "main:app.py").strip()
+    branch.write("app.py", "x = 1  # noqa\ny = 2\n")
+    branch.commit()
+    (branch.folder / ".git/objects" / was[:2] / was[2:]).unlink()
+
+    code, found, printed = branch.guard()
+
+    assert (code, found) == (2, [])
+    assert "main" in printed and "clean" not in printed
+
+
+def test_a_line_that_is_no_part_of_a_hunk_is_refused():
+    with pytest.raises(ValueError, match="git's diff"):
+        _guard["parse_diff"]("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n\x1b[31m-x = 1\x1b[m\n\x1b[32m+x = 2\x1b[m\n")

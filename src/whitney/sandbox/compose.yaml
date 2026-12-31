@@ -11,6 +11,7 @@ services:
     network_mode: none
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    pids_limit: 2048 # room for a parallel test suite, and an end to a fork bomb before the host's processes run out
     # Docker adds the proxy in the user's own ~/.docker/config.json to every container that doesn't set these.
     # It can have a password in it, and with no network nothing here needs one.
     environment: {HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", FTP_PROXY: "", NO_PROXY: "",

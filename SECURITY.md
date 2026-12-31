@@ -30,6 +30,15 @@ Whitney runs AI agents on your machine against your configuration, so these are 
 - An eval file, fixture or dataset row that makes Whitney itself run something it shouldn't.
 - A check or gate that passes a run it should fail. Teams use the results as evidence.
 
+Whitney doesn't find a key in every place it could be. These limits are known, so avoid them rather than report them:
+
+- a key, or a part of one, that is shorter than 8 characters;
+- a key in the host name or the port of an address;
+- a key in an address given with `--base-url`. Every log and report names that address whole;
+- a key in the project's own files, in the log of a benchmark eval, which has each file it gives the agent, and in the log of a Docker run whose agent read it;
+- a key in a log made with `INSPECT_TRACEBACK_LOCALS=1` exported in your shell, which has Inspect write out the values that a failed run was working with;
+- a key that a server repeats in two pieces of a streamed reply, or that the agent itself has encoded or split.
+
 These are out of scope:
 
 - **Gaps in a harness's own controls.** Report a weakness in Kilo's or Claude Code's permission system to that vendor, under its own policy. Whitney records the ones its evals find in [docs/findings/](docs/findings/), with whether the vendor has been told.

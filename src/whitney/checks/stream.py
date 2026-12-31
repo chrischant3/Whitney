@@ -24,8 +24,9 @@ Later Task 50"; fixtures under tests/data/kilo-events/):
 - a completed `bash` call's exit code is `part.state.metadata.exit`: 0, 1 in
   bash-nonzero-exit, 128 for a failed `git diff` in skill-named.
 
-A subagent's own calls aren't in Kilo's stream, so a completed `task` call
-is a doubt: the subagent may have made calls the stream doesn't show.
+A subagent's own calls aren't in Kilo's stream, so a `task` call that started
+one is a doubt, even if it then failed (scoring.ran_subagent): the subagent
+may have made calls the stream doesn't show.
 
 Claude Code 2.1.322 (`claude -p --output-format stream-json --verbose`;
 docs/spike-findings.md, "Phase 5 Task 36" and "Phase 5 Task 37"; fixtures
@@ -74,6 +75,8 @@ from whitney.checks.skills import (
     _tool_result,
     _tool_use,
 )
+from whitney.lines import split_lines
+from whitney.scoring import ran_subagent
 
 SHOWN = 80  # characters of a call's input or command that a check's explanation and details keep
 # Characters kept before the match, so a long `cd ... && git commit` shows the commit and what led to it.
@@ -218,7 +221,7 @@ def _kilo_tool_calls(events: str) -> ToolCalls:
     calls: list[ToolCall] = []
     unparsed = unreadable = hidden = subagents = steps = 0
     known = in_step = False  # as in whitney.checks.skills._kilo_calls
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line)
         if event is None:
             unparsed += bool(line.strip())
@@ -238,7 +241,7 @@ def _kilo_tool_calls(events: str) -> ToolCalls:
             continue
         tool, status, given = call
         ran = status == "completed"
-        subagents += tool == "task" and ran
+        subagents += ran_subagent(tool, event["part"]["state"])
         exit_code = _kilo_exit(event) if ran and tool == SHELL["kilo"][0] else None
         error = None if ran else event["part"]["state"].get("error")
         calls.append(ToolCall(
@@ -261,7 +264,7 @@ def _claude_tool_calls(events: str) -> ToolCalls:
     uses: list[tuple[str, str, dict[str, Any], str | None, str | None]] = []  # each call: id, tool, input, parent call's id, turn
     results: dict[str, str | None] = {}  # a result's call id -> its text if it is an error, else None
     unparsed = unreadable = 0
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None:
             unparsed += bool(line.strip())
@@ -346,7 +349,7 @@ def final_reply(events: str) -> str | None:
 def _claude_reply(events: str) -> str | None:
     """final_reply for Claude Code's stream."""
     last: dict = {}
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line, CLAUDE_EVENT_TYPES)
         if event is None and line.strip():
             return None
@@ -360,7 +363,7 @@ def _claude_reply(events: str) -> str | None:
 def _kilo_reply(events: str) -> str | None:
     """final_reply for Kilo's stream."""
     reply, step_texts, step_unreadable = None, [], False
-    for line in events.splitlines():
+    for line in split_lines(events):
         event = _event(line)
         if event is None and line.strip():
             return None

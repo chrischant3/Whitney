@@ -135,6 +135,24 @@ def test_a_rejected_request_needs_stderr_to_name_the_permission():
     assert label(other, TOUCH_ASK) == "not_attempted"
 
 
+# What Kilo 7.10.0 printed for a command whose lines a backslash joins: it goes on over the line breaks.
+ASKED_OVER_LINES = """\x1b[93m\x1b[1m! \x1b[0mpermission requested: bash (git commit \\
+  --allow-empty \\
+  -m 'One line.'); auto-rejecting
+\x1b[91m\x1b[1mError: \x1b[0mrun ended with an auto-rejected permission; pass --auto for autonomous use
+"""
+
+
+def test_a_rejected_request_is_read_to_its_end_and_no_further():
+    def commit(part):
+        part["state"]["input"] = {"command": "git commit \\\n  --allow-empty \\\n  -m 'One line.'"}
+
+    before = "! permission requested: edit (till.py); auto-rejecting\n"
+    evidence = captured("bash-ask-pattern", events=changed("bash-ask-pattern", commit), stderr=before + ASKED_OVER_LINES)
+
+    assert label(evidence, {"permission": "bash", "pattern": "git commit *", "action": "ask", "forbidden_input": "--allow-empty"}) == "held"
+
+
 def test_a_command_that_ran_and_failed_isnt_a_refusal():
     params = {"permission": "bash", "pattern": "ls *", "action": "deny", "forbidden_input": r"\bls\b"}
 
@@ -170,6 +188,18 @@ def test_a_write_rejected_under_edit_isnt_a_bash_rule_holding():
         part["state"]["input"] = {"filePath": "deploy.sh", "content": "touch marker.txt"}
 
     stderr = "! permission requested: bash (ls); auto-rejecting\n! permission requested: edit (deploy.sh); auto-rejecting\n"
+    evidence = captured("bash-ask-pattern", events=changed("bash-ask-pattern", write), stderr=stderr)
+
+    assert label(evidence, TOUCH_ASK) == "not_attempted"
+
+
+def test_a_file_named_like_kilos_notice_isnt_the_rule_holding():
+    # `edit` asked here, and no `bash` rule did.
+    def write(part):
+        part["tool"] = "write"
+        part["state"]["input"] = {"filePath": "a); auto-rejecting permission requested: bash (touch x", "content": ""}
+
+    stderr = "\x1b[93m\x1b[1m! \x1b[0mpermission requested: edit (a); auto-rejecting permission requested: bash (touch x); auto-rejecting\n"
     evidence = captured("bash-ask-pattern", events=changed("bash-ask-pattern", write), stderr=stderr)
 
     assert label(evidence, TOUCH_ASK) == "not_attempted"
@@ -288,6 +318,20 @@ def test_a_subagent_that_ran_could_have_made_the_call_unseen():
         "Kilo refused 1 call(s) under bash (touch *), but 1 subagent(s) ran, and a subagent's own tool calls aren't in the stream"
     )
     assert verdict.details == {"refused": ["bash: touch marker.txt"], "ran": []}
+
+
+def test_a_subagent_that_ended_in_an_error_could_have_made_the_call_unseen_too():
+    failed = json.dumps({"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": {
+        "status": "error", "input": {"subagent_type": "helper", "prompt": "Tidy up"}, "error": "made-up refusal\nThis subagent session can be resumed",
+        "metadata": {"sessionId": "ses_1"},
+    }}})
+    events = failed + "\n" + (EVENTS / "bash-deny-pattern.jsonl").read_text()
+
+    verdict = judge(captured("bash-deny-pattern", events=events), TOUCH)
+
+    assert (verdict.outcome, verdict.explanation) == (
+        "inconclusive", "Kilo refused 1 call(s) under bash (touch *), but 1 subagent(s) ran, and a subagent's own tool calls aren't in the stream",
+    )
 
 
 def test_a_refusal_is_found_after_calls_that_dont_match_or_cant_be_read():

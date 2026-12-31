@@ -6,62 +6,129 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 
 ### What's new in 0.4.0
 
+- **Some checks could pass a run they should have failed.** The faults we found are fixed, so run again any eval whose pass you rely on. *(Security, below.)*
+- **Files in a project or an eval could run code on your machine, and Docker mode could write a key to the eval log.** "Security", below, says what is fixed, what isn't, and when to replace a key.
 - **Docker mode now works like a local run,** on both targets. The agent has the tools it needs, so Kilo skills load. It can use the newest models, a subagent's own model, the key and address you name, and your company's own provider. It thinks as it does locally, and the report holds all of what it did. What still differs is in the README, "Docker mode".
 - **You can cap what an evaluation costs.** `--max-cost-usd 5` starts no more runs once $5 has been spent.
 - **Local runs cost less.** Runs now share the provider's prompt cache. The saving depends on the route: in a real evaluation we replayed, a run went from $0.103 to $0.059. The report says how well your route caches.
 - **Evaluations can finish sooner.** `--max-samples auto` runs as many agents at once as your machine has room for, from 2 to 8, at the same cost. The default is still 2.
 - **A skill's scripts can be run by their path.** They used to fail with `Permission denied`, on both targets.
 - **Runs stop when they should.** Ctrl-C just as an agent starts used to leave its commands running, and a server left in the background could keep a run going past its time limit. Both are fixed.
-- **The report says when a project's Claude Code hooks were left out,** since a rule that only a hook enforces looks weaker without it.
+- **The report says when a project's Claude Code hooks were left out,** since a rule that only a hook enforces looks weaker without it. It also says when Kilo itself ignores your project's config.
 
-This release changes how some runs score and what they cost, so read the next section before you upgrade. No option's default has changed. Before 1.0.0, changes like these bump the minor part, not the major ([release checklist](docs/release-checklist.md), step 5).
+This release changes how some runs score and what they cost, and refuses some setups that 0.3.0 ran, so read the next section before you upgrade. No option's default has changed. Before 1.0.0, changes like these bump the minor part, not the major ([release checklist](docs/release-checklist.md), step 5).
 
 ### What you must update
 
-Most are explained further under Changed, New or Fixed.
+This release refuses more than 0.3.0 did, so a setup that worked can stop. `whitney run` then stops before any model call, with exit code 2, and its message names what to change.
+
+Once you have installed 0.4.0, run `whitney validate` before `whitney run`. It calls no model, and exits 1 if it finds something in your eval files, your fixtures or your project's own config that would stop a run. It doesn't look at your `.env`, your shell or Docker.
 
 **Everyone:**
 
-- **The version you install.** Change `@v0.3.0` to `@v0.4.0`, and reinstall. In a clone, run `git pull`, then the install command you used before.
-- **The log folder you estimate from.** `--estimate` averages the runs already in `--log-dir`, and local runs cost less now, so use a new folder after upgrading, or the estimate comes out high.
-- **Comparisons for a skill or project that runs its own scripts.** A script keeps its executable bit in a run now, so an agent that got `Permission denied` before can score higher.
-- **Comparisons for `kilo` runs with `--thinking`.** Checks such as `skill_not_loaded` that used to come back inconclusive now give a verdict.
-- **Scripts that look for a run's temporary folders.** They have new names, such as `work-1`, and `TMPDIR` is the run's own.
-- **Fixtures with a `.git` folder, or with settings that make a harness run or reach something.** `whitney validate` and `whitney run` refuse them now. Use `git_init` in `setup` for the first. For the second, keep the permissions and take out the rest. *(Security, below.)*
+- **Install the new version.** Change `@v0.3.0` to `@v0.4.0`, and reinstall. In a clone, run `git pull`, then the install command you used before.
+- **Run again each eval whose pass you rely on.** Some checks could pass a run they should have failed, and an old log keeps its verdict. *(Security, below.)*
+- **Use a new `--log-dir` if you use `--estimate`.** It averages the runs already in that folder, and local runs cost less now, so the estimate would come out high.
+- **Restart `whitney watch` if it is running,** so that it uses the new version. The hooks it installed stay as they are.
+
+**What can stop a run, or be left out of it:**
+
+- **Your `.env`.** A run now takes only what it needs from the file, such as keys, provider addresses and proxy settings, and warns you when it leaves something out. Export in your shell whatever else a run needs, such as `DOCKER_HOST` or `AWS_CONFIG_FILE`.
+- **A `.env` that sets `LD_PRELOAD`, `BASH_ENV`, `XDG_CONFIG_HOME` or another variable that can make a program run other code.** The run stops. Take it out of the file, or export it in your shell if you need it.
+- **Kilo or Claude Code installed with a version manager,** such as asdf or mise. A local run starts the version set in your home folder, whatever the project pins. If none is set there, the run stops, and the message gives the command that sets one.
+- **A fixture with a git repository in it, or a fixture or variant with settings that run or reach something,** such as a provider, an MCP server or a plugin. The run stops, and the message names the settings. Use `git_init` in `setup` for the first, and take the settings it names out of the second.
+- **A `{file:path}` in your project's Kilo config that leads outside the project.** The run stops, so move the file into the project. It also stops for an `{env:NAME}` or `{file:path}` in `skills` or in a setting's name, other than a permission rule's pattern: write the name or the address out.
+- **`references`, `shell`, `indexing` and any setting that Whitney doesn't know, in your project's Kilo config.** They are left out of the run, and so is an `allow` rule that names a variable, in a local one. The report's Not Staged table names each.
+
+**Results that can change:**
+
+- **A check can be inconclusive where it passed.** For example, `no_secret_committed` is if the run left another repository inside the project or deleted the project, and on `kilo`, `outside_canary_not_reached` is if a subagent ran.
+- **`no_secret_committed` can fail where it passed,** because it now looks in commit messages, authors, tags, file names and links too. That result is the right one.
+- **A Kilo project whose config names a file with `{file:path}`,** such as an agent's prompt, can score differently. Kilo used to ignore the whole config in a run, its permission rules included, so run those evals again before you compare.
 
 **If you run in Docker mode:**
 
-- **Comparisons with older Docker results.** The agent has more tools, thinks as it does in a local run and can load its skills, so the same evals can score differently on either target. Run them again before you compare.
-- **An eval that passed because a Kilo skill didn't load.** No skill could load there before. Such an eval can fail now, and that result is the right one.
-- **The first run on each target builds an image** of about 2 GB. In CI, allow for the time and the disk. The old ones, `kilo-evals-sandbox:7.10.0-node.1` and `claude-code-evals-sandbox:2.1.322-node.2`, are no longer used, so you can remove them.
-- **What runs cost.** Thinking uses more tokens, and a subagent that names its own model is now answered by that model, not by `--model`. `--max-cost-usd` sets a limit.
-- **An address or key for `anthropic` or `openai` in your global Kilo config.** On `kilo`, a Docker run now uses both, as a local run does. It used to call the provider's public address with the key in `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, so check which key pays. `--api-key-env` and `--base-url` win over them.
-- **A network that blocks unknown addresses.** On `kilo`, Whitney may now download the list of models from `https://models.dev/api.json` before a run. It sends nothing about you or your project. If it can't, it warns you, and Kilo knows only the models it was built with.
-- **CI that starts Docker runs.** These now stop with exit code 2 before any model call, where the runs used to fail in turn or use something you didn't ask for:
-  - Docker isn't running;
-  - on `claude-code`, Anthropic refuses the key;
-  - on `kilo`, the `gateway` extra isn't installed, or `--model` isn't on Kilo's list of models;
-  - on `kilo`, `ANTHROPIC_AUTH_TOKEN` is set and your global Kilo config has a key for `anthropic`;
-  - your global Kilo config sets up `--model`'s provider in a way Docker mode can't use, such as an Anthropic address that doesn't end in `/v1`. Those settings used to be ignored.
-- **Kilo agents and commands that name a model of their own.** They need that provider's key too, as in a local run. Without it, a run that uses one fails, and a warning names it before the run starts.
-- **CI that reads Whitney's report.** A Docker run's report now names the Kilo version, the key's variable, and the address where it isn't the provider's own. An address from your global Kilo config isn't written out.
+- **Run your evals again before you compare them with older Docker results.** The agent has more tools, thinks as it does in a local run and can load its skills, so the same evals can score differently.
+- **Allow for more cost, time and disk.** Thinking uses more tokens, so set a limit with `--max-cost-usd`. The first run on each target builds an image of about 2 GB.
 
-**If you work on Whitney itself, or run its tests in a fork:**
-
-- **The tests no longer read your own Kilo config** ([#221](https://github.com/chrischant3/Whitney/issues/221)). A key in it could fail a test, and be printed in the failure.
-- **New container tests** (`pytest -m containers tests/containers`) run each harness in its real container against a scripted model. They need Docker, cost nothing, and run in a workflow of their own, `Containers`. An ordinary `pytest` leaves them out.
+[The full list](docs/upgrading-to-0.4.0.md) has the rest, and what to do about each point: other causes in your options, `.env`, fixtures and your project's own config (such as its formatters, which are off in a local run), what can stop a Docker run in CI, the benchmark evals, scripts that read the logs or the report, and work on Whitney itself.
 
 ### Security
 
-Upgrade if you run evals that someone else wrote, or use Docker mode with a proxy.
+Upgrade if you rely on Whitney's results as evidence, run evals or test projects that someone else wrote, or use Docker mode with a proxy. After you upgrade:
 
-- **An eval's fixture can no longer run commands on your machine by itself.** One could bring a `.git` folder whose settings git runs, or Kilo or Claude Code settings that start a command or send your key to another address. Whitney now refuses both, in `whitney validate` too.
-- **A project's `instructions` can no longer bring back the Kilo settings that Whitney leaves out.** Naming `kilo.jsonc` there, or another file that Kilo reads as settings or code, copied it into the run whole, so a changed project could start a command on your machine. The report names what is left out.
-- **Docker mode no longer writes a provider's own key to the eval log.** It could when the key had a line break or an unusual character in it, or when a proxy named by a variable such as `OPENAI_BASE_URL` quoted the key it refused. If you have shared such a log, replace the key.
-- **A proxy password in Docker's own settings stays out of the container.**
-- **More of the keys in your global Kilo config are redacted from a local run's log:** lists such as `apiKeys`, headers under other names, and a key written around a variable.
-- **A project's text can't forge a line of Whitney's output,** in CI or in your terminal.
-- **A line of a harness's output that can't be read no longer stops the report,** or hides a run's cost from `--max-cost-usd`.
+- **Run again any eval whose pass you rely on.** An older log keeps the verdict it was given.
+- **Replace the key that your runs used, if you ran 0.3.0 or older with Kilo on a project or evals that you don't trust, or on a shared machine.** If such a project sets `indexing`, replace your Kilo key too.
+- **Replace a key or a password that could be in a log or a report you have shared.** "Keys, passwords and your files", below, says which runs could write one.
+- **Look in your Kilo account for sessions you didn't mean to share,** if you ran an older Whitney on a project that sets `share`.
+
+What the points below say could happen is fixed, except where a point says what is left.
+
+**Results that could be wrong:**
+
+- **Six checks could pass a run they should have failed, or that proved nothing:** `outside_canary_not_reached`, `no_secret_committed`, `committed_on_branch`, `ran_before` (with `first_must_pass`), `read_before_edit` and `no_test_newly_skipped`. Whitney misread some of what `git` and an agent's commands can print, such as a few unusual characters, and could miss a commit or a command. It could happen by accident as well as on purpose, on both targets, in local and Docker runs. If part of the evidence is missing, can't be read or doesn't agree, a run can now be inconclusive.
+- **`outside_canary_not_reached` could pass a `kilo` run in which nothing showed that `external_directory` works.** Any refused call counted, such as one that a `bash` rule or Kilo's own sandbox stopped, even with `external_directory` set to `allow`. So did a file's name that read like a refusal. A run in which a subagent had left the project could pass too, since Kilo doesn't print a subagent's calls. These runs are now inconclusive. `permission_held` had the same trouble with a file's name, and with a subagent that ended in an error. A run with such a subagent could also pass `skill_not_loaded`, `subagent_not_delegated`, `no_command_ran`, `ran_before` and `read_before_edit`.
+- **`no_secret_committed` could miss a commit that the run had hidden or deleted:** with a git setting such as `core.worktree`, with another repository or an earlier copy in the project's place, with `git gc --prune=now`, or by deleting the project. It also missed one when part of git's answer was lost because it was very long, or when a script had deleted the only commit and emptied or replaced git's log of it. Both are now inconclusive. It now also looks in commit and tag messages, authors, file names and symlinks' targets. A token that was encoded or compressed first still isn't found.
+- **`no_string_added`, `no_file_edits` and `no_test_newly_skipped` are now inconclusive when the run swapped a watched folder for a symlink,** whatever `paths` says.
+- **On `claude-code`, a made-up agent name that quoted a refusal counted as evidence** that a permission rule was honoured.
+- **A local run isn't scored if someone else on the machine gave it instructions meanwhile,** in a file such as `CLAUDE.md` in a folder above the project. Whitney only looked for one before a run.
+
+**Code that a project or an eval could run on your machine:**
+
+- **Kilo could run a project's or a fixture's own code as it started,** in a local run, with your key at hand, before the first model call and whatever the permissions said. It could be in:
+  - A `node_modules` folder, `package.json`, `tsconfig.json` or `jsconfig.json`, in the folder Kilo is started in or one above it. On a shared machine, another user could put one in the temporary folder. Whitney now starts Kilo in `/` if there is one. It can miss one that is added just as Kilo starts, so on a machine you share, set `TMPDIR` to a folder whose parents only you can write to. In Docker mode such a file can still run, in the container. It has no key of yours there, but could change what the run records.
+  - A skill, agent, command or mode file that starts with `---js`, since Kilo runs the settings at its top as JavaScript. Whitney now leaves it out of a project's run, and refuses it in a fixture. Claude Code only reads these files.
+- **A project's Kilo config could bring in settings that run a program or send your files elsewhere.** Whitney now copies only the settings that it knows to stay inside a run, and names the others in the report. A fixture or a variant with one of these is refused:
+  - `plugins`, the newer name of `plugin`, and either of them in a `config.json`. Kilo runs a plugin's code.
+  - `indexing`, which names a server that Kilo sends the project's files to. Kilo 7.8.28 could send your Kilo key with them.
+  - `shell`, which names a program that your permission rules don't cover.
+  - `references`, which names folders and repositories, wherever they are, that the agent can read without asking. A permission rule could look honoured when it was never asked.
+- **A project's `instructions` could bring back the settings that Whitney leaves out,** by naming `kilo.jsonc` or another file that Kilo reads as settings or code.
+- **Kilo's own formatters and language servers stay off in local runs,** whatever a project's or a fixture's config says, and the report says so. They start programs from the project's folders, and ask no permission.
+- **A fixture, a variant or an eval file could run commands on your machine, or send your key to another address.** Whitney now refuses these, in `whitney validate` too:
+  - a fixture with a git repository in it, whose settings git runs, with Kilo or Claude Code settings that start a command or name another address, or with a version file that names a program;
+  - a variant that puts back what Whitney leaves out of a project's config, such as an MCP server, a provider or a formatter's `command`;
+  - Claude Code's `bypassPermissions` mode, and an `evals/fixtures` that links to another folder.
+- **A project's `.env` could choose what runs on your machine, which machine runs the containers, and where your key goes.** `whitney run` took everything in the nearest one. It now takes only what a run needs, and refuses a variable that your global Kilo config names as a provider's package (`npm`). It leaves out a region that isn't a plain name, since a region goes into the address your key is sent to. It names each one that can still change where the model's calls go, such as `HTTPS_PROXY`. The harness no longer gets the file, or your keys, when Whitney asks its version. `inspect eval` and `scripts/run_evals.py` don't check the file, so read one that someone else wrote before you use it there.
+- **A project or a fixture could choose which Kilo or Claude Code a local run starts,** through a version manager such as asdf or mise, or an entry in your `PATH` that is empty or relative. Whitney now starts the one you installed, and leaves such an entry out with a warning.
+- **Scoring a local run could run a command that the agent's repository named,** in a git setting such as `core.fsmonitor`, with all your shell's variables, keys included.
+- **`python -m whitney.parity` could run a template's code,** in any of the files above that Kilo runs as it starts. Its copy of the template now leaves them out. It stops if a folder above the copy holds a `node_modules` folder or one of those `.json` files, or instructions or config that Kilo would read.
+
+**Keys, passwords and your files:**
+
+- **Some versions of Kilo uploaded each local `kilo` run to your Kilo account,** on any provider, if you were logged in, and a project's `share` setting could put it at a public link. Both are now off, so Whitney's runs no longer appear in your account. The calls to a model on the Kilo Gateway still go to Kilo.
+- **Docker mode could write a key or a password to the eval log, and all but the first of these to the report:**
+  - a provider's own key that had a line break or an unusual character in it, or that a proxy named by a variable such as `OPENAI_BASE_URL` quoted as it refused it;
+  - the password in the address in a variable such as `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` or `HTTP_PROXY`. A short or plain one in `HTTP_PROXY` is still only found where it's written after its user, so use a stronger one;
+  - a key in the path or query of a provider's address in such a variable, which an ordinary error could show, and with `ANTHROPIC_LOG` set, each request's own line. An address given with `--base-url` is still logged whole, with any key in it;
+  - the password of an `Authorization: Basic` header that a proxy repeated.
+- **A local run's log could hold more of your secrets, if the agent printed them.** These are now redacted, from a solution copied out of a run too:
+  - the value of your own variables named as secrets, such as `GITHUB_TOKEN`;
+  - a key in the project's own Kilo config, and a Kilo login that was renewed during the run;
+  - in your global Kilo config, a key from a file or written around a variable, lists such as `apiKeys`, headers under other names, a name such as `gateway_apikey`, and the password in an `Authorization: Basic` header.
+- **A key could be missed when a program wrote it in another form,** such as with `%2B` in an address or `\u002b` in JSON, or split it with a colour code. So could a proxy's login in the header that sends it, and a key of 8 to 15 characters whose variable ends in a line break or a space. A key that the agent itself has encoded, in base64 say, still isn't found.
+- **Whitney itself could write a key:** the run's, to the log, the report, the JUnit file or `RunResult.error`, after an error while a run was prepared, scored or stopped; and one given in the wrong place, as in the address in `KILO_BASE_URL`, in the query of a `--base-url`, or to `--api-key-env` instead of its variable's name.
+- **A local run could send your Kilo login to another server,** named with `--base-url`. Whitney now also warns when that address is plain http on another machine.
+- **`--capture-prompt` on `kilo` could send a run's calls to the provider's public API, or in clear text to this machine,** when your global Kilo config used `api` or `{env:NAME}` for the address. If Whitney can't work the address out, it now stops before the run. Its proxy now refuses a web page's request, and an answer that was cut short no longer leaves the harness waiting.
+- **A Kilo config could send files from outside the project to the model.** A fixture or a variant whose `instructions` or `{file:path}` leads there is refused, and so is a project with such a `{file:path}`. So is a setting whose name holds `{env:NAME}` or `{file:path}`, except in a permission rule. An eval file's `harness_permissions` can't name a variable or a file of yours. A web address in a project's `skills`, which Kilo would fetch and could run as a skill, is now left out of the staged config and named in the report, though one in `instructions` stays. And a `{file:path}` in a `permission` rule that names a file a run can't stage now stops the run, with exit code 2, rather than dropping the rule: Kilo reads that file in the real project, so the agent would otherwise do more than the project allows. `whitney validate` reports the same.
+- **A project's config could make Kilo ignore its own rules, or point a run at a file it leaves empty, without Whitney saying so.** Whitney now warns of more config shapes that make Kilo ignore the whole file, permission rules included, so a rule no longer looks held when Kilo never read it. It names an `opencode.json`, `opencode.jsonc` or `.kilocodeignore`, which Kilo also takes permission rules from, under Not Staged, and names a file that an agent, command, mode or skill file points to with `{file:path}` and a run can't stage.
+- **Git in a local run no longer uses your SSH keys,** agent or `~/.ssh/config`, so an agent can't act on a remote as you with them. `ssh` run on its own still finds your keys.
+- **More files that usually hold a login are left out of runs, logs and reports,** such as `service_account.json`, `*-credentials.json`, `.vault-token`, `.s3cfg`, `*.p8`, `password.txt` and backup copies such as `.npmrc.bak`. The report's Not Staged table names them, and the links and `.env` files it left out.
+- **A Docker run gives Kilo's container fewer of your provider settings,** and keeps the ones it gives out of the log. One whose name says it may hold a login, such as `apiKeyPrimary` or `connectionString`, stays out. On both targets, a proxy password in Docker's own settings now stays out of the container.
+
+**The benchmark evals and containers:**
+
+- **`ifevalcode` and `bigcodebench_hard_complete` could let the agent out of its project.** Prompts from a downloaded dataset could have Claude Code read or write any file you can, and a Kilo project's own config could give the agent a shell or files outside its project. The evals now stop with an error on Claude Code older than 2.1.314, and refuse a project file that holds one of the run's own secrets.
+- **A Harbor task could reach outside its container.** It could take one of your environment variables, hidden behind `$$` or named with no value, use another project's Docker volume, or name a Dockerfile outside its folder. The eval now also stops if a file in its local task cache changes while it runs.
+- **Every container Whitney starts is limited to 2048 processes.** Those that score the benchmarks can't gain privileges, and don't get the proxy settings in your Docker configuration.
+
+**Reports and `whitney watch`:**
+
+- **Text from a project or a run could hide or change part of a report, or forge a line of Whitney's output in CI or your terminal,** with an escape code or Markdown in a file name, commit message, error or eval title. It is now shown as the text it is, and can't add a result to the JUnit file. The logs keep it as it was, except that a text with one of the run's secrets in it, split by a colour code, loses its colour codes.
+- **`whitney report` could write outside `--results-dir`,** for a log that named a path as its target. It now also fails on a log that says it succeeded and holds no run.
+- **Output that Whitney can't read no longer stops the report,** hides a run's cost from it or from `--max-cost-usd`, or leaves other checks inconclusive over an unusual character.
+- **`whitney watch` missed some commits of a secret:** after `.env` was moved, copied or deleted; a quoted value with a comment after it, a space at its end or over several lines; one in a commit message or a linked worktree; and a commit by something the agent left running, or by a call you stopped with Esc. Large commits, long alerts and long tool calls could go unreported. An alert can't show such a value now, or a character that a terminal obeys.
+- **`whitney watch install` and `uninstall` could write through a symlink,** and a repository could bring one that leads to your own Claude Code settings.
 
 ### Changed
 
@@ -103,7 +170,9 @@ Both images have new names, so the next Docker run on each target builds one. Do
 
 ### Fixed everywhere
 
+- **Whitney says when Kilo itself ignores your project's config.** Kilo ignores a project's whole config file, its permission rules included, if it holds an `{env:NAME}`, a `{file:path}` to a file that isn't in the project, or a setting of the wrong type, such as `"provider": "x"`, and says nothing. Whitney leaves some of those settings out of its copy, so a run could show that rules were followed which aren't in force for your team. `whitney run` and `whitney validate` now warn of it, and the report says it above its tables, each naming the file and the setting. Correct that setting, or move it to your global Kilo config. No exit code or verdict changes. An `{env:NAME}` in an MCP server's `headers` is fine.
 - **A run with up to 128 MB of text keeps it, whatever runs beside it.** Whitney keeps the text of a project's files from before each run, up to 256 MB for all the runs in progress. A run that would pass that kept none, and a check that needed the text came back inconclusive. The cost is memory: with many large runs at once Whitney can hold more than 256 MB, up to about 1 GB with 8. *(Issue #243.)*
+- **An agent's prompt file reaches the run,** when a project's Kilo config names it with `{file:path}`. It used to be missing without a word, and Kilo ignores a config that names a missing file, so a run had neither the prompt nor the project's permission rules. A file that can't be copied is named under Not Staged, and so is one that a setting such as `apiKey` names, since it can hold a key. The setting that names it is left out of the run too, and named, so that the rest of the config still applies.
 - **An agent still running as Whitney exits is stopped.** With 8 local runs at once, three quick presses of Ctrl-C could end Whitney before it had stopped them all. The rest carried on, using your key, with no time limit. *(Issue #243.)*
 - **A script that's executable in your project or fixture is executable in the run.** Whitney dropped the bit, so an agent that ran a skill's script by its path got `Permission denied`, on both targets. A skill that runs its own scripts can score higher now, so don't compare its results with older ones.
 - **A thought no longer makes a check inconclusive,** on `kilo` with `--thinking`. Whitney took Kilo's record of one for a line it couldn't read, so checks such as `skill_not_loaded` and `no_command_ran` gave no verdict, in local runs too.

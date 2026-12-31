@@ -31,6 +31,7 @@ guard runs inside pytest, so a plain `pytest` or `mutmut run` has it too.
 Human decisions are recorded as commit-message trailers, so they show up in review:
 - `Skip-reason: <test file> <why>` allows the skips added in that test file.
 - The same trailer allows deleting that test file, and it's the only thing that does, even for a test in `.constraintsignore`.
+- The floor guard asks for that trailer in three more cases, naming the file: a skip added in a `conftest.py` or a test helper, an `--ignore` or `--deselect` in `pyproject.toml`, and a test file moved to another folder or to a name that isn't `test_*.py`.
 - `Exception-approved: E3` allows a new Exceptions row. Only a human adds this line.
 - The same trailer allows a new entry in `.constraintsignore` (citing its ID inline, `path  # E3`) or `.gitleaksignore` (citing it in the comment line above the entry). Without it the entry is flagged, and a new `.constraintsignore` glob doesn't take effect.
 - A `.constraintsignore` path is exempt from the pattern rules (suppressions, stubs, skips) only. A test there still can't lose assertions or be deleted.
@@ -107,10 +108,10 @@ Task 9 adds more codec-name cases (`agent.login_secrets`, `evidence._safe`
 twice and `evidence._text`); `$0` written as `XXshXX` or `SH` in
 `evidence.git_state`, the name `sh -c` gives the script, which
 `GIT_STATE_SCRIPT` never reads, so it can reach only sh's own messages on
-stderr, which nothing parses, and Inspect's own log lines and errors, which
-quote the whole command (a test would hold Inspect to its wording); the
-`", "` in `tasks._scenario_task`'s "it applies to" message, which joins a
-single name whenever that message is reached, since a target missing from a file's `targets` leaves room for only
+stderr, which nothing parses (gone since 2026-12-27: `evidence._read_git` gives
+a value of its own there, and checks that it is printed); the `", "` in `tasks._scenario_task`'s "it
+applies to" message, which joins a single name whenever that message is
+reached, since a target missing from a file's `targets` leaves room for only
 the other of the two; and `simplefilter("ignore")` without `FutureWarning`
 in `tasks._loaded`, whose block can raise no warning but version 1's
 `FutureWarning`. Task 10 adds `package_version("WHITNEY")` in
@@ -222,12 +223,12 @@ a space in it and a commit name has none. In `checks.git._copied`, `default=None
 in place of `0` for a reflog with no copy, which slices from the start and reads
 as false all the same; and `enumerate(log, )` counting from 0, which moves the
 slice back one entry onto the copy's own `Branch: copied` line, which never
-counts as a commit. `_branch_verdict` also reads the 0 a copy at the first entry then
-gives, as no copy, but only of a log whose first entry is a first commit.
+counts as a commit. The second went on 2026-12-25, when `_copied` came to compare
+each entry with the one before it. The first is as it was.
 What a run costs (issue #95, 2026-12-23) adds 4. `getattr(args, "estimate", None)` for
 `False` in `_check_args`, read only as a truth value. In `costs`: `value >= 0` for `> 0`
 in `_amount` (`_dollars` until #219), since a cost of 0 and an unusable one both count
-as 0.0; a missing event stream read as `"XXXX"` in `_runs`, as with the other missing
+as 0.0; a missing event stream read as `"XXXX"` in `_runs` (`_run` now), as with the other missing
 streams above; and `getattr(log.eval, "metadata")` without its default in
 `_on_subscription`, since every log Inspect reads has the field.
 A run that Ctrl-C stops (issue #206, 2026-12-23) adds one: `_print(done.report, None)`
@@ -248,19 +249,7 @@ A provider in the global Kilo config, and Docker's settings (issues #236 and #23
 two: in `docker_model._inspects`, `memoize=None` in place of `False`, which
 Inspect reads only as a truth value; and `"XXXX"` as the default `model` in `cli.missing_package`,
 which, like `""`, has no provider's name before a slash.
-The 0.4.0 release (#161, 2026-12-25): the full run on `main` at `5ea3d65` left 155 mutants alive, and 42
-weren't on the list. Tests now catch ten of those, and 12 hadn't been explained. In
-`agent.provider_secrets`, a default of `None`, or none, for a variable that isn't set (two): `re.sub`
-puts nothing in the text for `None`, as for `""` (tried on Python 3.11 to 3.14). The words of the
-`OverflowError` in `costs._amount` (three): `_run` catches it, and nothing shows them. In
-`docker_model`, `None`, or nothing, for the user's own provider where `answering_model` looks up the key
-a model has by default (four, one of them in `_default_key`): it does so only if that provider has no
-key, address or header, and then the variable is the one the model's name gives. `"XXXX"` for `""` there
-as the name of a variable, when the model has none (one): then there is no key, and either way Inspect
-is given only the model's name. `"XXXX"` as what the headers variable holds when it isn't set, in
-`_refuse_headers_no_request_can_carry` (one), since a request can carry either. And `rpartition` for
-`partition` in `kilo_models.asked_in_responses`: the name it splits has one slash.
-Every explanation above was checked again that day, and 22 of them were wrong: a test could tell the
+The 0.4.0 release (#161). Every explanation above was checked again on 2026-12-25, and 22 of them were wrong: a test could tell the
 mutant apart, and now does. Six read a file in the encoding of the user's locale, which was taken to be
 UTF-8 (`whitney.watch` and `project_files`). Eight held a large log or request whole in memory, which the
 code is written to avoid (`cli` and `capture_proxy`). The other eight needed an unusual but possible input:
@@ -269,6 +258,61 @@ that refused nothing in a run with a key (`tasks._redacted_refusal`), a branch w
 (`watch.Repo.fingerprint`), a reply that stops at the cap (`watch_client.ask`) and a compressed body
 damaged past it (two in `capture._read`). An explanation has to hold for whatever a user may have: their
 locale, disk, file names, variables and logs. Where one holds only while something is true, it says what.
+The security work for 0.4.0 (2026-12-27) adds these, each checked by a second reader who tried to
+tell it apart. The codec name's case in `agent.basic_login`, `agent._key_file`,
+`evalfile.fixture_files`, `project_files._load_kilo`, `tasks._turned_off`, `watch.run` and
+`parity._config_setting_rules` (both `encoding=None` and `"UTF-8"`). `None`
+for `False`, read only as a truth value: `keyed_by_id` in `agent.config_secrets`, `docker` in
+`claude_code._run`, `follow_symlinks` in `watch._env_files`, `left_running` in `watch.Watcher`,
+`ensure_ascii` in `project_files._reads_outside` and `_refuse_references`, `known` and `in_step` in
+`checks.permissions.permission_held`, and `refused_this_step` reset in `scoring._stopped_mid_tool_calls`,
+each read only through `not` or `and`. `None`, or no default,
+for `""` where `agent._filled_in`, `_from_files`, `_keep_the_login` and `_provider_addresses` look a
+variable up for `re.sub` (seven), which puts nothing in for either. `Host` in lower and upper case in
+`docker_model._Sending.addressed` (four), since a header's name means the same in any. `"XXXX"` for
+`""` in 13 places where neither can be found, shown or sent on: `agent._after_a_scheme` (two), since
+`redact` looks for nothing under 8 characters; `agent.basic_login` (two), whose answer is `None` for
+a value that is no login; `docker_model._check_custom_headers` and
+`_refuse_a_proxy_that_no_client_can_read`, since neither holds a login;
+`docker_model._leave_keys_out` (two), an address with no path or host to hide; `costs._run` and
+`tasks._checks_scorer` (two), a missing event stream or error output; `watch._left_running`; and
+`version_managers._start_of`, where neither starts a script. In `agent._login_forms`, the password
+taken where there is only a user: it is `""` there, too short to look for. In `costs._amount`, the
+words of the `OverflowError` (three), which `_run` catches. In `watch._as_run`, `None` for the start
+`0` (two), a start one character later (two), and a search that ends one character sooner: that
+character is always a backslash or a line break, and neither is in a shell's name. `"XX_XX"` for
+`"_"` there and in `scoring._can_erase_commits`: the text is only searched, by patterns that take
+either as part of a word. In `watch.Watcher`, `None` for the `on_alert` that does nothing (`whitney
+watch` always gives one of its own), and for the empty set of new commits in `handle` and
+`_between_calls`, read only as "are there any". Defaults that no caller leaves to themselves:
+`stays_in_project` in `claude_code._run` and `in_text` in `project_files._file_references`.
+`{"objects", "refs"} < held` for `<=` in `evalfile._repository_head`, where the folder always holds
+a `head` as well. `_linked_below(None, ...)` in `project_files._direct_md_files`, `_unsafe_to_stage`
+and `_walk_files`, as in `not_staged_reason` above. In `evidence.run_secrets`, other names for
+`--base-url` and its `baseURL` (five): `provider_secrets` takes the first for a provider's id and
+finds a login in any address, whatever its setting is called. In `docker_model`, `None` for `()` in
+`_refuse_a_service_address_that_would_show`, both false where they are read, `userinfo=None` for
+`b""` in `_leave_keys_out`, which httpx takes for none as well, `own` as `None` in `_default_key`,
+or not passed to it, and in the variable `answering_model` compares the key with (four), where a
+provider of the user's own has no key, address or header, so no variable that Inspect reads, and
+`"XXXX"` for `""` there, a variable that nobody sets. And `rpartition` for `partition` in
+`kilo_models.asked_in_responses`, on a name that always has one slash there. Two more survive and
+are not equivalent: `stacklevel=3`, or none, for the warning in `targets.build_agent`, which change
+the line of code that Python prints beside it. mutmut calls each function through one of its own, so
+the line differs in its runs, and a test of it would fail there on unchanged code. `"XXXX"` for
+`""` as the default event stream in `scoring.run_completed` and the fallback output in
+`evidence._read_git`: `_parse_events` finds no JSON in either, and `_read_git`'s value has no line
+break, so the kept remainder after its `partition` is empty whichever stands in.
+`_outside_paths(None, ...)` for the call's own tool in `scoring.judge_claude_code_access`, where the
+pending call is never a hand-off, so `None`, like the real tool, is not in `HANDOFF_TOOLS` and the
+same outside paths come back. `named.add(None)` for `named.add(referenced)` in the agent-file-reference
+loop of `project_files._load_kilo`, a dedup guard: a second agent file that names the same unstaged file
+adds the identical Not-Staged entry, which the final `sorted(set(...))` collapses. (The same guard for an
+opencode config the main loop also named is not equivalent, and a test now catches it: there the second
+entry carries a different reason.) Six explained
+above went the same day: tests now catch `encoding=None` in `watch.load_rules`, `rule_missing`,
+`_settings` and `env_secrets` (and `encoding` left out there), with a locale of their own, and
+`Repo.fingerprint` without `--format`, which stops at a branch whose commit has gone.
 
 ## Not covered, on purpose
 
@@ -279,7 +323,7 @@ locale, disk, file names, variables and logs. Where one holds only while somethi
 ## How to run
 
 ```bash
-pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # every extra; gitleaks and osv-scanner via brew
+pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # every extra, on Python 3.13 or later; gitleaks and osv-scanner via brew
 python scripts/check.py fast       # after an edit, a few seconds
 python scripts/check.py task --skip-mutation   # before handing work back: the tests, coverage and changed-line coverage; mutation testing is left to CI (below)
 python scripts/check.py task       # the same with mutation of the touched functions, as CI runs it on every pull request; not run locally
@@ -292,16 +336,31 @@ one to two minutes on one. pytest-cov combines the workers' coverage, and the
 figure matches a serial run. mutmut's pytest runs get no `-n`, since mutmut
 runs its own workers; a plain `pytest` stays on one process too.
 
+`tests/mutmut_runs.py`, a pytest plugin that `tests/conftest.py` registers, makes mutmut's runs
+quicker and does nothing outside them (#161). A mutant's run starts with the tests that caught
+that function's other mutants. Only the order changes: a mutant still survives only once every test
+that reaches it has passed. The clean run, of unchanged code, is shared between the cores, and the
+forced-fail run starts with tests that reach a function. mutmut is also told how long a test's
+setup takes, and every test that uses a shared fixture, not only the first. What it saves, and what
+limits a shard now, is in docs/mutation-testing-options.md. A fixture shared by a file or a session
+counts towards the 30-second limit of whichever test asks for it first, so keep it well under that.
+That limit fails a test once. If a mutant's test is still not over 10 seconds after that, or after it
+fails for another reason, the plugin ends its process, and the mutant counts as caught, as one that
+runs out of time does.
+
 CI runs on GitHub's hosted runners, which cost nothing for a public
 repository. Every pull request into main gets `check.py task`
-(`.github/workflows/checks.yml`), starting warm from the last weekly full
-run's mutmut results, so it mutates only the functions the diff touches, and reruns the mutants
+(`.github/workflows/checks.yml`), starting warm from the mutmut results of the
+last full run on main that finished, so it mutates only the functions the diff touches, and reruns the mutants
 that run left alive. Its mutants are dealt out to four jobs that run side by side, beside
-the tests (`check.py mutation-shard`); the `check.py task` job, the required check, merges
-their results and judges them as one run would (`check.py mutation-merge`, #161). Mutation testing runs only in CI (Christopher, 2026-12-18, #151):
+the tests (`check.py mutation-shard`), by how long each function took in that full run;
+the `check.py task` job, the required check, merges their results and judges them as one run would (`check.py mutation-merge`, #161). Mutation testing runs only in CI (Christopher, 2026-12-18, #151):
 on a laptop it competes with every other agent for the cores. Read a pull
 request's mutation result with `gh run view <id> --log | grep -E '\[(warn|pass|fail)\]'`,
 and fix a shortfall before the pull request leaves draft.
+The `check.py task` job also needs the suite to pass on Python 3.11, the oldest that Whitney supports.
+A job of its own runs it there, with a plain install, since the lock needs 3.13, and without
+`tests/test_harbor_tasks.py`, since the `harbor` extra needs 3.12.
 Each `mutmut run` gets a HOME made for that run, and `check.py` records
 `real HOME kept` as an error if any entry at the top of the real HOME went
 while it ran: a mutant can hand the code under test the caller's
@@ -315,6 +374,13 @@ a test starts, or a file moved or written over.
 tab (`.github/workflows/mutation-full.yml`); a fall in the project score fails
 that run, and GitHub emails the owner. Neither workflow edits this file: a
 person records a new ratchet value, in its own commit.
+That run is split across jobs too (#161): one runs everything but mutation, eight each test all the
+mutants of a share of the functions (`check.py full-shard`), and `mutation-merge` judges them together, with an
+error if the shards list different mutants or any mutant has no result. Each shard starts with no
+results. The last full run's say only how long each function took, so that the shares come out even,
+and none of its verdicts is reused.
+Pull requests start from the newest full run on main that gave every mutant a
+result: one that is cut off, or stops part way, doesn't save its results.
 
 Run `full` on GitHub only (Christopher, 2026-11-10): `gh workflow run
 mutation-full.yml --ref <branch>`, or "Run workflow" on the Actions tab. On a

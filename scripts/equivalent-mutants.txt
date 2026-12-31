@@ -1,5 +1,5 @@
-# Known equivalent mutants (#161): every survivor of the full mutation run on main at 5ea3d65
-# (Mutation (full), 2026-12-25) that no test has caught since, each with its function's hash from
+# Known equivalent mutants (#161): survivors of the full mutation run on main at 25ef1c9
+# (Mutation (full), 2026-12-31) that no test has caught since, each with its function's hash from
 # mutmut's .meta. CONSTRAINTS.md explains each one: no test can kill it on the Python that CI runs, or
 # for a few, only one that checks another program's words.
 #
@@ -11,31 +11,16 @@ whitney.agent.x__json_escaped__mutmut_2 701e9b69b951
 whitney.agent.x__run_with_overlay__mutmut_37 54058c43a23d
 whitney.agent.x__run_with_overlay__mutmut_39 54058c43a23d
 whitney.agent.x__run_with_overlay__mutmut_42 54058c43a23d
-whitney.agent.x_copy_outputs__mutmut_25 204be09c25ff
 whitney.agent.x_global_provider_settings__mutmut_32 916e53f0205f
 whitney.agent.x_login_secrets__mutmut_11 36d2ef36d872
-whitney.agent.x_provider_secrets__mutmut_53 319eee10f4f1
-whitney.agent.x_provider_secrets__mutmut_55 319eee10f4f1
 whitney.capture.x__read__mutmut_24 7ecd8353c7a1
-whitney.checks.git.x__copied__mutmut_2 131adfc44a6c
-whitney.checks.git.x__copied__mutmut_8 131adfc44a6c
-whitney.checks.permissions.x__claude_held__mutmut_15 c723b1acf339
-whitney.checks.permissions.x_permission_held__mutmut_18 8c110b487535
-whitney.checks.permissions.x_permission_held__mutmut_34 8c110b487535
 whitney.checks.reads.x__ordered__mutmut_33 34393839a165
 whitney.checks.reads.x__ordered__mutmut_82 34393839a165
 whitney.checks.reads.x__ordered__mutmut_92 34393839a165
 whitney.checks.reads.x__sed_files__mutmut_2 b63ef829767a
 whitney.checks.reads.x__simple_commands__mutmut_48 35f49cd9b743
 whitney.checks.reads.xǁSimpleǁprogram__mutmut_22 3a096c52f33e
-whitney.checks.skills.x__kilo_calls__mutmut_22 60adec1635cb
-whitney.checks.skills.x__kilo_calls__mutmut_4 60adec1635cb
-whitney.checks.skills.x__kilo_calls__mutmut_6 60adec1635cb
-whitney.checks.skips.x__added_skips__mutmut_6 af0436f98361
 whitney.checks.skips.x__marked__mutmut_2 5fa6afc412f7
-whitney.checks.stream.x__kilo_tool_calls__mutmut_20 68588cacd963
-whitney.checks.stream.x__kilo_tool_calls__mutmut_4 68588cacd963
-whitney.claude_code.x__run__mutmut_68 4796f286c8f8
 whitney.claude_code.x_key_refused__mutmut_3 3f893dbb004c
 whitney.claude_code.x_key_refused__mutmut_5 3f893dbb004c
 whitney.cli.x__check_args__mutmut_4 9074c220804c
@@ -43,15 +28,7 @@ whitney.cli.x__check_target__mutmut_2 27f9fced3ff5
 whitney.cli.x__check_target__mutmut_4 27f9fced3ff5
 whitney.cli.x__default_shown__mutmut_8 80b7fc387d8c
 whitney.cli.x__run__mutmut_67 81a1ab90c2cd
-whitney.cli.x__validated__mutmut_2 16c08347d2e6
-whitney.cli.x_harness_version__mutmut_19 f598e055c82c
 whitney.cli.x_missing_package__mutmut_1 ed4c5f448250
-whitney.cli.x_render_report__mutmut_94 9b5b57c26067
-whitney.cli.x_render_report__mutmut_97 9b5b57c26067
-whitney.cli.x_report_file__mutmut_22 41361e1c7266
-whitney.cli.x_validate__mutmut_12 dfa1719aa5e4
-whitney.cli.x_validate__mutmut_13 dfa1719aa5e4
-whitney.cli.x_validate__mutmut_9 dfa1719aa5e4
 whitney.cli.x_write_junit__mutmut_32 2344bbe17f0f
 whitney.container.x_run_harness__mutmut_39 ccfbb596b2cb
 whitney.costs.x__amount__mutmut_10 00ca590636e4
@@ -59,22 +36,11 @@ whitney.costs.x__amount__mutmut_11 00ca590636e4
 whitney.costs.x__amount__mutmut_12 00ca590636e4
 whitney.costs.x__amount__mutmut_6 00ca590636e4
 whitney.costs.x__on_subscription__mutmut_8 9d0dba852a25
-whitney.costs.x__runs__mutmut_21 f533bddd17cd
 whitney.docker_model.x__default_key__mutmut_3 cc6fc8b49df6
-whitney.docker_model.x__inspects__mutmut_6 cce1453400cb
-whitney.docker_model.x__refuse_headers_no_request_can_carry__mutmut_13 780f6d9c82b6
-whitney.docker_model.x_answering_model__mutmut_43 30cfb874960d
-whitney.docker_model.x_answering_model__mutmut_45 30cfb874960d
-whitney.docker_model.x_answering_model__mutmut_51 30cfb874960d
-whitney.docker_model.x_answering_model__mutmut_58 30cfb874960d
-whitney.evalfile.x_fixture_files__mutmut_29 8aee4df754e6
 whitney.evidence.x__safe__mutmut_11 c53715680ed6
 whitney.evidence.x__safe__mutmut_7 c53715680ed6
 whitney.evidence.x__text__mutmut_4 d1723893876f
-whitney.evidence.x_git_state__mutmut_13 0af0ee501c41
-whitney.evidence.x_git_state__mutmut_14 0af0ee501c41
 whitney.harbor_cache.x_check_cache__mutmut_14 a3c1d00e1372
-whitney.harbor_tasks.x__host_variables__mutmut_19 952f66d600b0
 whitney.improve.x__plain__mutmut_11 806f66c01bbc
 whitney.improve.x__plain__mutmut_12 806f66c01bbc
 whitney.improve.x__plain__mutmut_5 806f66c01bbc
@@ -83,27 +49,18 @@ whitney.interference.x__decode_escapes__mutmut_4 2d65c434f2dc
 whitney.interference.x__load_records__mutmut_5 a648aa000997
 whitney.interference.x__parses__mutmut_4 b1509c431171
 whitney.kilo_models.x_asked_in_responses__mutmut_7 15ac68324c20
-whitney.project_files.x__claude_code_assets__mutmut_19 63d4d1d7b86b
-whitney.project_files.x__direct_md_files__mutmut_6 6b782d42da3a
 whitney.project_files.x__glob_parts__mutmut_16 460525a937bb
 whitney.project_files.x__import_paths__mutmut_3 622253897aa0
 whitney.project_files.x__import_paths__mutmut_6 622253897aa0
 whitney.project_files.x__is_kilo_file__mutmut_10 22a747706275
-whitney.project_files.x__load_kilo__mutmut_63 1b256aa8f6bd
 whitney.project_files.x__read_text__mutmut_3 7c51c6932774
-whitney.project_files.x__walk_files__mutmut_5 31d2b570423c
-whitney.project_files.x_not_staged_reason__mutmut_45 82a7b4a3bba3
 whitney.project_files.x_staged_imports__mutmut_9 bbd398896870
-whitney.refusals.x__claude_refusals__mutmut_59 4f2ec779fdee
-whitney.refusals.x__events__mutmut_7 5b132ee25eb3
 whitney.scoring.x__unquote__mutmut_67 ff65c5f079b6
 whitney.scoring.x__unquote__mutmut_70 ff65c5f079b6
-whitney.scoring.x_parse_git_state__mutmut_35 ecae24eacabf
 whitney.scoring.x_run_timed_out__mutmut_13 ffd75627247a
 whitney.steady_folders.x__claim__mutmut_7 4ec5cf0b36af
 whitney.steady_folders.xǁSteadyFolderǁ__init____mutmut_5 3aaccc59d1bb
 whitney.steady_folders.xǁSteadyFolderǁ__init____mutmut_7 3aaccc59d1bb
-whitney.targets.x_build_agent__mutmut_6 3fbdcfc6f273
 whitney.targets.x_check_target__mutmut_1 c782db1d20c7
 whitney.targets.x_check_target__mutmut_2 c782db1d20c7
 whitney.tasks.x__inline__mutmut_10 5b4c78261be3
@@ -111,25 +68,15 @@ whitney.tasks.x__inline__mutmut_8 5b4c78261be3
 whitney.tasks.x__loaded__mutmut_4 d632892b5d5d
 whitney.tasks.x__sandbox_config__mutmut_1 e36309cb9e65
 whitney.tasks.x__sandbox_config__mutmut_2 e36309cb9e65
-whitney.tasks.x__scenario_score__mutmut_29 576733517fa4
-whitney.tasks.x__scenario_score__mutmut_46 576733517fa4
 whitney.tasks.x__whitney_version__mutmut_3 b23d0723d2cd
 whitney.tasks.x__without_the_named_agent__mutmut_15 6994dbd26f0c
 whitney.validation.x__a__mutmut_7 f1f042f7eca5
 whitney.validation.x__token_problems__mutmut_28 e15d546aeee1
 whitney.validation.x_exception_ids__mutmut_6 4d94c93a6da4
-whitney.validation.x_frontmatter_value__mutmut_16 38f1aeb63c15
-whitney.validation.x_frontmatter_value__mutmut_40 38f1aeb63c15
-whitney.validation.x_frontmatter_value__mutmut_42 38f1aeb63c15
-whitney.variants.x_apply_variant__mutmut_51 bf08fde4d890
 whitney.watch.x__rule__mutmut_51 51b6c7ed911b
 whitney.watch.x__rule__mutmut_52 51b6c7ed911b
 whitney.watch.x__settings__mutmut_6 bbdadf111022
 whitney.watch.x__write_json__mutmut_13 6469caaa199e
 whitney.watch.x__write_json__mutmut_2 6469caaa199e
 whitney.watch.x__write_json__mutmut_4 6469caaa199e
-whitney.watch.x_env_secrets__mutmut_27 a9c633633b9c
-whitney.watch.x_load_rules__mutmut_8 18c6785bc4db
-whitney.watch.x_rule_missing__mutmut_6 753f789748bc
 whitney.watch.xǁRepoǁgit__mutmut_7 bd7f6583923d
-whitney.watch.xǁ_Handlerǁhandle__mutmut_5 7b0d227b0668

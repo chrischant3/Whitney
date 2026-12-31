@@ -61,6 +61,10 @@ def test_claude_codes_last_figure_counts_since_each_is_a_running_total():
     assert run_cost(stream(result(0.10), result(0.25))) == 0.25
 
 
+def test_the_highest_figure_that_whitney_believes_still_counts():
+    assert run_cost(stream(result(1e12))) == 1e12
+
+
 @pytest.mark.parametrize("text", [
     "", "not json", "[1]", stream({"type": "text"}), stream({"type": "step_finish"}), stream({"type": "step_finish", "part": 3}),
     stream(step(None)), stream(step("0.1")), stream(step(True)), stream(step(-1)), stream(result(float("nan"))), stream(result(float("inf"))),
@@ -151,6 +155,16 @@ def test_a_run_with_only_ordinary_tool_calls_has_an_exact_total():
 
 def test_a_subagent_cut_off_part_way_makes_the_total_a_lower_bound():
     state = {"status": "error", "error": "Tool execution aborted", "metadata": {"interrupted": True}}
+    call = {"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": state}}
+
+    text = render_cost_markdown([log(stream(call, step(0.02)))])
+
+    assert "cost at least $0.02" in text
+    assert "1 used a subagent, whose cost Kilo doesn't report." in text
+
+
+def test_a_subagent_that_ended_in_an_error_of_its_own_makes_the_total_a_lower_bound():
+    state = {"status": "error", "error": "made-up API error", "metadata": {"sessionId": "ses_1"}}
     call = {"type": "tool_use", "part": {"type": "tool", "tool": "task", "state": state}}
 
     text = render_cost_markdown([log(stream(call, step(0.02)))])

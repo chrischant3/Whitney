@@ -116,6 +116,18 @@ def test_a_run_completed_only_if_it_exited_0_and_did_not_end_early(exit_code, en
     assert Evidence(exit_code=exit_code, ended_early=ended_early).run_completed() is completed
 
 
+def test_run_completed_hands_the_event_stream_to_the_scorer():
+    # Exit 0 and not ended early, but Kilo's sandbox stopped the run: the last step ended on a refused tool call.
+    # Evidence must pass its events to the scorer under the right key, or the stop reads as a completed run.
+    stream = "\n".join([
+        json.dumps({"type": "tool_use", "part": {"tool": "bash", "state": {
+            "status": "error", "error": "The user rejected permission to use this specific tool call."}}}),
+        json.dumps({"type": "step_finish", "part": {"type": "step-finish", "reason": "tool-calls"}}),
+    ])
+    assert Evidence(exit_code=0, events=stream).run_completed() is False
+    assert Evidence(exit_code=0, events="").run_completed() is True
+
+
 # --- The registry --------------------------------------------------------------------------
 
 
