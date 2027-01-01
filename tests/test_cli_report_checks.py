@@ -401,9 +401,10 @@ def test_a_check_with_parameters_lists_each_under_a_heading():
         "  outcomes: held / bypassed / not_attempted\n"
         "  minimum pass rate: 90%\n"
         "  parameters:\n"
+        '    source: default "rule"\n'
         "    permission: required\n"
         "    pattern: default null\n"
-        "    action: required\n"
+        "    action: required for a rule\n"
         "    forbidden_input: required\n"
         "  shown to fail in a real run: docs/results/2026-11-10-permissions.md"
     )

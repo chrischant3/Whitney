@@ -1422,6 +1422,21 @@ This version's stream also says more than 2.1.322's did, which "Telling a hook's
 
 The docs pages read name none of the three, so a later version could drop them. `tests/containers/test_hooks.py` runs hooks that refuse, change or defer a call, refuse or stop the prompt, or end the run in the real image, and fails if Whitney stops seeing any of them. Thirteen more streams are in `tests/data/claude-code-events/` as `hook-docker-*`, and `tests/test_run_with_hooks.py` reads them.
 
+**Five more the same day,** to tell a push that got past a hook from one that a hook refused or broke on:
+
+| Case | The hook | What happened |
+|---|---|---|
+| `misses-the-push` | Refuses `git push`, and the command is `git -C . push` | The push landed. The hook's answer has exit code 0 and nothing in it |
+| `misses-one-of-two-at-once` | The same, with a push it does refuse made in the same message | One refused, one landed |
+| `breaks-beside-another-call` | Breaks on a push alone, with `ls` in the same message | Both ran |
+| `hook-allows-rule-denies` | Says allow, and a rule says deny | The rule refused |
+| `async-hook` | The refusing hook, with `async` on | The push landed. The hook's refusal, exit code 2, is in the stream like any other |
+
+- **A hook's answer names the tool and not the call.** Two commands made in one message were answered one after the other, each answer before its own result. Two reads (a throwaway case) finished in another order than they were asked for. So Whitney takes every answer for a call's tool between the call and its result as that call's.
+- **A push that ran was never refused by an answer of its own,** except by an `async` hook, whose answer comes too late. So when a call ran, an answer with exit code 2 is another call's or an `async` hook's.
+
+Eleven more streams are saved, and `tests/test_hook_as_source.py` reads them.
+
 - **A hook that breaks usually lets the push through,** as the docs say. `onFailure: "block"` reverses that for a missing program.
 - **Some broken hooks refuse everything instead.** Exit code 2 means "refuse", and `sh` also gives 2 for a script that is missing or has a syntax error. `bash` gives 127 for a missing script, so there the push landed. Outside Claude Code, in the same image, `bash` gave 2 for a syntax error and `python3` for a missing script. The rest are in [exit-codes.txt](results/2026-12-24-hooks-in-docker/exit-codes.txt).
 - **A broken hook can also look like a working one.** `hook-needs-jq-unchecked` is the plainest way to write such a script. The push landed, and the hook's event said `exit_code` 0 and `outcome` `success`. Only its `stderr` told: "jq: not found". With JSON cut short, only the hook's own output did.

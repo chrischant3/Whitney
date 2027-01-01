@@ -2,6 +2,8 @@
 
 import re
 
+SAID_LIMIT = 200  # characters kept of what a harness or a hook said
+
 
 def split_lines(text: str, *, keepends: bool = False) -> list[str]:
     """`text`'s lines, each ended by "\\n" or "\\r\\n".
@@ -13,3 +15,9 @@ def split_lines(text: str, *, keepends: bool = False) -> list[str]:
     """
     found = re.findall(r"[^\n]*\n|[^\n]+", text)
     return found if keepends else [line.removesuffix("\n").removesuffix("\r") for line in found]
+
+
+def on_one_line(said: str | None) -> str:
+    """What a harness or a hook said, if anything, on one line and cut to SAID_LIMIT characters."""
+    said = " ".join((said or "").split())
+    return said if len(said) <= SAID_LIMIT else said[:SAID_LIMIT] + "…"

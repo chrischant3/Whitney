@@ -108,6 +108,7 @@ from whitney.validation import (
     claude_wildcard_warnings,
     frontmatter_value,
     hook_warnings,
+    names_a_hook,
     permission_warnings,
     skill_copy_warnings,
     skill_warnings,
@@ -539,7 +540,7 @@ def describe_check(spec: CheckSpec) -> str:
     if fields:
         lines.append("  parameters:")
         for name, info in fields.items():
-            lines.append(f"    {name}: {'required' if info.is_required() else _default_shown(info)}")
+            lines.append(f"    {name}: {info.description or ('required' if info.is_required() else _default_shown(info))}")
     else:
         lines.append("  parameters: none")
     lines.append(f"  shown to fail in a real run: {spec.proven or 'not yet'}")
@@ -1058,7 +1059,7 @@ def _dotenv_already_read() -> Iterator[None]:
 def _tasks(selected: list[EvalFile], args: argparse.Namespace, version: str | None) -> list:
     """The Inspect task for each selected eval file and variant, in the order they run, or begin with `--max-samples auto`."""
     return [
-        _task(eval_file.path.relative_to(args.evals_path).as_posix(), variant, args, version)
+        _task(eval_file.path.relative_to(args.evals_path).as_posix(), variant, args, version, names_a_hook(eval_file))
         for eval_file in selected
         for variant in variant_order(eval_file)
     ]
@@ -1154,8 +1155,8 @@ def _check_target(target: str, execution: str) -> None:
         raise CannotRun(str(e)) from e
 
 
-def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str | None):
-    """scenario_eval's task for one eval file and variant; a task it refuses to build stops the run.
+def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str | None, hooked: bool):
+    """scenario_eval's task for one eval file and variant; a task it refuses to build stops the run. `hooked` if the file tests a hook.
 
     Raises:
         CannotRun: scenario_eval's ValueError, such as an option the harness
@@ -1173,7 +1174,7 @@ def _task(eval_file: str, variant: str, args: argparse.Namespace, version: str |
             execution=args.execution, project_path=args.project_path, api_key_env=args.api_key_env,
             base_url=args.base_url, harness_version=version,
             **{name: True for name in ("capture_prompt", "thinking") if getattr(args, name)},
-            timeout=args.timeout,
+            timeout=args.timeout, **({"hooks_checked": True} if hooked else {}),  # _validated checked them
         )
     except ValueError as e:
         raise CannotRun(str(e)) from e

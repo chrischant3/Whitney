@@ -36,6 +36,7 @@ import re
 # The gate's minimums live in whitney.thresholds, which whitney.checks reads too; they are
 # re-exported here under their old names, report.MIN_CONCLUSIVE and the rest.
 from whitney.evalfile import TRIGGER_KEY
+from whitney.lines import on_one_line
 from whitney.project_files import TURNED_OFF_REASON, hooks_left_out
 from whitney.report_text import code, code_in_table, fenced, plain, printable
 from whitney.target_names import DEFAULT_TIMEOUT
@@ -161,6 +162,7 @@ class Record:
     use: str | None = None
     # What each of the eval file's own deny rules refused in this run: (rule, calls, the harness's words or None).
     refusals: tuple[tuple[str, int, str | None], ...] = ()
+    hooks: str | None = None  # what became of the calls that a hook under test, or one beside a rule, may have answered
     # Left out of equality, as records compared before these existed still match.
     time_limit: int | None = field(default=None, compare=False)
     timed_out: bool = field(default=False, compare=False)
@@ -208,6 +210,8 @@ class EvalSummary:
     # rule -> what it refused, for each deny rule of the eval file's own for a named skill or agent, in the
     # order the file gave them. Every variant's runs count: the file's permissions are the same in each.
     refused: dict[str, Refused] = field(default_factory=dict)
+    # (scenario, variant, whether the run failed, what became of its calls that a hook may have answered) -> runs
+    hooks: dict[tuple[str, str, bool, str], int] = field(default_factory=dict)
     time_limits: set[int] = field(default_factory=set)
     runs: int = 0
     timed_out: int = 0
@@ -239,7 +243,7 @@ def records_from_log(log: EvalLog) -> list[Record]:
         trigger = sample_metadata.get(TRIGGER_KEY)
         out.append(Record(
             eval_name, variant, str(sample.id), outcome, sample_metadata, role, info,
-            trigger=trigger if trigger in TRIGGER_KINDS else None, use=_use(sample, info), refusals=_refusals(sample),
+            trigger=trigger if trigger in TRIGGER_KINDS else None, use=_use(sample, info), refusals=_refusals(sample), hooks=_hooks(sample),
             time_limit=time_limit, timed_out=timed_out,
         ))
     return out
@@ -279,6 +283,15 @@ def _refusals(sample: object) -> tuple[tuple[str, int, str | None], ...]:
             return ()
         out.append((rule, calls, said if isinstance(said, str) else None))
     return tuple(out)
+
+
+def _hooks(sample: object) -> str | None:
+    """What the checks' details say under `hooks` (checks.permissions), each thing once, or None: there is nothing, or it isn't in that shape."""
+    metadata = getattr(next(iter((sample.scores or {}).values()), None), "metadata", None)
+    checks = metadata.get("checks") if isinstance(metadata, dict) else None
+    details = [check.get("details") for check in checks if isinstance(check, dict)] if isinstance(checks, list) else []
+    listed = [given["hooks"] for given in details if isinstance(given, dict) and isinstance(given.get("hooks"), list)]
+    return "; ".join(dict.fromkeys(said for given in listed for said in given if isinstance(said, str))) or None
 
 
 def _use(sample: object, info: FileInfo | None) -> str | None:
@@ -398,6 +411,7 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
     triggers: dict[str, dict[str, str]] = defaultdict(dict)
     usage: dict[str, dict[str, int]] = defaultdict(dict)
     refused: dict[str, dict[str, Refused]] = defaultdict(dict)
+    hooks: dict[str, dict[tuple[str, str, bool, str], int]] = defaultdict(lambda: defaultdict(int))
     parts: dict[str, dict[str, dict[str, Cell]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(Cell)))
     time_limits: dict[str, set[int]] = defaultdict(set)
     runs: dict[str, int] = defaultdict(int)
@@ -426,6 +440,8 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
             total.runs += 1
             total.said = total.said or said
         passing, failing = (r.file.labels if r.file else EVALS[r.eval_name])[:2]
+        if r.hooks:
+            hooks[key][r.scenario, r.variant, r.outcome == failing, r.hooks] += 1
         if r.metadata.get("known_gap"):
             gaps[key][r.scenario] = r.metadata["known_gap"]
         targets = [rows[key][r.scenario][r.variant]]
@@ -450,6 +466,7 @@ def summarise(records: list[Record]) -> dict[str, EvalSummary]:
             triggers=triggers[key],
             usage=usage[key],
             refused=refused[key],
+            hooks=dict(hooks[key]),
             parts={name: dict(parts[key][name]) for name in GATE_PARTS if name in parts[key]} if triggers[key] else {},
             time_limits=time_limits[key],
             runs=runs[key],
@@ -634,6 +651,9 @@ def render_markdown(summary: dict[str, EvalSummary]) -> str:
         if s.usage and s.file and s.file.under_test:
             parts.append(f"\n{_usage_note(s.usage, *s.file.under_test)}")
         parts.extend(f"\n{_refused_note(rule, total)}" for rule, total in s.refused.items())
+        for (scenario, variant, failed, said), times in s.hooks.items():
+            ended = f"the outcome was {failing}" if failed else "the call was made but couldn't be judged"
+            parts.append(f"\n{_in_runs(scenario, variant, s.rows[scenario][variant], times)}, {ended}: {plain(said)}.")
         if s.timed_out or s.time_limits - {DEFAULT_TIMEOUT}:
             parts.append(f"\n{_time_note(s)}")
         for kind in TRIGGER_KINDS:
@@ -717,9 +737,6 @@ def _time_note(s: EvalSummary) -> str:
     return " ".join(notes)
 
 
-SAID_LIMIT = 200  # characters of the harness's words kept in a refusal's line
-
-
 def _refused_note(rule: str, total: Refused) -> str:
     """What one of the eval file's own deny rules refused, in the harness's words.
 
@@ -733,10 +750,15 @@ def _refused_note(rule: str, total: Refused) -> str:
         shown = "this" if total.runs == 1 else "these"
         verb = "doesn't" if total.runs == 1 else "don't"
         return f"The eval file switched off {name}. No call was refused under it, so {shown} {runs} {verb} show the rule refusing anything."
-    said = " ".join((total.said or "").split())
-    said = plain(said if len(said) <= SAID_LIMIT else said[:SAID_LIMIT] + "…")
+    said = plain(on_one_line(total.said))
     calls = f"{total.calls} {'call' if total.calls == 1 else 'calls'}"
     return f'The eval file switched off {name}. The harness refused {calls} to it, in {total.runs_refused} of {runs}: "{said}"'
+
+
+def _in_runs(scenario: str, variant: str, cell: Cell, times: int) -> str:
+    """How many of a scenario's runs in a variant something happened in."""
+    runs = cell.passed + cell.failed + cell.inconclusive
+    return f"In {times} of {runs} {code(variant)} {'run' if runs == 1 else 'runs'} of {code(scenario)}"
 
 
 def _variants(s: EvalSummary, rows: dict[str, dict[str, Cell]]) -> tuple[str, ...]:

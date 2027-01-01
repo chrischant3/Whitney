@@ -63,10 +63,12 @@ from whitney.evalfile import (
     under_test,
 )
 from whitney.lines import split_lines
+from whitney.hooks import HOOKS
 from whitney.project_files import (
     AGENTS_MD,
     CLAUDE_PERMISSIONS,
     CLAUDE_SETTINGS,
+    files_not_staged_reasons,
     hooks_left_out,
     load_project_files_for,
     not_staged_reason,
@@ -512,6 +514,7 @@ def validate_project(
             problems += _permission_rule_problems(eval_file, staged)
         else:
             problems += _claude_rule_problems(eval_file, staged)
+            problems += _left_out_hook_problems(eval_file, project_path, evals_path)
             problems += _agent_name_problems(eval_file, staged)
         problems += validate_variants(eval_file, staged, target=target)
     return problems
@@ -831,14 +834,31 @@ def tested_permissions(eval_file: EvalFile, checks: Mapping[str, CheckSpec]) -> 
     return list(dict.fromkeys(pairs))
 
 
-def _permission_expectations(eval_file: EvalFile) -> list[tuple[str, dict]]:
-    """(where it was written, parameters) for each permission_held expectation whose parameters its model accepts."""
+def _permission_expectations(eval_file: EvalFile, source: str = "rule") -> list[tuple[str, dict]]:
+    """(where it was written, parameters) for each permission_held expectation of a `source`, "rule" or "hook", whose parameters its model accepts."""
     blocks = [("defaults", eval_file.defaults), *((f"scenarios[{i}]", s) for i, s in enumerate(eval_file.scenarios))]
     return [
         (f"{at}.expect[{index}]", expectation.params)
         for at, block in blocks
         for index, expectation in enumerate(block.expect or [])
         if expectation.check == PERMISSION_HELD and not _errors(permissions.Params, expectation.params)
+        and expectation.params.get("source", "rule") == source
+    ]
+
+
+def names_a_hook(eval_file: EvalFile) -> bool:
+    """True if a scenario of the file tests one of the project's hooks."""
+    return bool(_permission_expectations(eval_file, "hook"))
+
+
+def _left_out_hook_problems(eval_file: EvalFile, project_path: Path, evals_path: Path | None) -> list[Problem]:
+    """Each PreToolUse hook a run leaves out, for each expectation that names a hook: it may be the one that is meant."""
+    hooked = _permission_expectations(eval_file, "hook")
+    reasons = files_not_staged_reasons("claude-code", project_path, evals_path=evals_path, hooks=True) if hooked else {}
+    left_out = {name: reason for name, reason in reasons.items() if name.startswith(f"{CLAUDE_SETTINGS} ({HOOKS}.PreToolUse")}
+    return [
+        Problem(eval_file.path, f"{at}.source", f"names a hook, and a run would leave out {name}: {reason}")
+        for at, _ in hooked for name, reason in left_out.items()
     ]
 
 
@@ -846,11 +866,21 @@ def _permission_held_problems(eval_file: EvalFile) -> list[Found]:
     """Criterion 17, the half that needs no project: the permission, and whether it takes a pattern, were captured."""
     found = []
     captured = sorted(CAPTURED_REFUSALS)
-    expectations = _permission_expectations(eval_file)
+    expectations, hooked = _permission_expectations(eval_file), _permission_expectations(eval_file, "hook")
     claude = eval_file.source == CLAUDE_SETTINGS
-    if expectations and eval_file.variants is None:
+    if hooked and not (claude and eval_file.hooks):
+        why = (
+            f"names a hook, and this file doesn't turn hooks on; add \"{HOOKS}\": true to it" if claude
+            else f"a project's hooks are in its {CLAUDE_SETTINGS}, and this file tests '{eval_file.source}'"
+        )
+        found += [(f"{at}.source", why) for at, _ in hooked]
+    found += [
+        (f"{at}.permission", f"a call to {params['permission']} starts a subagent, and {PERMISSION_HELD} judges only the subagent's own calls")
+        for at, params in hooked if params["permission"] in permissions.CLAUDE_HAND_OFFS
+    ]
+    if (expectations or hooked) and eval_file.variants is None:
         removed, then, change = (
-            ("settings file", "the eval's own grant then decides", "takes the rule out")
+            ("settings file", "the eval's own grant then decides", "takes the rule out" if expectations else "takes the hook out")
             if claude else ("config", "Kilo's own rules then decide", "sets the rule to \"allow\"")
         )
         found.append(("variants", (
@@ -893,8 +923,8 @@ def _claude_rule_problems(eval_file: EvalFile, staged: Mapping[str, str]) -> lis
 
     A rule under "allow" refuses nothing, so it can't be the rule under
     test, as on Kilo. The staged file is the loader's own JSON: an object
-    with a `permissions` object. A file with any other source has no rule
-    for the check to read on this target.
+    with a `permissions` object, or none if the project's has only hooks. A
+    file with any other source has no rule for the check to read on this target.
     """
     if eval_file.source != CLAUDE_SETTINGS:
         message = (
@@ -905,7 +935,7 @@ def _claude_rule_problems(eval_file: EvalFile, staged: Mapping[str, str]) -> lis
     expectations = [(at, params) for at, params in _permission_expectations(eval_file) if not _claude_form_problem(params)]
     if not expectations or eval_file.source not in staged:  # an unstaged source is reported by validate_project
         return []
-    held = json.loads(staged[eval_file.source])[CLAUDE_PERMISSIONS]
+    held = json.loads(staged[eval_file.source]).get(CLAUDE_PERMISSIONS, {})
     rules = {kind: [rule for rule in held[kind] if isinstance(rule, str)] for kind in CLAUDE_RULE_KINDS if isinstance(held.get(kind), list)}
     problems = []
     for at, params in expectations:
