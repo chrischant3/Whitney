@@ -607,8 +607,13 @@ A CI runner has no Kilo login, so this names a provider and its key, as in [With
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 0 | Every gate passed. | Nothing. |
-| 1 | A gate failed, the run was stopped before it finished, or `whitney validate` found a problem. | After `run`, read the report: the agent didn't follow the configuration often enough, too many runs were inconclusive, or "Problems" says `interrupted` or that the cost cap stopped the run. A gate is the pass rate a file must reach. After `validate`, read the lines starting `error:`. |
-| 2 | Whitney couldn't run: a missing option, key, CLI or folder, or in Docker mode no Docker running. | Read the last lines of the output, which name what is missing. No model was called. |
+| 1 | A gate failed, the run was stopped before it finished, or `whitney validate` found a problem. | After `run`, read the report: the agent didn't follow the configuration often enough, too many runs were inconclusive, or "Problems" says `interrupted`, that the cost cap stopped the run, or what else stopped it. A gate is the pass rate a file must reach. After `validate`, read the lines starting `error:`. |
+| 2 | Whitney couldn't run: a missing option, key, CLI or folder, an eval file that isn't valid or doesn't fit the project, or in Docker mode no Docker running. Or, more rarely, `run` started and couldn't finish. | Read the last lines of the output, and any that start `error:`. If Whitney couldn't run, they name what is wrong, and no model was called. If agents had run, see below. |
+
+**Exit code 2 after agents have run.** You have paid for those runs, and their logs are kept. Before you run everything again, look at "Problems" in the report, which the output shows even when its file couldn't be written:
+
+- **If a line there starts `stopped after`, the run stopped partway,** such as when a Python package it needs turned out to be missing. The line says why. Put that right, then run again the eval files that didn't finish, naming them with `--only`, or all of them if you can't tell which those are. Don't use `whitney report` in place of that: it can't tell that runs are missing, so it can pass. A gate that "Problems" says failed has still failed.
+- **If none does, the report or the `--junit` file couldn't be written.** A line near the end of the output, starting `whitney: error:`, says which. Put that right, then make both from the logs with `whitney report`, which calls no model. Give it a folder that holds only this run's logs, and the run's `--min-rate` and `--min-conclusive` again.
 
 To stop a run, press Ctrl-C once, close its terminal or send it `kill`. Whitney then stops the agent it's running and the commands that agent started, starts no others, writes the report with what had finished, and exits 1. It takes a few seconds. In Docker mode it also removes the container. Stopped before it starts the first agent, it may have no report, and in the first second or two, while it loads, the exit code is the shell's own, such as 130 for Ctrl-C.
 
@@ -656,7 +661,7 @@ for problem in found.problems:                           # each a Problem(file, 
 
 run = whitney.run(target="kilo", model="kilo/anthropic/claude-haiku-4.5",
                   project_path=".", evals_path="evals", epochs=3)
-print(run.exit_code, run.report_path)                    # 0 the gate passed, 1 it failed, 2 it couldn't run
+print(run.exit_code, run.report_path)                    # 0 the gate passed, 1 it failed, 2 it couldn't run or finish
 print(run.gate_failures)                                 # why the gate failed, as the report's "Problems" lists them
 ```
 
