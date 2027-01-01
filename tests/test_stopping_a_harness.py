@@ -11,12 +11,14 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
 
 from whitney import agent
 from whitney.agent import run_process
+from whitney.interrupts import ctrl_c_held
 
 HANGS_FOR = 30  # seconds, longer than any test here waits
 # A harness that waits for a command, which waits for one of its own.
@@ -279,7 +281,7 @@ def test_the_harness_and_its_commands_are_stopped_when_there_is_no_thread_to_be_
         run = asyncio.create_task(_run(tmp_path, HANGS_FOR))
         while not ((tmp_path / "deepest").exists() and (tmp_path / "deepest").read_text()):
             await asyncio.sleep(0.02)
-        monkeypatch.setattr("whitney.agent.threading.Thread.start", none_left)
+        monkeypatch.setattr("threading.Thread.start", none_left)
         run.cancel()
         try:
             await run
@@ -428,7 +430,11 @@ def test_nothing_is_left_to_stop_at_exit_once_a_run_has_ended(tmp_path, monkeypa
     # Its pid may be another program's by then.
     at_exit = []
     monkeypatch.setattr(agent.atexit, "register", lambda stop: at_exit.append(stop) or stop)
-    monkeypatch.setattr(agent.atexit, "unregister", at_exit.remove)
+
+    def unregister(stop):
+        at_exit[:] = [each for each in at_exit if each != stop]  # as atexit does: every time it was registered
+
+    monkeypatch.setattr(agent.atexit, "unregister", unregister)
     seen = []
     kill = agent._kill_process_group
     monkeypatch.setattr(agent, "_kill_process_group", lambda pid, *number: (seen.append(len(at_exit)), kill(pid, *number)))
@@ -437,4 +443,246 @@ def test_nothing_is_left_to_stop_at_exit_once_a_run_has_ended(tmp_path, monkeypa
     assert at_exit == []
 
     asyncio.run(agent.run_process(["/bin/sh", "-c", "sleep 30"], tmp_path, dict(os.environ), 0.2, "agent"))
-    assert at_exit == [] and seen[-1] == 1  # and it stayed until the agent had been stopped
+    assert at_exit == [] and seen[-1] == 2  # and both stayed until the agent had been stopped
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_run_and_cancel(tmp_path))
+    assert at_exit == []
+
+
+def test_a_stop_asked_for_as_an_agent_starts_has_taken_it_down_by_the_time_the_run_raises(tmp_path, monkeypatch):
+    def at_once(*_):  # as a second Ctrl-C does, or a `kill` where Ctrl-C is ignored: it interrupts, and cancels nothing
+        raise KeyboardInterrupt
+
+    register = agent.atexit.register
+
+    def pressed_as_it_starts(function):
+        while not ((tmp_path / "deepest").exists() and (tmp_path / "deepest").read_text()):
+            time.sleep(0.02)
+        signal.raise_signal(signal.SIGINT)
+        return register(function)
+
+    monkeypatch.setattr(agent.atexit, "register", pressed_as_it_starts)
+    before = signal.signal(signal.SIGINT, at_once)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            asyncio.run(_run(tmp_path, HANGS_FOR))
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+    assert _left(tmp_path) == []
+
+
+# One agent, run as Whitney runs it, in a process of its own, to see what is left once Whitney has gone.
+ONE_AGENT = """
+import asyncio, os, signal, subprocess, time
+from pathlib import Path
+from whitney import agent
+from whitney.interrupts import stopped_as_by_ctrl_c
+
+signal.signal(signal.SIGINT, signal.default_int_handler)  # a shell has a command it starts with & ignore Ctrl-C
+
+def press(number=signal.SIGINT):
+    os.kill(os.getpid(), number)
+    time.sleep(0.05)
+
+def under_way():
+    return Path("deepest").exists() and Path("deepest").read_text()
+
+def cut_short(name, times=1):
+    # Ctrl-C lands as agent.<name> is called, before it has done anything, each of the first `times` times.
+    real, left = getattr(agent, name), [True] * times
+    def faulty(*args):
+        if left:
+            left.pop()
+            raise KeyboardInterrupt
+        return real(*args)
+    setattr(agent, name, faulty)
+
+def press_as_ps_looks(*numbers):
+    run = subprocess.run
+    def looking(command, *args, **kwargs):
+        if command[0] == "ps":
+            for number in numbers:
+                press(number)
+            time.sleep(1)  # long enough for a stop that is cut short to leave the command running
+        return run(command, *args, **kwargs)
+    subprocess.run = looking
+
+FAULT
+
+async def main():
+    run = asyncio.create_task(agent.run_process(["bash", "-c", HARNESS], Path.cwd(), dict(os.environ), 30, "agent"))
+    while not under_way():
+        await asyncio.sleep(0.02)
+    THEN
+    await run
+
+with stopped_as_by_ctrl_c():  # as `whitney run` does
+    asyncio.run(main())
+"""
+
+# Its command has a process group of its own, as Claude Code's have.
+WAITS = "echo $$ > harness; set -m; sleep 30 > /dev/null 2>&1 & echo $! > deepest; wait"
+# It ends by itself, and leaves a tool running in its own group.
+ENDS = "echo $$ > harness; sleep 30 > /dev/null 2>&1 & echo $! > deepest"
+
+TIME_IS_UP = """
+async def time_is_up(process):
+    while not under_way():
+        await asyncio.sleep(0.02)
+    raise TimeoutError
+
+agent._output = time_is_up
+cut_short("_kill_with_its_commands")
+"""
+
+KILLED_WHERE_CTRL_C_IS_IGNORED = """
+signal.signal(signal.SIGINT, signal.SIG_IGN)  # as for a command a shell script starts with &
+press_as_ps_looks(signal.SIGTERM)
+"""
+
+AS_IT_STARTS = """
+register = agent.atexit.register
+
+def pressed_first(function):
+    while not under_way():
+        time.sleep(0.02)
+    press()
+    press()
+    return register(function)
+
+agent.atexit.register = pressed_first
+"""
+
+
+@pytest.mark.parametrize(
+    "harness, fault, then",
+    [
+        (WAITS, 'cut_short("_kill_with_its_commands")', "run.cancel()"),
+        (WAITS, TIME_IS_UP, "pass"),
+        (ENDS, 'cut_short("_kill_process_group")', "pass"),
+        (WAITS, "press_as_ps_looks(signal.SIGINT, signal.SIGINT)", "run.cancel()"),
+        (WAITS, 'cut_short("_kill_with_its_commands"); press_as_ps_looks(signal.SIGINT)', "run.cancel()"),
+        (WAITS, AS_IT_STARTS, "run.cancel()"),
+        (WAITS, KILLED_WHERE_CTRL_C_IS_IGNORED, "run.cancel()"),
+        (WAITS, 'cut_short("_kill_with_its_commands", times=2)', "run.cancel()"),
+    ],
+    ids=["as-it-is-cancelled", "at-its-time-limit", "after-it-has-ended", "while-ps-looks", "again-at-exit", "as-it-starts", "killed", "as-the-exit-clean-up-begins"],
+)
+def test_nothing_runs_on_once_ctrl_c_has_ended_whitney(tmp_path, harness, fault, then):
+    script = ONE_AGENT.replace("HARNESS]", f"{harness!r}]").replace("FAULT", fault).replace("THEN", then)
+
+    whitney = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+
+    assert [name for name in ("harness", "deepest") if outlives((tmp_path / name).read_text().strip())] == [], whitney.stderr
+    assert whitney.returncode == -signal.SIGINT, whitney.stderr  # it was stopped, and didn't just finish
+
+
+def test_a_ps_that_never_answers_is_given_up_on(tmp_path, monkeypatch):
+    """Ctrl-C waits while an agent is stopped, so the look for its commands can't be left to last for ever."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "ps").write_text(f"#!/bin/bash\nexec sleep {HANGS_FOR}\n")
+    (tmp_path / "bin" / "ps").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    monkeypatch.setattr(agent, "PS_TIMEOUT", 0.5)
+    started = time.monotonic()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_run_and_cancel(tmp_path, f"echo $$ > harness; echo > deepest; sleep {HANGS_FOR}"))
+
+    assert time.monotonic() - started < HANGS_FOR / 2
+    assert not outlives((tmp_path / "harness").read_text().strip())
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP], ids=["ctrl-c", "kill", "hang-up"])
+def test_a_stop_asked_for_while_it_is_held_takes_effect_afterwards(number):
+    happened = []
+    before = signal.signal(number, lambda *_: happened.append("answered"))
+    try:
+        theirs = signal.getsignal(number)
+        with ctrl_c_held():
+            signal.raise_signal(number)
+            signal.raise_signal(number)
+            happened.append("end of the block")
+        assert signal.getsignal(number) is theirs
+    finally:
+        signal.signal(number, before)
+
+    assert happened == ["end of the block", "answered"]
+
+
+# Ctrl-C while it is held, and again as each line that answers the first one is run.
+TWICE_AT_ONCE = """
+import signal, sys
+from whitney.interrupts import ctrl_c_held
+
+signal.signal(signal.SIGINT, lambda *_: None)
+
+def pressed_twice(at):
+    # True if answering the first press runs an `at`th line, for the second to land on.
+    lines = []
+
+    def line(frame, event, arg):
+        lines.append(event)
+        if len(lines) == at:
+            signal.raise_signal(signal.SIGINT)
+        return line
+
+    def call(frame, event, arg):
+        return line if frame.f_code is answering or frame.f_back.f_trace is line else None
+
+    with ctrl_c_held():
+        answering = signal.getsignal(signal.SIGINT).__code__
+        sys.settrace(call)
+        signal.raise_signal(signal.SIGINT)
+        sys.settrace(None)
+    return len(lines) >= at
+
+at = 1
+while pressed_twice(at):
+    at += 1
+assert at > 1, "no line of the answer was seen"
+"""
+
+
+def test_a_second_ctrl_c_that_lands_while_the_first_is_answered_doesnt_hang_whitney():
+    whitney = subprocess.run([sys.executable, "-c", TWICE_AT_ONCE], capture_output=True, text=True, timeout=30)
+
+    assert whitney.returncode == 0, whitney.stderr
+
+
+def test_ctrl_c_not_pressed_while_it_is_held_does_nothing_afterwards():
+    happened = []
+    before = signal.signal(signal.SIGINT, lambda *_: happened.append("answered"))
+    try:
+        theirs = signal.getsignal(signal.SIGINT)
+        with ctrl_c_held():
+            pass
+        assert signal.getsignal(signal.SIGINT) is theirs
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+    assert happened == []
+
+
+@pytest.mark.parametrize("handler", [signal.SIG_IGN, signal.SIG_DFL], ids=["ignored", "the-systems"])
+def test_a_ctrl_c_that_python_doesnt_answer_is_left_alone(handler):
+    before = signal.signal(signal.SIGINT, handler)
+    try:
+        with ctrl_c_held():
+            assert signal.getsignal(signal.SIGINT) == handler
+        assert signal.getsignal(signal.SIGINT) == handler
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
+def test_holding_ctrl_c_off_the_main_thread_changes_nothing():
+    """Only the main thread is ever interrupted, and no other may say what answers Ctrl-C."""
+
+    def held() -> str:
+        with ctrl_c_held():
+            return "ran"
+
+    with ThreadPoolExecutor(1) as another:
+        assert another.submit(held).result() == "ran"

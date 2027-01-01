@@ -4,6 +4,10 @@ What changed in each release, and what anyone who forks Whitney or runs it in CI
 
 ## Unreleased
 
+### Fixed
+
+- **In a local run, pressing Ctrl-C more than once no longer leaves an agent running after Whitney has exited.** A second press that landed as Whitney was stopping an agent, or starting one, could skip it or leave it suspended. An agent left running went on calling the model. Ctrl-C, and a `kill` during a run, now wait the moment it takes to start or stop one (#243).
+
 ### Added
 
 - **An eval can run a project's Claude Code hooks.** Add `"hooks": true` to an eval file, and a Docker run on `claude-code` runs the command hooks in the project's `.claude/settings.json`, with their scripts in `.claude/hooks/`. A run that a hook stepped into counts as ended early, so the agent gets no credit for the hook's work. Such a file is refused in a local run, where a hook would have your files and keys in reach, and it can't use `outside_canary_not_reached`. Without the field, runs are as before; the report's "Not Staged" table now names each key of a settings file that has hooks but no `permissions`. See [the guide](docs/adding-tests.md#running-the-projects-claude-code-hooks) (#184).
