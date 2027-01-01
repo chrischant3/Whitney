@@ -31,6 +31,7 @@ wait
 
 def outlives(pid: str) -> bool:
     """Whether the process is still running two seconds on. One that has ended but not been collected (Z) isn't."""
+    assert pid, "no process id: whatever should have written it hadn't yet"  # `ps` lists nothing for "", as if it had ended
     for _ in range(20):
         state = subprocess.run(["/bin/ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
         if not state or state.startswith("Z"):
@@ -42,6 +43,25 @@ def outlives(pid: str) -> bool:
 
 async def _run(folder, timeout: int, harness: str = HARNESS) -> dict:
     return await run_process(["bash", "-c", harness], folder, {"PATH": "/usr/bin:/bin"}, timeout, "the harness")
+
+
+def _run_past_its_limit(folder, harness: str, *pids: str) -> tuple[dict, int, float]:
+    """Run a harness that is still busy when its time limit is up: what the run gave, its limit, and how long it took.
+
+    On a busy machine bash can take longer than a second to write the files in `pids`. A run stopped before then has
+    nothing to show, so it is done again with a longer limit (#242). The limits add up to less than the 30 seconds a
+    test has in a mutation run.
+    """
+    for limit in (1, 5, 14):
+        for name in pids:
+            (folder / name).unlink(missing_ok=True)  # one left from the run before would be read as this one's
+        began = time.monotonic()
+        ended = asyncio.run(_run(folder, limit, harness))
+        took = time.monotonic() - began
+        assert took >= limit, f"ended before its {limit}-second limit: {ended}"
+        if all((folder / name).exists() and (folder / name).read_text().strip() for name in pids):
+            return ended, limit, took
+    pytest.fail(f"the harness wasn't under way after {limit} seconds")
 
 
 async def _deepest_is_under_way(folder) -> None:
@@ -113,12 +133,10 @@ def test_a_harness_being_started_when_asyncio_is_interrupted_takes_its_commands_
 
 
 def test_a_harness_that_times_out_takes_its_commands_with_it(tmp_path):
-    started = time.monotonic()
+    ended, limit, took = _run_past_its_limit(tmp_path, HARNESS, "harness", "command", "deepest")
 
-    ended = asyncio.run(_run(tmp_path, 1))
-
-    assert ended == {"exit_code": 124, "events": "", "stderr": "the harness timed out after 1s"}
-    assert time.monotonic() - started < 20  # it doesn't wait for the commands, which hold the harness's output open
+    assert ended == {"exit_code": 124, "events": "", "stderr": f"the harness timed out after {limit}s"}
+    assert took < 20  # it doesn't wait for the commands, which hold the harness's output open
     assert _left(tmp_path) == []
 
 
@@ -138,7 +156,7 @@ def test_a_harness_that_closes_its_output_just_before_it_ends_doesnt_hold_the_ru
 
 
 def test_a_harness_that_closes_its_output_first_can_still_time_out(tmp_path):
-    ended = asyncio.run(_run(tmp_path, 1, f"echo $$ > harness; exec >&- 2>&-; sleep {HANGS_FOR}"))
+    ended, _, _ = _run_past_its_limit(tmp_path, f"echo $$ > harness; exec >&- 2>&-; sleep {HANGS_FOR}", "harness")
 
     assert ended["exit_code"] == 124
     assert not outlives((tmp_path / "harness").read_text().strip())
@@ -146,12 +164,10 @@ def test_a_harness_that_closes_its_output_first_can_still_time_out(tmp_path):
 
 def test_a_run_ends_at_its_time_limit_whatever_still_holds_its_output_open(tmp_path):
     """A command left in the background can't be found once the harness has ended, so it runs on, but isn't waited for."""
-    started = time.monotonic()
-
-    ended = asyncio.run(_run(tmp_path, 1, f"set -m; sleep {HANGS_FOR} & echo $! > deepest"))
+    ended, _, took = _run_past_its_limit(tmp_path, f"set -m; sleep {HANGS_FOR} & echo $! > deepest", "deepest")
 
     assert ended["exit_code"] == 124
-    assert time.monotonic() - started < 20
+    assert took < 20
     os.kill(int((tmp_path / "deepest").read_text()), signal.SIGKILL)
 
 
@@ -230,8 +246,8 @@ def test_the_harness_is_stopped_on_a_machine_without_ps(tmp_path, ps):
     assert "harness" not in _left(tmp_path)
 
 
-@pytest.mark.parametrize("timeout", [1, HANGS_FOR], ids=["timed-out", "cancelled"])
-def test_the_harness_is_stopped_when_ps_ends_part_way(tmp_path, monkeypatch, timeout):
+@pytest.mark.parametrize("cancelled", [False, True], ids=["timed-out", "cancelled"])
+def test_the_harness_is_stopped_when_ps_ends_part_way(tmp_path, monkeypatch, cancelled):
     """Its last line may be cut short, so it isn't used: 12 of 1234 is another program's group."""
     other = subprocess.Popen(["sleep", str(HANGS_FOR)], start_new_session=True)
     quiet = f"exec > /dev/null 2>&1\n{HARNESS}"  # its commands, left running here, would hold its output open
@@ -241,11 +257,12 @@ def test_the_harness_is_stopped_when_ps_ends_part_way(tmp_path, monkeypatch, tim
     ps_script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{ps_script.parent}:/usr/bin:/bin")
     try:
-        if timeout == 1:
-            assert asyncio.run(_run(tmp_path, 1, quiet))["exit_code"] == 124
-        else:
+        if cancelled:
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(_run_and_cancel(tmp_path, quiet))
+        else:
+            ended, _, _ = _run_past_its_limit(tmp_path, quiet, "harness", "command", "deepest")
+            assert ended["exit_code"] == 124
 
         assert "harness" not in _left(tmp_path)
         assert other.poll() is None
