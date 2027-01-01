@@ -41,6 +41,31 @@ def stopped_as_by_ctrl_c() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def ctrl_c_held() -> Iterator[None]:
+    """Have Ctrl-C, `kill` or a closing terminal in the block take effect once it has ended, so that none cuts it short.
+
+    Only the main thread is ever interrupted, and only by a handler written in
+    Python. A signal with no such handler is left as it is, and off the main
+    thread nothing changes. `kill` is held itself, and not only by way of Ctrl-C,
+    because a run that ignores Ctrl-C still answers it (stopped_as_by_ctrl_c).
+    """
+    arrived: list[int] = []  # not an Event: a second signal, landing while it is set, would wait on its lock for ever
+    held = {}
+    try:
+        if _in_main_thread():
+            for number in dict.fromkeys((signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM))):
+                if callable(theirs := signal.getsignal(number)):
+                    held[number] = theirs
+                    signal.signal(number, lambda number, _: arrived.append(number))
+        yield
+    finally:
+        for number, theirs in reversed(held.items()):  # Ctrl-C last, as the others are passed on as it
+            signal.signal(number, theirs)
+        for number in dict.fromkeys(arrived):
+            signal.raise_signal(number)
+
+
+@contextlib.contextmanager
 def ctrl_c_noticed() -> Iterator[threading.Event]:
     """Yield an event that is set, once the block has ended, if Ctrl-C was pressed in it. A KeyboardInterrupt goes no further.
 

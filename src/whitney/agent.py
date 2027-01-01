@@ -25,7 +25,6 @@ import re
 import signal
 import subprocess
 import tempfile
-import threading
 from collections.abc import Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -45,6 +44,7 @@ from whitney.credentials import CredentialsError, check_login_goes_to_kilo, kilo
 from whitney.docker_bridge import as_a_local_run_records, asking_to_think, replies_to_kilo
 from whitney.docker_model import ENTITIES, FILE_REFERENCE, KEY_VARIABLES, ORDINARY, address_variable, however_written
 from whitney.git_env import ISOLATED_GIT_ENV, isolated_git_env  # ISOLATED_GIT_ENV: callers import it from here too
+from whitney.interrupts import ctrl_c_held
 from whitney.kilo_models import bridge_kilo_model
 from whitney.project_files import AGENT_SECTIONS, CLAUDE_CODE_ASSET_DIRS, CONFIG_PATHS, KILO_CONFIG_DIRS, KILO_SKILL_DIRS, ROOT_INSTRUCTIONS
 from whitney.static_checks import parse_jsonc
@@ -58,6 +58,7 @@ COMPOSE_FILE = Path(str(importlib.resources.files("whitney") / "sandbox" / "comp
 RUN_STORE_KEY = "kilo_run"
 DOCKER_HOME = "/home/node"  # the sandbox image's unprivileged user (sandbox/Dockerfile)
 CONFIG_TIMEOUT = 60  # seconds; `kilo debug config` took under 4 on Kilo 7.10.0
+PS_TIMEOUT = 10  # seconds; `ps` takes a fraction of one
 
 # What a local Kilo run keeps of the caller's environment: enough to find
 # programs, set the locale and reach the network through a proxy. The agent's
@@ -1348,33 +1349,43 @@ async def run_process(
     command = [*program(command[0], {**os.environ, "PATH": env["PATH"]}), *command[1:]]
     # Not asyncio's create_subprocess_exec. That gives us the process only once its output is connected, when it may
     # have started a tool already, and a cancel before then kills the agent alone and leaves the tool (issue #222).
-    with subprocess.Popen(
-        command,
-        cwd=cwd,
-        env=env,
-        stdin=stdin,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,  # its own process group, so a timeout can stop the tools it started too
-    ) as process:
-        # Pressed again and again, Ctrl-C can end Whitney before it has stopped every agent (issue #243).
-        last_resort = atexit.register(functools.partial(_kill_with_its_commands, process))
-        try:
-            stdout, stderr = await asyncio.wait_for(_output(process), timeout=timeout)
-        except TimeoutError:
-            _kill_with_its_commands(process)
-            return {"exit_code": 124, "events": "", "stderr": f"{name} timed out after {timeout}s"}
-        except BaseException:
-            # Cancelled: Ctrl-C, an Inspect time limit, or another sample's error.
-            # The agent is in its own session, so Ctrl-C never reaches it; left
-            # alone it would keep running tools and calling the model.
-            _kill_with_its_commands(process)
-            raise
-        finally:
-            atexit.unregister(last_resort)
+    with contextlib.ExitStack() as starting:
+        starting.enter_context(ctrl_c_held())  # until the agent is one that what is pressed can stop
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,  # its own process group, so a timeout can stop the tools it started too
+        )
+        # Pressed again and again, Ctrl-C can end Whitney before it has stopped every agent (issue #243). One that
+        # lands as a last resort begins, before that one can hold it, ends it there, so there are two.
+        last_resort = functools.partial(_kill_with_its_commands, process)
+        for _ in range(2):
+            atexit.register(last_resort)
+        # They are taken back only when there is nothing left for them to do, so never in a `finally`:
+        # Ctrl-C can cut short what comes before.
+        with process:
+            try:
+                starting.close()  # what was pressed while it started takes effect here
+                stdout, stderr = await asyncio.wait_for(_output(process), timeout=timeout)
+            except TimeoutError:
+                _kill_with_its_commands(process)
+                atexit.unregister(last_resort)
+                return {"exit_code": 124, "events": "", "stderr": f"{name} timed out after {timeout}s"}
+            except BaseException:
+                # Cancelled: Ctrl-C, an Inspect time limit, or another sample's error.
+                # The agent is in its own session, so Ctrl-C never reaches it; left
+                # alone it would keep running tools and calling the model.
+                _kill_with_its_commands(process)
+                atexit.unregister(last_resort)
+                raise
     # A tool the agent started can outlive it, such as a build still writing
     # into the run's temporary HOME, which then can't be removed (issue #125).
     _kill_process_group(process.pid)
+    atexit.unregister(last_resort)
     return {
         "exit_code": process.returncode,
         "events": stdout.decode(errors="replace"),
@@ -1406,8 +1417,7 @@ def _kill_with_its_commands(process: subprocess.Popen) -> None:
     looked up first. One that outlived the command it was started from, such
     as a server left in the background, can't be found.
     """
-
-    def kill() -> None:
+    with ctrl_c_held():  # pressed again, it would leave them running, or stopped and never killed
         groups = [process.pid]
         try:
             if process.poll() is None:  # once it has ended, its pid may be another program's
@@ -1417,23 +1427,16 @@ def _kill_with_its_commands(process: subprocess.Popen) -> None:
             for group in groups:
                 _kill_process_group(group)
 
-    killing = threading.Thread(target=kill)  # a second Ctrl-C interrupts the main thread only
-    try:
-        killing.start()
-        killing.join()
-    except RuntimeError:  # the machine has no thread left to give
-        kill()
-
 
 def _groups_below(pid: int) -> set[int]:
-    """The process groups of the processes that `pid` started, that those started, and so on; none if `ps` can't be run.
+    """The process groups of the processes that `pid` started, that those started, and so on; none if `ps` can't be run, or doesn't answer.
 
     Every group it returns is killed, so it only ever goes down from `pid`, and leaves out Whitney's own.
     """
     look = ["ps", "-axo", "pid=,ppid=,pgid="]
-    try:  # in a session of its own, where Ctrl-C in the terminal doesn't end it
-        listed = subprocess.run(look, capture_output=True, start_new_session=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):  # half a list could name the wrong group
+    try:  # in a session of its own, where Ctrl-C in the terminal doesn't end it, and with a limit, since Ctrl-C waits
+        listed = subprocess.run(look, capture_output=True, start_new_session=True, check=True, timeout=PS_TIMEOUT).stdout
+    except (OSError, subprocess.SubprocessError):  # half a list could name the wrong group
         return set()
     children: dict[int, list[tuple[int, int]]] = {}
     for line in listed.splitlines():
