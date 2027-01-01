@@ -19,6 +19,7 @@ import tempfile
 import termios
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,7 +29,10 @@ from inspect_ai.log import write_eval_log
 
 import test_cli
 from deletes import remove_tree
-from test_cli import FOLLOWS, PRICED, VERSION_LINE, _eval_file, _fake_kilo, _for_claude_code, _passing_log, _report, _run_args
+from test_cli import (
+    FOLLOWS, LARGE, PRICED, VERSION_LINE, _eval_file, _fake_kilo, _for_claude_code, _passing_log, _report, _run_args,
+    _save_a_large_log_of_another_model,
+)  # fmt: skip
 from test_stopping_a_harness import outlives
 from whitney import cli, pace
 
@@ -527,6 +531,25 @@ def test_a_log_another_run_wrote_meanwhile_isnt_counted(consumer, stopping, pres
     assert cli.main(_run_args(consumer)) == 1
     assert "cancelled" not in _problems(consumer)
     assert "- stopped after 0 of 2 tasks: interrupted\n" in _problems(consumer)
+
+
+def test_a_large_log_another_run_wrote_meanwhile_is_never_held_whole_in_memory(consumer, pressing):
+    """The header of each log says whose it is."""
+
+    def another_run_saves(task, **_):
+        _save_a_large_log_of_another_model(consumer)
+        tracemalloc.start()
+        return []
+
+    pressing(another_run_saves)
+    try:
+        assert cli.main(_run_args(consumer)) == 1
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert "- stopped after 0 of 2 tasks: interrupted\n" in _problems(consumer)
+    assert 0 < peak < LARGE / 2
 
 
 def test_a_log_that_cannot_be_read_doesnt_hide_the_interrupted_runs(consumer, stopping, pressing):
