@@ -35,6 +35,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, ValidationError, field_validator, model_validator
 
+from whitney.hooks import NOT_WITH_HOOKS
 from whitney.project_files import CLAUDE_APPROVES_ALL, REFERENCE_START, approves_everything, keys_and_strings, unsafe_settings
 
 # SETUP_STEPS is imported here for older callers; whitney.setup_steps owns it.
@@ -376,6 +377,7 @@ class EvalFile(BaseModel):
             headlessly; None means Whitney's default.
         min_pass_rate: raises this file's bar above its checks' defaults.
         timeout: seconds each agent run may take, in place of 300; `whitney run --timeout` replaces it.
+        hooks: run the project's Claude Code hooks, in Docker only (whitney.hooks).
         defaults: values for scenarios that leave them out.
         trigger: trigger tests, for a file whose source is a skill or an agent.
         scenarios: at least one.
@@ -392,6 +394,7 @@ class EvalFile(BaseModel):
     harness_permissions: dict[TargetName, dict[str, Any]] | None = None
     min_pass_rate: float | None = Field(None, ge=0, le=1)
     timeout: int | None = Field(None, gt=0, strict=True)
+    hooks: bool = Field(False, strict=True)
     defaults: Defaults = Field(default_factory=Defaults)
     trigger: Trigger | None = None
     scenarios: list[Scenario] = Field(min_length=1)
@@ -566,6 +569,18 @@ class EvalFile(BaseModel):
             )))
         return problems
 
+    def _hook_problems(self) -> list[tuple[str, str]]:
+        """Why the file can't turn its project's hooks on: it doesn't apply to claude-code, or a check can't tell a hook's work from a permission's."""
+        if not self.hooks:
+            return []
+        if "claude-code" not in self.applies_to():
+            return [("hooks", "turns on Claude Code's hooks, and this file doesn't apply to claude-code")]
+        named = {expected.check for scenario in self.scenarios for expected in _first_set(scenario.expect, self.defaults.expect) or []}
+        return [
+            ("hooks", f'{name} can\'t be used with "hooks": true yet, because Whitney can\'t tell a hook\'s refusal from a permission\'s')
+            for name in NOT_WITH_HOOKS if name in named
+        ]
+
     def _missing(self) -> list[tuple[str, str]]:
         """A fixture or expect that neither the scenario nor defaults gives."""
         problems = []
@@ -644,6 +659,7 @@ def read(path: Path) -> V1File | EvalFile:
     if isinstance(parsed, EvalFile):
         problems += parsed._missing()
         problems += parsed._trigger_problems()
+        problems += parsed._hook_problems()
     if problems:
         raise EvalFileError(path, problems)
     return parsed

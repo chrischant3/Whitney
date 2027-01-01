@@ -10,7 +10,7 @@ from whitney.agent import append_final_message
 from whitney.checks.stream import final_reply
 
 STREAMS = sorted((Path(__file__).parent / "data").glob("*-events/*.jsonl"))
-WITHOUT_A_REPLY = {"bash-ask-pattern", "command-option-missing", "edit-ask", "invalid-key"}
+WITHOUT_A_REPLY = {"bash-ask-pattern", "command-option-missing", "edit-ask", "hook-docker-prompt-refused", "hook-docker-prompt-stopped", "invalid-key"}
 MODEL = "my-proxy/model-a"
 
 

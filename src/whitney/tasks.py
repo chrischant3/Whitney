@@ -181,6 +181,7 @@ class _EvalPlan:
             on the kilo target also remove every staged copy of a skill (variants.for_kilo_skill_copies).
         left_out: the keys of Whitney's default Kilo overlay left out of harness_permissions, because a
             check in the file tests the project's rule for them (_default_overlays).
+        hooks: True if a claude-code run of the file has its project's hooks on (whitney.hooks).
     """
 
     path: Path
@@ -201,6 +202,7 @@ class _EvalPlan:
     automatic: set[str] = field(default_factory=set)
     named: dict[str, dict[str, str]] = field(default_factory=dict)
     left_out: tuple[str, ...] = ()
+    hooks: bool = False
 
 
 @task
@@ -290,6 +292,7 @@ def scenario_eval(
         under_test=evalfile.under_test(parsed.source),
         automatic=automatic_variants(parsed),
         named=_named(parsed),
+        hooks=parsed.hooks,
     )
     return _scenario_task(
         plan, variant, target=target, model=model, execution=execution, project_path=project_path,
@@ -583,7 +586,8 @@ def _scenario_task(
     why = why_not_applies(target, plan.targets, checks.values())
     if why:
         raise ValueError(f"{plan.eval_name} doesn't apply to the {target} target: {why}")
-    staged = template_staged = _source_files(project_path, target, plan.evals_dir)
+    hooks = plan.hooks and target == "claude-code"  # Kilo has none
+    staged = template_staged = _source_files(project_path, target, plan.evals_dir, hooks)
     if variant != TEMPLATE:
         chosen_variant = plan.variants[variant]
         if target == "claude-code":
@@ -622,7 +626,7 @@ def _scenario_task(
     hide_from_records(project_secrets(template_staged))
     secrets += other_secrets()  # not for the setups above: a run isn't refused for a secret that it isn't given
     watched = _watched(capture_prompt, thinking, target, plan.source, template_staged, secrets)
-    left_out = files_not_staged(target, project_path, evals_path=plan.evals_dir) if project_path else []
+    left_out = files_not_staged(target, project_path, evals_path=plan.evals_dir, hooks=hooks) if project_path else []
     off = _turned_off(staged, left_out, fixtures_dir, {sample.metadata["fixture"] for sample in samples}) if (target, execution) == ("kilo", "local") else {}
     return Task(
         name=f"{plan.eval_name}_{variant}",
@@ -633,6 +637,7 @@ def _scenario_task(
             api_key_env=api_key_env, base_url=base_url, **watched, **named,
             # Left out when unset, so build_agent is called, and logged, as it always was.
             **({"timeout": timeout} if timeout else {}),
+            **({"hooks": True} if hooks else {}),
         )),
         scorer=checks_scorer(
             plan.expect, labels, metrics, target, execution, api_key_env, python, plan.under_test, chosen,
@@ -653,8 +658,9 @@ def _scenario_task(
             "evaluation_assets": {path: redact(text, secrets) for path, text in staged.items()},
             "renamed": files_renamed(target, project_path, staged) if project_path else {},
             "not_staged": [*off, *left_out],
-            "not_staged_reasons": {**off, **(files_not_staged_reasons(target, project_path, evals_path=plan.evals_dir) if project_path else {})},
-            "project_hooks": project_hooks(target, project_path) if project_path else [],
+            "not_staged_reasons": {**off, **(files_not_staged_reasons(target, project_path, evals_path=plan.evals_dir, hooks=hooks) if project_path else {})},
+            "project_hooks": project_hooks(target, project_path, hooks=hooks) if project_path else [],
+            **({"hooks": True} if hooks else {}),  # only when they are on, so any other log reads as it always did
             "ignored_by_kilo": ignored_by_kilo(target, project_path, evals_path=plan.evals_dir) if project_path else [],
             "harness_permissions": plan.harness_permissions[target],
             "harness_permissions_left_out": list(plan.left_out) if target == "kilo" else [],
@@ -1175,13 +1181,13 @@ def _project_folder(project_path: str | None, target: str) -> Path:
     return Path(project_path).expanduser() if project_path else targets.template_dir(target)
 
 
-def _source_files(project_path: str | None, target: str, evals_dir: Path | None = None) -> dict[str, str]:
+def _source_files(project_path: str | None, target: str, evals_dir: Path | None, hooks: bool) -> dict[str, str]:
     """What the target's loader stages from `project_path`, or else from Whitney's own template, leaving out evals_dir.
 
     The template goes through the same loader as any project, so every staged
     file obeys the same rules; its kilo.jsonc is re-serialised without comments.
     """
-    return load_project_files_for(target, _project_folder(project_path, target), evals_path=evals_dir or EVALS_DIR)
+    return load_project_files_for(target, _project_folder(project_path, target), evals_path=evals_dir or EVALS_DIR, hooks=hooks)
 
 
 def model_access(api_key_env: str | None, base_url: str | None) -> dict:

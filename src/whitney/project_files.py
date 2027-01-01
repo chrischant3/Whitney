@@ -15,9 +15,12 @@ import sys
 from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
+from whitney import hooks as claude_hooks
+from whitney.hooks import HOOKS, HOOKS_DIR
 from whitney.lines import split_lines
 from whitney.static_checks import parse_jsonc
 from whitney.version_managers import names_a_program
@@ -182,13 +185,15 @@ ONE_DOT_CLASS = re.compile(r"\[\.(?:-\.)?\]")  # node-glob takes [.] and [.-.] f
 # "Phase 5 Task 36"). So is the `permissions` block of .claude/settings.json, alone in a file of
 # that name: a rule there refuses a call (docs/spike-findings.md, "Permissions"). The file's other
 # keys stay out, because hooks run commands on the machine running the evals (spec open question 8;
-# decision 8). The rest of .claude/ stays out too, except a file an instruction file imports (IMPORT below).
+# decision 8). An eval file can turn the command hooks on, for Docker alone (whitney.hooks), and they are then staged
+# with .claude/hooks/. The rest of .claude/ stays out too, except a file an instruction file imports (IMPORT below).
 CLAUDE_CODE_DIR = ".claude"
 CLAUDE_CODE_ASSET_DIRS = (f"{CLAUDE_CODE_DIR}/skills", f"{CLAUDE_CODE_DIR}/agents")
 CLAUDE_SETTINGS = f"{CLAUDE_CODE_DIR}/settings.json"
-CLAUDE_PERMISSIONS = "permissions"  # the one key of CLAUDE_SETTINGS that is staged
+CLAUDE_PERMISSIONS = "permissions"  # always staged; with hooks on, HOOKS or disableAllHooks is too
 CLAUDE_APPROVES_ALL = ("defaultMode", "bypassPermissions")  # the setting of that block that has Claude Code run every tool without asking
-CLAUDE_INERT_KEYS = {CLAUDE_PERMISSIONS, "hooks", "$schema"}  # those that a fixture's may have, since every run turns hooks off
+# A fixture's settings may have these. Its hooks stay off, except in a Docker run with hooks on: Claude Code has one switch for all hooks.
+CLAUDE_INERT_KEYS = {CLAUDE_PERMISSIONS, HOOKS, "$schema"}
 # The keys of that block that are staged, each a list of rules. Its others, such as defaultMode and
 # additionalDirectories, could let a run do more than the eval's own grant allows on the machine running it.
 CLAUDE_RULE_LISTS = ("allow", "ask", "deny")
@@ -213,7 +218,11 @@ ENV_REASON = "a .env file, which is never staged"
 REST_REASON = f"rest of {CLAUDE_CODE_DIR}/"
 WHOLE_REASON = "a symlink, or can't be read"
 SETTINGS_KEY_REASON = f"only the {CLAUDE_PERMISSIONS} block of the settings is staged"
-SETTINGS_REASONS = {"hooks": f"hooks run commands, so {SETTINGS_KEY_REASON}"}  # a key with a reason of its own
+SETTINGS_WITH_HOOKS_REASON = f"only the {CLAUDE_PERMISSIONS} block and the {claude_hooks.RUN_TYPE} hooks of the settings are staged"
+SETTINGS_REASONS = {HOOKS: f"hooks run commands, so {SETTINGS_KEY_REASON}"}  # a key with a reason of its own
+HOOK_TYPE_REASON = f"only a project's {claude_hooks.RUN_TYPE} hooks are run"
+HOOKS_OFF_REASON = "the project's own disableAllHooks turns them off"
+NO_HOOK_REASON = "it holds no hook in a shape that Whitney can read, and Claude Code can skip the project's other hooks because of it"
 NOT_SETTINGS_REASON = f"isn't a JSON object, so its {CLAUDE_PERMISSIONS} can't be read"
 RULE_LISTS_REASON = f"only the {', '.join(CLAUDE_RULE_LISTS[:-1])} and {CLAUDE_RULE_LISTS[-1]} lists of the {CLAUDE_PERMISSIONS} block are staged"
 NOT_PERMISSIONS_REASON = f"its {CLAUDE_PERMISSIONS} block isn't an object"
@@ -959,7 +968,7 @@ def _strip_commands(config: dict, key: str) -> list[str]:
     return names
 
 
-def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None = None) -> dict[str, str]:
+def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None = None, hooks: bool = False) -> dict[str, str]:
     """Load the instruction files, skills and agents Claude Code would read, each under its own name, and nothing else.
 
     Claude Code reads root CLAUDE.md and .claude/CLAUDE.md together, and
@@ -979,7 +988,7 @@ def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None
 
     .claude/settings.json is staged cut down to the allow, ask and deny
     lists of its `permissions` block, so the project's ask and deny rules
-    apply and nothing else in the file does: its hooks never run. Claude
+    apply and nothing else in the file does: its hooks run only if `hooks` says so. Claude
     Code itself ignores the allow rules of a folder nobody has trusted,
     which an eval's project never is (docs/spike-findings.md, "Phase 5
     Task 37"). A project with only that needs no
@@ -1000,12 +1009,14 @@ def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None
     Args:
         project_dir: the project folder. It is read, never written.
         evals_path: the evals root, whose files are never staged.
+        hooks: stage the settings' command hooks too, and the files in HOOKS_DIR,
+            for a run in Docker (whitney.hooks).
 
     Returns:
         {name: text} for each staged file: the instruction files, named as
         in CLAUDE_CODE_INSTRUCTIONS, then the files they import, then the
         skills' and agents' files, then CLAUDE_SETTINGS if the project's has
-        a `permissions` block.
+        a `permissions` block, or hooks to stage.
 
     Raises:
         FileNotFoundError: project_dir doesn't exist.
@@ -1022,7 +1033,7 @@ def load_claude_code_project_files(project_dir: Path, *, evals_path: Path | None
     root = _project_root(project_dir)
     evals = _evals_root(root, evals_path)
     sources = _claude_code_sources(root)
-    assets = {**_claude_code_assets(root, evals)[0], **_claude_code_settings(root, evals)[0]}
+    assets = {**_claude_code_assets(root, evals, hooks)[0], **_claude_code_settings(root, evals, hooks)[0]}
     if not sources and not assets:
         raise ValueError(
             f"project has no Claude Code instructions to stage ({', '.join(CLAUDE_CODE_INSTRUCTIONS)}; "
@@ -1317,8 +1328,13 @@ def _decoded(path: Path) -> str:
     return path.read_bytes().decode()
 
 
-def _claude_code_assets(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[str, str], list[tuple[str, str]]]:
-    """The files under CLAUDE_CODE_ASSET_DIRS to stage, and (name, reason) for each file or folder left out.
+def _asset_dirs(hooks: bool) -> tuple[str, ...]:
+    """The folders of .claude/ that are staged: with `hooks`, their scripts' too."""
+    return (*CLAUDE_CODE_ASSET_DIRS, HOOKS_DIR) if hooks else CLAUDE_CODE_ASSET_DIRS
+
+
+def _claude_code_assets(root: Path, evals: "_EvalsFolder | None", hooks: bool) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """The files under _asset_dirs to stage, and (name, reason) for each file or folder left out.
 
     A folder that is a symlink, or under one, holds nothing to stage, and
     files_not_staged names it. One that can't be read is left out whole and
@@ -1327,7 +1343,7 @@ def _claude_code_assets(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[
     left out without being named.
     """
     files, left_out = {}, []
-    for folder in CLAUDE_CODE_ASSET_DIRS:
+    for folder in _asset_dirs(hooks):
         passed_by = []
         try:
             found = list(_walk_files(root / folder, root, evals, passed_by))
@@ -1393,13 +1409,14 @@ def without_instructions(target: str, files: Mapping[str, str]) -> dict[str, str
     return {path: text for path, text in files.items() if path not in dropped}
 
 
-def load_project_files_for(target: str, project_dir: Path, *, evals_path: Path | None = None) -> dict[str, str]:
+def load_project_files_for(target: str, project_dir: Path, *, evals_path: Path | None = None, hooks: bool = False) -> dict[str, str]:
     """Load a project with the loader for `target`'s harness.
 
     Args:
         target: "kilo" or "claude-code", as whitney.targets names them.
         project_dir: the project folder. It is read, never written.
         evals_path: the evals root, whose files are never staged.
+        hooks: claude-code only: stage the project's hooks too.
 
     Returns:
         What load_project_files (kilo) or load_claude_code_project_files
@@ -1409,7 +1426,7 @@ def load_project_files_for(target: str, project_dir: Path, *, evals_path: Path |
         KeyError: an unknown target.
         FileNotFoundError, ValueError: as the chosen loader raises them.
     """
-    loaders = {"kilo": load_project_files, "claude-code": load_claude_code_project_files}
+    loaders = {"kilo": load_project_files, "claude-code": partial(load_claude_code_project_files, hooks=hooks)}
     return loaders[target](project_dir, evals_path=evals_path)
 
 
@@ -1440,7 +1457,7 @@ def files_renamed(target: str, project_dir: Path, staged: dict[str, str]) -> dic
     return {name: source for source, name in spelled.items() if name != source}
 
 
-def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None = None) -> list[str]:
+def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None = None, hooks: bool = False) -> list[str]:
     """Name what the project holds for `target`'s harness that its loader leaves out, for the report.
 
     For kilo: each symlink where the loader looks for a file or a folder, or
@@ -1467,7 +1484,7 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
     Args:
         target: "kilo" or "claude-code".
         project_dir: the project folder.
-        evals_path: the evals path the loader was given.
+        evals_path, hooks: as the loader was given them.
 
     Returns:
         For kilo, the names sorted, cut at NOT_STAGED_LIMIT as below. For
@@ -1482,16 +1499,16 @@ def files_not_staged(target: str, project_dir: Path, *, evals_path: Path | None 
         ValueError: project_dir isn't a folder. For kilo, a project
             load_project_files refuses names nothing instead.
     """
-    return _not_staged(target, project_dir, evals_path)[0]
+    return _not_staged(target, project_dir, evals_path, hooks)[0]
 
 
-def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path | None = None) -> dict[str, str]:
+def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path | None = None, hooks: bool = False) -> dict[str, str]:
     """Say why each name files_not_staged gives was left out, for the report.
 
     Args:
         target: "kilo" or "claude-code".
         project_dir: the project folder.
-        evals_path: the evals path the loader was given.
+        evals_path, hooks: as the loader was given them.
 
     Returns:
         {name: short reason} for every name files_not_staged lists except a
@@ -1504,7 +1521,7 @@ def files_not_staged_reasons(target: str, project_dir: Path, *, evals_path: Path
     Raises:
         FileNotFoundError, ValueError: as files_not_staged raises them.
     """
-    return _not_staged(target, project_dir, evals_path)[1]
+    return _not_staged(target, project_dir, evals_path, hooks)[1]
 
 
 def turned_off(files: Mapping[str, str], left_out: Iterable[str] = ()) -> dict[str, str]:
@@ -1528,16 +1545,16 @@ def turned_off(files: Mapping[str, str], left_out: Iterable[str] = ()) -> dict[s
     return found
 
 
-def project_hooks(target: str, project_dir: Path) -> list[tuple[str, str]]:
-    """The (event, matcher) of each hook in the project's .claude/settings.json, since no run includes them (#85).
+def project_hooks(target: str, project_dir: Path, *, hooks: bool = False) -> list[tuple[str, str]]:
+    """The (event, matcher) of each hook in the project's .claude/settings.json that a run leaves out (#85): with `hooks`, those of other types than command.
 
     Entries that share an event and a matcher are given once.
 
     Returns:
         Pairs such as ("PreToolUse", "Bash"), in the file's order, or
-        ("Stop", "") for a hook with no matcher. Empty for kilo, and for
-        settings that hold no hook, can't be read or aren't read
-        (_read_claude_settings).
+        ("Stop", "") for a hook with no matcher. Empty for kilo, for settings
+        that hold no hook, can't be read or aren't read (_read_claude_settings),
+        and, with `hooks`, for a project that turns its own off.
 
     Raises:
         FileNotFoundError, ValueError: project_dir is missing or isn't a folder.
@@ -1549,20 +1566,26 @@ def project_hooks(target: str, project_dir: Path) -> list[tuple[str, str]]:
         settings = _read_claude_settings(root) or {}
     except ValueError:  # files_not_staged_reasons says why
         return []
-    hooks = settings.get("hooks")
-    found = []
-    for event, entries in hooks.items() if isinstance(hooks, dict) else ():
-        for entry in entries if isinstance(entries, list) else ():
-            if isinstance(entry, dict):
-                matcher = entry.get("matcher")
-                found.append((event, matcher.strip() if isinstance(matcher, str) else ""))
-    return list(dict.fromkeys(found))
+    if hooks and claude_hooks.turned_off(settings):
+        return []
+    found = [hook for hook in claude_hooks.to_stage(settings)[1] if hook[2]] if hooks else claude_hooks.entries(settings)
+    return list(dict.fromkeys((event, matcher) for event, matcher, _ in found))
 
 
-def hooks_left_out(hooks: Iterable[tuple[str, str]]) -> str:
-    """What the report and `whitney validate` say about the hooks project_hooks found."""
-    names = (code_span(event) + (f" with matcher {code_span(matcher)}" if matcher else "") for event, matcher in hooks)
-    return f"this project's hooks would have run here; results exclude them: {', '.join(names)}"
+def hooks_left_out(files: Iterable[tuple[str, bool, Iterable[tuple[str, str]]]]) -> list[str]:
+    """What the report and `whitney validate` say about hooks left out, given each eval file's name, whether it turns hooks on, and its project_hooks.
+
+    A sentence for the files that leave out every hook, and one for those that run the command hooks. Each names its files if there are both.
+    """
+    files, said = list(files), []
+    for on, which in ((False, "hooks"), (True, f"hooks of other types than `{claude_hooks.RUN_TYPE}`")):
+        named = {name: found for name, turned_on, found in files if turned_on == on}
+        hooks = dict.fromkeys((event, matcher) for found in named.values() for event, matcher in found)
+        names = (code_span(event) + (f" with matcher {code_span(matcher)}" if matcher else "") for event, matcher in hooks)
+        where = f"in {', '.join(map(code_span, named))}, " if len(named) < len({name for name, *_ in files}) else ""
+        if hooks:
+            said.append(f"{where}this project's {which} would have run here; results exclude them: {', '.join(names)}")
+    return said
 
 
 def ignored_by_kilo(target: str, project_dir: Path, *, evals_path: Path | None = None) -> list[str]:
@@ -1953,7 +1976,7 @@ def _is_present(path: Path) -> bool:
     return os.path.lexists(path)  # a broken link is still named, and a name too long for the disk is one that isn't there
 
 
-def _not_staged(target: str, project_dir: Path, evals_path: Path | None) -> tuple[list[str], dict[str, str]]:
+def _not_staged(target: str, project_dir: Path, evals_path: Path | None, hooks: bool) -> tuple[list[str], dict[str, str]]:
     root = _project_root(project_dir)
     if target != "claude-code":
         try:
@@ -1971,11 +1994,11 @@ def _not_staged(target: str, project_dir: Path, evals_path: Path | None) -> tupl
     first += imports.left_out  # in the order written: the report most needs to name them, so the cap never hides one
     others = []
     folder_instructions = {name.casefold() for name in (DOT_CLAUDE_MD, DOT_AGENTS_MD)}
-    entries = [entry for entry in _unstaged_claude_entries(root, sources) if entry[0] not in imports.files]
+    entries = [entry for entry in _unstaged_claude_entries(root, sources, hooks) if entry[0] not in imports.files]
     if not any(name == f"{CLAUDE_CODE_DIR}/" for name, _ in entries):  # a .claude/ named whole says it all
         evals = _evals_folder(evals_path)
-        entries += _claude_code_assets(root, evals)[1]
-        staged, about_settings = _claude_code_settings(root, evals)
+        entries += _claude_code_assets(root, evals, hooks)[1]
+        staged, about_settings = _claude_code_settings(root, evals, hooks)
         if staged or about_settings:  # the file is staged, or left out for a reason of its own
             entries = [entry for entry in entries if entry[0] != CLAUDE_SETTINGS] + about_settings
     for name, reason in sorted(entries):
@@ -2058,16 +2081,17 @@ def _is_there(path: Path) -> bool:
         return False
 
 
-def _claude_code_settings(root: Path, evals: "_EvalsFolder | None") -> tuple[dict[str, str], list[tuple[str, str]]]:
-    """The project's settings cut down to the rule lists of its `permissions` block, and (name, reason) for what that leaves out.
+def _claude_code_settings(root: Path, evals: "_EvalsFolder | None", hooks: bool) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """The project's settings cut down to the rule lists of its `permissions` block, with `hooks` what _claude_code_hooks stages too, and (name, reason) for what that leaves out.
 
     Nothing is staged from a file that is a symlink, under the evals path,
-    or has no `permissions` key: _unstaged_claude_entries names such a file
+    or has neither that block nor a hook: _unstaged_claude_entries names such a file
     with the rest of .claude/. One that can't be read as a JSON object, or
     whose `permissions` isn't one, is left out and named here with why.
-    Each other key of a staged file is named as "<file> (<key>)", and each
+    Each other key of the file is named as "<file> (<key>)", each
     key of the block that isn't a list of rules (CLAUDE_RULE_LISTS) as
-    "<file> (permissions.<key>)".
+    "<file> (permissions.<key>)", and with `hooks` each other type of hook
+    as "<file> (hooks.<event>: <type>)".
     """
     if _under(root / CLAUDE_SETTINGS, evals):
         return {}, []
@@ -2075,18 +2099,38 @@ def _claude_code_settings(root: Path, evals: "_EvalsFolder | None") -> tuple[dic
         settings = _read_claude_settings(root)
     except ValueError as e:
         return {}, [(CLAUDE_SETTINGS, str(e))]
-    if settings is None or CLAUDE_PERMISSIONS not in settings:
+    if settings is None:
         return {}, []
-    permissions = settings[CLAUDE_PERMISSIONS]
+    from_hooks, other_hooks = _claude_code_hooks(settings) if hooks else ({}, [])
+    if not (CLAUDE_PERMISSIONS in settings or claude_hooks.entries(settings) or from_hooks):
+        return {}, []
+    permissions = settings.get(CLAUDE_PERMISSIONS, {})
     if not isinstance(permissions, dict):
         return {}, [(CLAUDE_SETTINGS, NOT_PERMISSIONS_REASON)]
     rules = {key: value for key, value in permissions.items() if key in CLAUDE_RULE_LISTS and isinstance(value, list)}
+    accounted_for = {CLAUDE_PERMISSIONS, *from_hooks, *((HOOKS,) if hooks else ())}
     left_out = [
-        (f"{CLAUDE_SETTINGS} ({key})", SETTINGS_REASONS.get(key, SETTINGS_KEY_REASON))
-        for key in settings if key != CLAUDE_PERMISSIONS
+        (f"{CLAUDE_SETTINGS} ({key})", SETTINGS_WITH_HOOKS_REASON if hooks else SETTINGS_REASONS.get(key, SETTINGS_KEY_REASON))
+        for key in settings if key not in accounted_for
     ]
     left_out += [(f"{CLAUDE_SETTINGS} ({CLAUDE_PERMISSIONS}.{key})", RULE_LISTS_REASON) for key in permissions if key not in rules]
-    return {CLAUDE_SETTINGS: json.dumps({CLAUDE_PERMISSIONS: rules}, indent=2) + "\n"}, left_out
+    staged = {**({CLAUDE_PERMISSIONS: rules} if CLAUDE_PERMISSIONS in settings else {}), **from_hooks}
+    return {CLAUDE_SETTINGS: json.dumps(staged, indent=2) + "\n"} if staged else {}, left_out + other_hooks
+
+
+def _claude_code_hooks(settings: dict) -> tuple[dict, list[tuple[str, str]]]:
+    """What a run with hooks on stages of the settings beside their rules, and (name, reason) for the hooks it leaves out.
+
+    A project that turns its hooks off has that switch staged, or its skills'
+    own hooks would run here and not for the team.
+    """
+    if claude_hooks.turned_off(settings):
+        return {claude_hooks.OFF: True}, [(f"{CLAUDE_SETTINGS} ({HOOKS})", HOOKS_OFF_REASON)] if HOOKS in settings else []
+    commands, others = claude_hooks.to_stage(settings)
+    if settings.get(HOOKS) and not (commands or others):
+        return {}, [(f"{CLAUDE_SETTINGS} ({HOOKS})", NO_HOOK_REASON)]
+    named = {f"{HOOKS}.{event}: {kind}" if kind else f"{HOOKS}.{event}": HOOK_TYPE_REASON if kind else NO_HOOK_REASON for event, _, kind in others}
+    return {HOOKS: commands} if commands else {}, [(f"{CLAUDE_SETTINGS} ({name})", reason) for name, reason in named.items()]
 
 
 def _read_claude_settings(root: Path) -> dict | None:
@@ -2118,7 +2162,7 @@ def _is_staged_claude_code_file(root: Path, relative: str, linked: bool = False)
         return False
 
 
-def _unstaged_claude_entries(root: Path, sources: list[str]) -> list[tuple[str, str]]:
+def _unstaged_claude_entries(root: Path, sources: list[str], hooks: bool) -> list[tuple[str, str]]:
     folder = root / CLAUDE_CODE_DIR
     whole = [(f"{CLAUDE_CODE_DIR}/", WHOLE_REASON)]
     if folder.is_symlink():
@@ -2139,7 +2183,7 @@ def _unstaged_claude_entries(root: Path, sources: list[str]) -> list[tuple[str, 
             if relative is None:
                 is_folder = not entry.is_symlink() and entry.is_dir()
                 name = f"{CLAUDE_CODE_DIR}/{entry.name}"
-                if name not in CLAUDE_CODE_ASSET_DIRS:
+                if name not in _asset_dirs(hooks):
                     items.append((f"{name}{'/' if is_folder else ''}", REST_REASON))
                 elif not is_folder:  # a skills or agents that is a link, or a file, holds nothing to stage
                     items.append((name, UNSAFE_REASON if entry.is_symlink() else REST_REASON))

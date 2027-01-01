@@ -87,6 +87,10 @@ NOT_STAGED_NOTE = (
     "a log from an earlier Whitney names them here. Of `.claude/settings.json` it copies the `permissions` block "
     "alone, so each other key of that file, hooks among them, is named here."
 )
+HOOKS_COPIED_NOTE = (
+    ' An eval file with `"hooks": true` has the command hooks in that file and the scripts in `.claude/hooks/` copied too, '
+    "so only its other hooks are named."
+)
 RENAMED_NOTE = (
     "On a case-insensitive disk, such as macOS's default, a file such as `claude.md` counts as `CLAUDE.md` and "
     "is staged under that name. Only the temporary copy is renamed; the project itself is never changed."
@@ -839,10 +843,10 @@ def render_header(
 
 
 def render_hooks_left_out(logs: list[EvalLog]) -> str:
-    """The line saying which of the project's hooks the runs left out, each named once; "" if the logs record none (#85)."""
-    recorded = ((log.eval.metadata or {}).get("project_hooks") or [] for log in logs)
-    hooks = dict.fromkeys((event, matcher) for found in recorded for event, matcher in found)  # a saved log holds each pair as a list
-    return f"**Hooks:** {hooks_left_out(hooks)}.\n\n" if hooks else ""
+    """The lines saying which of the project's hooks the runs left out (project_files.hooks_left_out); "" if the logs record none (#85)."""
+    recorded = [(log.eval.task, log.eval.metadata or {}) for log in logs]
+    files = ((about.get("eval_name", task), bool(about.get("hooks")), about.get("project_hooks") or []) for task, about in recorded)
+    return "".join(f"**Hooks:** {said}.\n\n" for said in hooks_left_out(files))
 
 
 def render_ignored_by_kilo(logs: list[EvalLog]) -> str:
@@ -1124,7 +1128,8 @@ def render_asset_provenance_markdown(logs: list[EvalLog]) -> str:
             sections.append(f"| {code_in_table(task)} | {pairs} |")
 
     if not_staged:
-        sections.extend(["", "### Not Staged", "", NOT_STAGED_NOTE, "", "| Eval variant | Not staged |", "|---|---|"])
+        note = NOT_STAGED_NOTE + (HOOKS_COPIED_NOTE if any((log.eval.metadata or {}).get("hooks") for log in logs) else "")
+        sections.extend(["", "### Not Staged", "", note, "", "| Eval variant | Not staged |", "|---|---|"])
         for task, paths in sorted(not_staged.items()):
             names = (_not_staged_name(path, not_staged_reasons[task]) for path in paths)
             sections.append(f"| {code_in_table(task)} | {', '.join(names)} |")

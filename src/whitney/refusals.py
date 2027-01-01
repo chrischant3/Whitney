@@ -30,6 +30,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from whitney.hooks import refused_calls
 from whitney.lines import split_lines
 
 CLAUDE_RULE = re.compile(r"(Skill|Agent)\(([^()\s*]+)\)")
@@ -146,15 +147,16 @@ def _claude_refusals(rule: Rule, run: dict) -> list[str | None]:
 
     A skill's count is its denials, so it can't disagree with
     `permission_denials`; a denial whose result isn't in the stream is still
-    counted, with no words.
+    counted, with no words. One that a hook made isn't the rule's.
     """
     results = {
         result.get("tool_use_id"): _text(result.get("content"))
         for result in _claude_blocks(run, "tool_result") if result.get("is_error") is True and result.get("tool_use_id")
     }
     if rule.kind == "skill":
-        denials = [denial for denial in run.get("permission_denials") or [] if expected([rule], denial)]
-        return [results.get(denial.get("tool_use_id")) for denial in denials]
+        calls = [denial.get("tool_use_id") for denial in run.get("permission_denials") or [] if expected([rule], denial)]
+        by_a_hook = refused_calls(_events(run))
+        return [results.get(call) for call in calls if call not in by_a_hook]
     calls = [block.get("id") for block in _claude_blocks(run, "tool_use") if block.get("name") == AGENT_TOOL]
     return [results[call] for call in calls if _denied(rule, results.get(call, ""))]
 

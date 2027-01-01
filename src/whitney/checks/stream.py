@@ -75,6 +75,7 @@ from whitney.checks.skills import (
     _tool_result,
     _tool_use,
 )
+from whitney.hooks import prompt_refused
 from whitney.lines import split_lines
 from whitney.scoring import ran_subagent
 
@@ -320,7 +321,8 @@ def final_reply(events: str) -> str | None:
     `subtype` is "success" and `is_error` is false. A run with a background
     subagent prints two, and the last is the answer given after it finished
     (subagent-description); a subagent's own text is never in `result`. Any
-    other last result (max turns, an error such as an invalid key) is no reply.
+    other last result (max turns, an error such as an invalid key) is no reply,
+    and neither is that of a prompt a hook refused.
 
     Kilo: the text parts of the last step whose `step_finish` reason is
     "stop", joined with line breaks; a stop step with no text part is an empty
@@ -356,7 +358,7 @@ def _claude_reply(events: str) -> str | None:
         if event is not None and event["type"] == "result":
             last = event
     reply = last.get("result")
-    finished = last.get("subtype") == "success" and last.get("is_error") is False
+    finished = last.get("subtype") == "success" and last.get("is_error") is False and not prompt_refused(last)
     return reply if finished and isinstance(reply, str) else None
 
 
